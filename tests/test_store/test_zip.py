@@ -96,7 +96,6 @@ class TestZipStore(StoreTests[ZipStore, cpu.Buffer]):
     def test_store_supports_listing(self, store: ZipStore) -> None:
         assert store.supports_listing
 
-    # TODO: fix this warning
     @pytest.mark.filterwarnings("ignore:Unclosed client session:ResourceWarning")
     def test_api_integration(self, store: ZipStore) -> None:
         root = zarr.open_group(store=store, mode="a")
@@ -109,9 +108,15 @@ class TestZipStore(StoreTests[ZipStore, cpu.Buffer]):
 
         assert np.array_equal(data, z[:])
 
-        # you can overwrite existing chunks but zipfile will issue a warning
-        with pytest.warns(UserWarning, match="Duplicate name: 'foo/c/0/0'"):
+        # overwriting an existing chunk replaces its entry in the archive;
+        # it must not warn about a duplicate name (issue #3580)
+        import warnings
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
             z[0, 0] = 100
+        assert not [w for w in caught if "Duplicate name" in str(w.message)]
+        assert z[0, 0] == 100
 
         # TODO: assigning an entire chunk to fill value ends up deleting the chunk which is not supported
         # a work around will be needed here.
@@ -941,6 +946,73 @@ def test_zipstore_close_lifecycle(tmp_path: Path) -> None:
         lambda: ZipStoreLifecycleMachine(tmp_path),  # type: ignore[arg-type]
         settings=settings(max_examples=50, deadline=None),
     )
+
+
+def test_zipstore_repeated_write_keeps_single_entry(tmp_path: Path) -> None:
+    """Regression test for https://github.com/zarr-developers/zarr-python/issues/3580
+
+    Writing the same key repeatedly must not warn about duplicate names or
+    leave duplicate entries for that key in the archive.
+    """
+    import warnings
+
+    path = tmp_path / "repeated.zip"
+    store = ZipStore(path, mode="w")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for i in range(4):
+            sync(store.set("zarr.json", cpu.Buffer.from_bytes(f"value-{i}".encode())))
+        store.close()
+    assert not [w for w in caught if "Duplicate name" in str(w.message)]
+    with zipfile.ZipFile(path) as zf:
+        assert zf.namelist() == ["zarr.json"]
+        assert zf.read("zarr.json") == b"value-3"
+
+
+def test_zipstore_appending_array_keeps_single_zarr_json(tmp_path: Path) -> None:
+    """Appending to an array in a ZipStore rewrites ``zarr.json`` each time;
+    the closed archive must contain exactly one entry for it."""
+    import warnings
+
+    path = tmp_path / "append.zip"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with ZipStore(path, mode="w") as store:
+            arr = create_array(store=store, shape=(7, 4), dtype="uint8")
+            for idx in range(10):
+                data = np.zeros((4,), dtype=np.uint8)
+                if idx < arr.shape[0]:
+                    arr[idx] = data
+                else:
+                    arr.append(data.reshape(1, 4), axis=0)
+        assert arr.shape == (10, 4)
+    assert not [w for w in caught if "Duplicate name" in str(w.message)]
+    with zipfile.ZipFile(path) as zf:
+        names = zf.namelist()
+    assert len(names) == len(set(names))
+    reopened = zarr.open_array(ZipStore(path, mode="r"), mode="r")
+    assert reopened.shape == (10, 4)
+
+
+def test_zipstore_close_deduplicates_existing_archive(tmp_path: Path) -> None:
+    """An archive that already contains duplicate entries (written by an
+    older zarr or by hand) is written back with a single entry per name,
+    holding the last value, when a ZipStore opened for appending closes it.
+    """
+    import warnings
+
+    path = tmp_path / "dup.zip"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("a", b"old")
+            zf.writestr("a", b"new")
+    store = ZipStore(path, mode="a")
+    sync(store.exists("a"))  # opens the archive
+    store.close()
+    with zipfile.ZipFile(path) as zf:
+        assert zf.namelist() == ["a"]
+        assert zf.read("a") == b"new"
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
