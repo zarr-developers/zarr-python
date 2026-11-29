@@ -524,11 +524,7 @@ class NullTerminatedBytes(ZDType[np.dtypes.BytesDType[int], np.bytes_], HasLengt
 
         if check_json_str(data):
             return self.to_native_dtype().type(base64.standard_b64decode(data.encode("ascii")))
-        if check_json_byte_list(data):
-            return self.to_native_dtype().type(bytes(data))
-        raise TypeError(
-            f"Invalid type: {data}. Expected a base64-encoded string or a list of byte values."
-        )  # pragma: no cover
+        raise TypeError(f"Invalid type: {data}. Expected a base64-encoded string.")
 
     @property
     def item_size(self) -> int:
@@ -921,11 +917,7 @@ class RawBytes(ZDType[np.dtypes.VoidDType[int], np.void], HasLength, HasItemSize
         """
         if check_json_str(data):
             return self.to_native_dtype().type(base64.standard_b64decode(data))
-        if check_json_byte_list(data):
-            return self.to_native_dtype().type(bytes(data))
-        raise TypeError(
-            f"Invalid type: {data}. Expected a base64-encoded string or a list of byte values."
-        )  # pragma: no cover
+        raise TypeError(f"Invalid type: {data}. Expected a string.")
 
     @property
     def item_size(self) -> int:
@@ -1184,33 +1176,42 @@ class VariableLengthBytes(ZDType[np.dtypes.ObjectDType, bytes], HasObjectCodec):
 
     def from_json_scalar(self, data: JSON, *, zarr_format: ZarrFormat) -> bytes:
         """
-        Decode a base64-encoded JSON string to bytes.
+        Read a JSON-serializable value as bytes.
+
+        A base64-encoded string is accepted in both Zarr formats. In Zarr format 3 a
+        list of integers in the range [0, 255] is accepted as well, which is the
+        other fill value encoding of the `bytes` data type. This class reads both
+        `bytes` and `variable_length_bytes`, so the list is accepted under either name.
 
         Parameters
         ----------
         data : JSON
-            The JSON-serializable base64-encoded string.
+            The JSON-serializable base64-encoded string or, in Zarr format 3, list of
+            byte values.
         zarr_format : ZarrFormat
             The zarr format version.
 
         Returns
         -------
         bytes
-            The decoded bytes from the base64 string.
+            The decoded bytes.
 
         Raises
         ------
         TypeError
-            If the input data is not a base64-encoded string.
+            If the input data is not a base64-encoded string or, in Zarr format 3, a
+            list of byte values.
         """
 
         if check_json_str(data):
             return base64.standard_b64decode(data.encode("ascii"))
+        if zarr_format == 2:
+            raise TypeError(f"Invalid type: {data}. Expected a base64-encoded string.")
         if check_json_byte_list(data):
             return bytes(data)
         raise TypeError(
             f"Invalid type: {data}. Expected a base64-encoded string or a list of byte values."
-        )  # pragma: no cover
+        )
 
     def _check_scalar(self, data: object) -> TypeGuard[BytesLike]:
         """
