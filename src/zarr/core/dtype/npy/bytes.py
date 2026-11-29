@@ -1222,6 +1222,8 @@ class VariableLengthBytes(ZDType[np.dtypes.ObjectDType, bytes], HasObjectCodec):
         TypeError
             If the input data is not a base64-encoded string or, in Zarr format 3, a
             list of byte values.
+        ValueError
+            If the input data is a string that cannot be decoded as base64.
         """
 
         if check_json_str(data):

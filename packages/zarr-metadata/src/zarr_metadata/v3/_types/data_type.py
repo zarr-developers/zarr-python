@@ -520,8 +520,8 @@ ZarrPythonRawBytesFillValue = tuple[ByteValue, ...] | Base64Bytes
 
 Either the bytes as a `Base64Bytes` string, which zarr-python writes
 `length_bytes` long, or a JSON array of `length_bytes` integers in
-`[0, 255]`, one per byte, as the spec writes the fill value of `r<N>`.
-zarr-python reads both and writes the string.
+`[0, 255]`, one per byte. The spec writes the fill value of `r<N>` as
+such an array. zarr-python reads both and writes the string.
 """
 
 
