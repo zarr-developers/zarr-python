@@ -163,11 +163,11 @@ def main() -> None:
         for case, result in results.items():
             if result["outcome"] == "written":
                 written[case].add(release)
-            elif result["detail"]:
-                refusals[case].setdefault(result["detail"], []).append(release)
             elif result["outcome"] == "could not run":
                 failures += 1
                 print(f"ERROR    {case} could not run with zarr {release}: {result['detail']}")
+            elif result["detail"]:
+                refusals[case].setdefault(result["detail"], []).append(release)
 
     for case in cases:
         claimed = CLAIMS[case] & set(releases)
