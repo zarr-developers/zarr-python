@@ -2389,6 +2389,13 @@ def test_set_selection_with_empty_field_name_raises() -> None:
         z.set_basic_selection(slice(None), 1, fields="")
 
 
+def test_get_selection_with_empty_field_name_raises() -> None:
+    """A read that names the empty string as its field is rejected, rather than returning the whole record."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="field not found"):
+        z.get_basic_selection(slice(None), fields="")
+
+
 def test_set_selection_with_fields_on_unstructured_array_raises() -> None:
     """A write that names a field of an array without fields is rejected."""
     z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype="i4", fill_value=0)
