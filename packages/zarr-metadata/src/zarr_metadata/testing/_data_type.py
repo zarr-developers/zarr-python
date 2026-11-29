@@ -236,6 +236,14 @@ def _base64_fill_values(
     return st.binary(max_size=length_bytes).map(_base64)
 
 
+def _zarr_python_raw_bytes_fill_values(
+    configuration: Mapping[str, JSONValue], strategies: Strategies
+) -> st.SearchStrategy[JSONValue]:
+    """A fill value of zarr-python's `raw_bytes`: at most `length_bytes` bytes in base64, or exactly `length_bytes` byte values."""
+    length_bytes = cast("ZarrPythonRawBytesConfiguration", configuration)["length_bytes"]
+    return _base64_fill_values(configuration, strategies) | _byte_values(length_bytes)
+
+
 _MAX_CODE_POINTS: Final = 16
 """The most code points a drawn `fixed_length_utf32` value holds."""
 
@@ -362,7 +370,7 @@ DATA_TYPE_STRATEGIES: Final[Mapping[DataTypeDefinition[Any], DataTypeStrategy]] 
         configurations=lambda _strategies: _LENGTH_BYTES.map(
             lambda length_bytes: ZarrPythonRawBytesConfiguration(length_bytes=length_bytes)
         ),
-        fill_values=_base64_fill_values,
+        fill_values=_zarr_python_raw_bytes_fill_values,
     ),
     FIXED_LENGTH_UTF32_DATA_TYPE: DataTypeStrategy(
         configurations=lambda _strategies: st.integers(1, _MAX_CODE_POINTS).map(

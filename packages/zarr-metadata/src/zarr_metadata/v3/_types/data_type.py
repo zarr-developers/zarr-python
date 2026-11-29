@@ -510,8 +510,14 @@ class ZarrPythonRawBytes(TypedDict, closed=True):
     """
 
 
-ZarrPythonRawBytesFillValue = Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for zarr-python's `raw_bytes`: the bytes as a `Base64Bytes` string, which zarr-python writes `length_bytes` long."""
+ZarrPythonRawBytesFillValue = tuple[ByteValue, ...] | Base64Bytes
+"""Permitted JSON shape of the `fill_value` field for zarr-python's `raw_bytes`.
+
+Either the bytes as a `Base64Bytes` string, which zarr-python writes
+`length_bytes` long, or a JSON array of `length_bytes` integers in
+`[0, 255]`, one per byte, as the spec writes the fill value of `r<N>`.
+zarr-python reads both and writes the string.
+"""
 
 
 # numpy_datetime64: https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.datetime64/README.md
