@@ -116,7 +116,7 @@ needs you to act, opening the array warns and says what to do.
 ## Read, but not written, by this version
 
 - **A regular chunk size of `0` or `false` (Zarr format 2 `chunks`, Zarr format 3 `regular` `chunk_shape`)** (non-conformant)
-    - Written by: `zarr` 3.0 to 3.3 for a Zarr format 2 array created with a zero-length axis, and `zarr` 3.0 to 3.1 for a Zarr format 3 one; `zarr` 2.18.7 to 3.2.1 for an explicit chunk size of `0` or `False` on an axis of any length
+    - Written by: `zarr` 2 and `zarr` 3.0.0 to 3.2.1 for an explicit chunk size of `0` or `False` in a Zarr format 2 array, and `zarr` 3.0.0 to 3.1.6 in a Zarr format 3 array. On a zero-length axis, `zarr.open` also wrote it: by default in `zarr` 3.0.0 to 3.0.8, and with `chunks=-1` in `zarr` 2 and `zarr` 3.0.0 to 3.3.0 for Zarr format 2, and `zarr` 3.0.0 to 3.1.6 for Zarr format 3
     - Current behavior: Repaired: read as chunk size 1 (the inner chunk size of a sharded array). Silent on a zero-length axis; on an axis of positive length it warns that the array holds only its fill value. Writing chunks first stores the repaired metadata. `zarr.consolidate_metadata` copies the array's metadata into the consolidated metadata as it is stored, without the repair.
     - Other implementations: zarrs and tensorstore reject it. `zarr` 2.18.7 fails to open it on a zero-length axis.
 
@@ -226,6 +226,22 @@ which the test suite runs. Each function stores arrays or groups with one kind
 of metadata, and asserts that `zarr` reads or writes them as this page says.
 Given a directory, the script keeps the stores there, one directory per
 function, for reading with another Zarr implementation.
+
+The reproducers write the metadata that old releases wrote by hand. Two scripts
+in
+[`examples/metadata_compatibility/releases/`](https://github.com/zarr-developers/zarr-python/tree/main/examples/metadata_compatibility/releases)
+get it from the releases themselves. `write_with_release.py` runs with a
+release and writes the metadata of one case:
+
+```bash
+uv run --no-project --python 3.12 --with "zarr==3.0.0" \
+  python examples/metadata_compatibility/releases/write_with_release.py samples chunk_size_true/format_3
+```
+
+`check_written_by.py` runs every case with `zarr` 2.18.7, standing for `zarr` 2,
+and with every `zarr` 3 release, and reports every case where the releases that
+wrote the metadata differ from the "Written by" line. Each case is named after
+the reproducer of its entry, followed by the variant it writes. The test suite does not run these scripts, because they need network access and an environment per release.
 
 The functions use these helpers:
 
