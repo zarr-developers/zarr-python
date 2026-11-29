@@ -30,6 +30,7 @@ import tempfile
 from pathlib import Path
 
 WRITER = Path(__file__).with_name("write_with_release.py")
+OUTCOMES = ("written", "not written", "could not run")
 
 RELEASES = (
     "2.18.7",
@@ -112,6 +113,8 @@ def run_release(release: str, cases: list[str], root: Path) -> dict[str, dict[st
     for line in result.stdout.splitlines():
         if line.startswith("RESULT "):
             parsed = json.loads(line.removeprefix("RESULT "))
+            if parsed["case"] in results or parsed["outcome"] not in OUTCOMES:
+                raise RuntimeError(f"malformed result: {line}")
             results[parsed["case"]] = parsed
     if result.returncode != 0 or set(results) != set(cases or CLAIMS):
         raise RuntimeError(
@@ -149,6 +152,7 @@ def main() -> None:
     root = arguments.keep or Path(tempfile.mkdtemp())
 
     failures = 0
+    ran: set[str] = set()
     written: dict[str, set[str]] = {case: set() for case in cases}
     refusals: dict[str, dict[str, list[str]]] = {case: {} for case in cases}
     for release in releases:
@@ -160,6 +164,7 @@ def main() -> None:
                 f"ERROR    zarr {release} did not run:\n    " + str(error).replace("\n", "\n    ")
             )
             continue
+        ran.add(release)
         for case, result in results.items():
             if result["outcome"] == "written":
                 written[case].add(release)
@@ -170,7 +175,8 @@ def main() -> None:
                 refusals[case].setdefault(result["detail"], []).append(release)
 
     for case in cases:
-        claimed = CLAIMS[case] & set(releases)
+        # A release that did not run is reported above, not as a mismatch with the page.
+        claimed = CLAIMS[case] & ran
         found = written[case]
         status = "ok" if found == claimed else "MISMATCH"
         failures += status != "ok"
