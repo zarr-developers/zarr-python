@@ -898,10 +898,16 @@ class RawBytes(ZDType[np.dtypes.VoidDType[int], np.void], HasLength, HasItemSize
         """
         Read a JSON-serializable value as an np.void.
 
+        A base64-encoded string is accepted in both Zarr formats. In Zarr format 3 a
+        list of integers in the range [0, 255] is accepted as well, with one integer
+        for each byte of this data type. That is the fill value encoding of the raw
+        data types, `r*`, in the Zarr V3 specification.
+
         Parameters
         ----------
         data : JSON
-            The JSON-serializable value.
+            The JSON-serializable base64-encoded string or, in Zarr format 3, list of
+            byte values.
         zarr_format : ZarrFormat
             The zarr format version.
 
@@ -913,11 +919,26 @@ class RawBytes(ZDType[np.dtypes.VoidDType[int], np.void], HasLength, HasItemSize
         Raises
         ------
         TypeError
-            If the data is not a string, or if the string is not a valid base64 encoding.
+            If the data is not a base64-encoded string or, in Zarr format 3, a list of
+            byte values.
+        ValueError
+            If the data is a list of byte values whose length is not the length of this
+            data type.
         """
         if check_json_str(data):
             return self.to_native_dtype().type(base64.standard_b64decode(data))
-        raise TypeError(f"Invalid type: {data}. Expected a string.")
+        if zarr_format == 2:
+            raise TypeError(f"Invalid type: {data}. Expected a base64-encoded string.")
+        if check_json_byte_list(data):
+            if len(data) != self.length:
+                raise ValueError(
+                    f"Invalid fill value: {data}. Expected a list of {self.length} byte "
+                    f"values, got {len(data)}."
+                )
+            return self.to_native_dtype().type(bytes(data))
+        raise TypeError(
+            f"Invalid type: {data}. Expected a base64-encoded string or a list of byte values."
+        )
 
     @property
     def item_size(self) -> int:
