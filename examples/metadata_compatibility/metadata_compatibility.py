@@ -98,6 +98,19 @@ def stored_again(array: zarr.Array) -> dict[str, object]:
     return document
 
 
+def consolidated(path: Path, document: dict[str, object]) -> dict[str, object]:
+    """Store `document` as array `a` of a new Zarr format 3 group at `path`, consolidate
+    the group, and return the entry of `a` in the consolidated metadata."""
+    write_json(path / "zarr.json", {"zarr_format": 3, "node_type": "group"})
+    write_json(path / "a" / "zarr.json", document)
+    with record_warnings():
+        zarr.consolidate_metadata(path)
+    stored = read_json(path / "zarr.json")["consolidated_metadata"]
+    assert isinstance(stored, dict)
+    entry: dict[str, object] = stored["metadata"]["a"]
+    return entry
+
+
 @contextmanager
 def record_warnings() -> Iterator[list[warnings.WarningMessage]]:
     """Collect every warning given inside the block."""
@@ -292,14 +305,14 @@ def v2_consolidated_group_entries(path: Path) -> None:
     document = read_json(path / "written" / ".zmetadata")
     entries = document["metadata"]
     assert isinstance(entries, dict)
-    assert entries["child/.zgroup"] == {
-        "zarr_format": 2,
-        "consolidated_metadata": {"kind": "inline", "must_understand": False, "metadata": {}},
-    }
+    member = {"kind": "inline", "must_understand": False, "metadata": {}}
+    for key in ("child/.zgroup", "child/grandchild/.zgroup"):
+        assert entries[key] == {"zarr_format": 2, "consolidated_metadata": member}
     written = zarr.open_consolidated(path / "written", zarr_format=2)
 
     # The same consolidated metadata without the member reads the same.
-    del entries["child/.zgroup"]["consolidated_metadata"]
+    for key in ("child/.zgroup", "child/grandchild/.zgroup"):
+        entries[key] = {"zarr_format": 2}
     write_json(path / "conformant" / ".zmetadata", document)
     write_json(path / "conformant" / ".zgroup", {"zarr_format": 2})
     conformant = zarr.open_consolidated(path / "conformant", zarr_format=2)
@@ -329,9 +342,15 @@ def json_nan_tokens(path: Path) -> None:
     assert group.attrs["c"] == -math.inf
     assert caught == []
 
-    zarr.create_group(path / "format_2", attributes=attributes, zarr_format=2, overwrite=True)
-    assert '"a": NaN' in (path / "format_2" / ".zattrs").read_text(encoding="utf-8")
-    assert math.isnan(zarr.open_group(path / "format_2", mode="r").attrs["a"])
+    with record_warnings() as caught:
+        zarr.create_group(path / "format_2", attributes=attributes, zarr_format=2, overwrite=True)
+        group = zarr.open_group(path / "format_2", mode="r")
+    stored = (path / "format_2" / ".zattrs").read_text(encoding="utf-8")
+    assert '"a": NaN' in stored
+    assert '"b": Infinity' in stored
+    assert '"c": -Infinity' in stored
+    assert math.isnan(group.attrs["a"])
+    assert caught == []
 
 
 # --8<-- [end:json_nan_tokens]
@@ -364,8 +383,14 @@ def chunk_size_zero(path: Path) -> None:
     write_json(path / "written_to" / "zarr.json", array_v3(shape=[20], chunk_grid=grid))
     with record_warnings():
         zarr.open_array(path / "written_to", mode="r+")[:2] = 1
-    grid = {"name": "regular", "configuration": {"chunk_shape": [1]}}
-    assert read_json(path / "written_to" / "zarr.json")["chunk_grid"] == grid
+    repaired = {"name": "regular", "configuration": {"chunk_shape": [1]}}
+    assert read_json(path / "written_to" / "zarr.json")["chunk_grid"] == repaired
+    assert sorted(chunk.name for chunk in (path / "written_to" / "c").iterdir()) == ["0", "1"]
+    assert zarr.open_array(path / "written_to", mode="r")[:3].tolist() == [1, 1, 0]
+
+    # Consolidating copies the metadata as it is stored, with the chunk size of 0.
+    entry = consolidated(path / "consolidated", array_v3(shape=[20], chunk_grid=grid))
+    assert entry["chunk_grid"] == grid
 
 
 # --8<-- [end:chunk_size_zero]
@@ -408,26 +433,29 @@ def chunk_size_true(path: Path) -> None:
 def regular_grid_edge_lists(path: Path) -> None:
     """A `regular` grid that lists chunk edge lengths is read as a rectilinear grid."""
     grid = {"name": "regular", "configuration": {"chunk_shape": [2, [5, 10, 5]]}}
-    write_json(path / "zarr.json", array_v3(shape=[4, 20], chunk_grid=grid))
-
-    with record_warnings() as caught:
-        array = zarr.open_array(path, mode="r")
-    assert len(caught) == 1
-    assert "The stored chunk grid is named 'regular'" in str(caught[0].message)
+    write_json(path / "read" / "zarr.json", array_v3(shape=[4, 20], chunk_grid=grid))
 
     # Reading needs no flag. Storing the rectilinear grid it was read as does.
     refusal = ""
-    try:
-        with zarr.config.set({"array.rectilinear_chunks": False}):
+    with zarr.config.set({"array.rectilinear_chunks": False}):
+        with record_warnings() as caught:
+            array = zarr.open_array(path / "read", mode="r")
+        try:
             stored_again(array)
-    except ValueError as error:
-        refusal = str(error)
+        except ValueError as error:
+            refusal = str(error)
+    assert len(caught) == 1
+    assert "The stored chunk grid is named 'regular'" in str(caught[0].message)
     assert "Rectilinear chunk grids are experimental and disabled by default" in refusal
     with zarr.config.set({"array.rectilinear_chunks": True}):
         assert stored_again(array)["chunk_grid"] == {
             "name": "rectilinear",
             "configuration": {"kind": "inline", "chunk_shapes": [2, [5, 10, 5]]},
         }
+
+    # Consolidating copies the metadata as it is stored, with the `regular` grid.
+    entry = consolidated(path / "consolidated", array_v3(shape=[4, 20], chunk_grid=grid))
+    assert entry["chunk_grid"] == grid
 
 
 # --8<-- [end:regular_grid_edge_lists]

@@ -22,9 +22,6 @@ version of `zarr` reads it, and whether other implementations read it (the secti
 reads the metadata as the valid metadata it was meant to be, and stores that
 valid metadata the next time it writes the array's metadata. Where a repair
 needs you to act, opening the array warns and says what to do.
-`zarr.consolidate_metadata` does not store a repair: where a repair changes an
-array's chunk size, it copies the array's metadata into the consolidated
-metadata as it is stored.
 
 ## Written by this version
 
@@ -106,7 +103,7 @@ metadata as it is stored.
         ```
 
 - **The tokens `NaN`, `Infinity` and `-Infinity` in a metadata document, which are not JSON, for a non-finite float in user attributes** (non-conformant)
-    - Written by: `zarr` 2, `zarr` 3.0.0 to 3.0.6, and `zarr` 3.1.1 and later (`zarr` 3.0.7 to 3.0.10 wrote the strings `"NaN"`, `"Infinity"` and `"-Infinity"` in a `zarr.json`; `zarr` 3.1.0 refused to write them)
+    - Written by: `zarr` 2, and `zarr` 3.0.0 and later except 3.1.0, which refused to write them; `zarr` 3.0.0 to 3.0.10 wrote the strings `"NaN"`, `"Infinity"` and `"-Infinity"` in some metadata documents and the tokens in others
     - Current behavior: Read silently in any metadata document. Written without a warning.
     - Other implementations: zarrs rejects the document (`zarr.json`, or `.zattrs` with Zarr format 2), and tensorstore rejects such a `zarr.json`. tensorstore reads a Zarr format 2 array, whose `.zattrs` it does not read; `zarr` 2.18.7 reads it.
 
@@ -120,7 +117,7 @@ metadata as it is stored.
 
 - **A regular chunk size of `0` or `false` (Zarr format 2 `chunks`, Zarr format 3 `regular` `chunk_shape`)** (non-conformant)
     - Written by: `zarr` 3.0 to 3.3 for a Zarr format 2 array created with a zero-length axis, and `zarr` 3.0 to 3.1 for a Zarr format 3 one; `zarr` 2.18.7 to 3.2.1 for an explicit chunk size of `0` or `False` on an axis of any length
-    - Current behavior: Repaired: read as chunk size 1 (the inner chunk size of a sharded array). Silent on a zero-length axis; on an axis of positive length it warns that the array holds only its fill value. Writing chunks first stores the repaired metadata.
+    - Current behavior: Repaired: read as chunk size 1 (the inner chunk size of a sharded array). Silent on a zero-length axis; on an axis of positive length it warns that the array holds only its fill value. Writing chunks first stores the repaired metadata. `zarr.consolidate_metadata` copies the array's metadata into the consolidated metadata as it is stored, with the chunk size of `0`.
     - Other implementations: zarrs and tensorstore reject it. `zarr` 2.18.7 fails to open it on a zero-length axis.
 
     ??? example "Reproduce"
@@ -142,7 +139,7 @@ metadata as it is stored.
 
 - **A `regular` chunk grid whose `chunk_shape` mixes chunk sizes with lists of chunk edge lengths, such as `[2, [5, 10, 5]]`** (non-conformant)
     - Written by: `zarr` 3.2.0 and 3.2.1 for `chunks=(2, (5, 10, 5))`
-    - Current behavior: Repaired with a warning: read as the rectilinear chunk grid it describes, without the `array.rectilinear_chunks` flag. Re-saving the metadata, or writing chunks, stores that rectilinear grid, which requires the flag.
+    - Current behavior: Repaired with a warning: read as the rectilinear chunk grid it describes, without the `array.rectilinear_chunks` flag. Re-saving the metadata, or writing chunks, stores that rectilinear grid, which requires the flag. `zarr.consolidate_metadata` copies the array's metadata into the consolidated metadata as it is stored, with the `regular` grid.
     - Other implementations: zarrs and tensorstore reject it.
 
     ??? example "Reproduce"
