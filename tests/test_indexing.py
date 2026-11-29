@@ -566,19 +566,64 @@ def test_setitem_repeated_index(
         assert written[target] in value[targets == target]
 
 
+@pytest.mark.parametrize("spread", ["whole_grid", "upper_part", "narrow"])
 @pytest.mark.parametrize("n_items", [100, 2000])
 @pytest.mark.parametrize(
     "nchunks", [1, 2**8, 2**16, 2**16 + 1, 2**32, 2**32 + 1, 2**48, 2**48 + 1, 2**62, 2**70]
 )
-def test_argsort_chunk_indices(nchunks: int, n_items: int) -> None:
-    """The sort matches NumPy's stable sort for any number of chunks, and for few or many items."""
+def test_argsort_chunk_indices(nchunks: int, n_items: int, spread: str) -> None:
+    """The sort matches NumPy's stable sort for any number of chunks, for few or many items, and for indices spread over the whole grid, a range at its top, or a narrow range in its middle."""
     rng = np.random.default_rng(0)
     highest = min(nchunks, 2**63) - 1
+    if spread == "whole_grid":
+        low, high = 0, highest
+    elif spread == "upper_part":
+        # a range about 2**-16 of the grid wide at its top, so offsetting by its lowest
+        # index saves a pass on large grids
+        low, high = max(0, highest - (highest >> 16) - 12345), highest
+    else:
+        # a few hundred chunks around a multiple of 2**16, which crosses a 16-bit digit
+        # on grids of more than 2**17 chunks
+        middle = highest // 2 // 2**16 * 2**16
+        low, high = max(0, middle - 300), min(highest, middle + 300)
     chunk_indices = np.concatenate(
-        [[0, highest, highest, 0], rng.integers(0, highest + 1, n_items - 4)]
+        [[low, high, high, low], rng.integers(low, high + 1, n_items - 4)]
     ).astype(np.intp)
     expected = np.argsort(chunk_indices, kind="stable")
     assert_array_equal(argsort_chunk_indices(chunk_indices, nchunks), expected)
+
+
+@pytest.mark.parametrize("spread", ["whole_grid", "narrow"])
+@pytest.mark.parametrize("method", ["oindex", "vindex"])
+def test_fancy_selection_visits_each_chunk_once(method: str, spread: str) -> None:
+    """An unordered selection over more than 2**16 chunks visits each chunk once, in order, and reads what NumPy reads."""
+    rng = np.random.default_rng(0)
+    if method == "oindex":
+        # one dimension of 2**17 + 5 chunks
+        shape: tuple[int, ...] = (2**17 + 5,)
+        low, high = (0, shape[0] - 1) if spread == "whole_grid" else (2**16 - 300, 2**16 + 300)
+        selection: tuple[npt.NDArray[np.intp], ...] = (rng.integers(low, high + 1, 600),)
+    else:
+        # 300 * 300 = 90,000 chunks; rows 217-219 cover chunks 65,100-65,999, around 2**16
+        shape = (300, 300)
+        rows = (0, 299) if spread == "whole_grid" else (217, 219)
+        selection = (rng.integers(rows[0], rows[1] + 1, 600), rng.integers(0, 300, 600))
+    expected = np.zeros(shape, dtype="i8")
+    points = np.unique(np.ravel_multi_index(selection, shape))
+    expected.reshape(-1)[points] = points + 1
+    grid = ChunkGrid.from_sizes(shape, (1,) * len(shape))
+    array = zarr.create_array(store={}, shape=shape, chunks=(1,) * len(shape), dtype="i8")
+    # write in increasing order, which needs no sort
+    array.vindex[np.unravel_index(points, shape)] = points + 1
+
+    if method == "oindex":
+        dim_indexer = IntArrayDimIndexer(selection[0], shape[0], grid._dimensions[0])
+        visited = dim_indexer.dim_chunk_ixs
+        assert_array_equal(array.oindex[selection], expected[selection])
+    else:
+        visited = CoordinateIndexer(selection, shape, grid).chunk_rixs
+        assert_array_equal(array.vindex[selection], expected[selection])
+    assert (np.diff(visited) > 0).all()
 
 
 Index = list[int] | tuple[slice | int | list[int], ...]
