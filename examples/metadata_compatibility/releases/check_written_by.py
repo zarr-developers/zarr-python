@@ -109,19 +109,24 @@ def run_release(release: str, cases: list[str], root: Path) -> dict[str, dict[st
         text=True,
         check=False,
     )
+    output = f"exit {result.returncode}\n{result.stdout}\n{result.stderr}".strip()
     results = {}
     for line in result.stdout.splitlines():
         if line.startswith("RESULT "):
-            parsed = json.loads(line.removeprefix("RESULT "))
-            if parsed["case"] in results or parsed["outcome"] not in OUTCOMES:
-                raise RuntimeError(f"malformed result: {line}")
-            results[parsed["case"]] = parsed
+            try:
+                parsed = json.loads(line.removeprefix("RESULT "))
+                case, outcome = parsed["case"], parsed["outcome"]
+            except (ValueError, KeyError, TypeError) as error:
+                raise RuntimeError(f"malformed result {line!r}\n{output}") from error
+            if case in results or outcome not in OUTCOMES:
+                raise RuntimeError(f"malformed result {line!r}\n{output}")
+            results[case] = parsed
     if result.returncode != 0 or set(results) != set(cases or CLAIMS):
         raise RuntimeError(
             f"exit {result.returncode}; cases run: {sorted(results)}\n"
             f"{result.stdout}\n{result.stderr}".strip()
         )
-    if any(parsed["zarr"] != release for parsed in results.values()):
+    if any(parsed.get("zarr") != release for parsed in results.values()):
         raise RuntimeError(f"ran with another zarr than {release}")
     return results
 
@@ -146,13 +151,14 @@ def main() -> None:
     parser.add_argument("--release", action="append", choices=RELEASES, default=[])
     parser.add_argument("--keep", type=Path, help="keep the stores in this directory")
     arguments = parser.parse_args()
-    cases = arguments.case or list(CLAIMS)
-    named = arguments.case
+    named = list(dict.fromkeys(arguments.case))
+    cases = named or list(CLAIMS)
     releases = tuple(release for release in RELEASES if release in (arguments.release or RELEASES))
     root = arguments.keep or Path(tempfile.mkdtemp())
 
     failures = 0
-    ran: set[str] = set()
+    # The releases each case was checked with: the release ran, and so did the case.
+    checked: dict[str, set[str]] = {case: set() for case in cases}
     written: dict[str, set[str]] = {case: set() for case in cases}
     refusals: dict[str, dict[str, list[str]]] = {case: {} for case in cases}
     for release in releases:
@@ -164,27 +170,34 @@ def main() -> None:
                 f"ERROR    zarr {release} did not run:\n    " + str(error).replace("\n", "\n    ")
             )
             continue
-        ran.add(release)
         for case, result in results.items():
-            if result["outcome"] == "written":
-                written[case].add(release)
-            elif result["outcome"] == "could not run":
+            if result["outcome"] == "could not run":
                 failures += 1
                 print(f"ERROR    {case} could not run with zarr {release}: {result['detail']}")
+                continue
+            checked[case].add(release)
+            if result["outcome"] == "written":
+                written[case].add(release)
             elif result["detail"]:
                 refusals[case].setdefault(result["detail"], []).append(release)
 
     for case in cases:
-        # A release that did not run is reported above, not as a mismatch with the page.
-        claimed = CLAIMS[case] & ran
-        found = written[case]
-        status = "ok" if found == claimed else "MISMATCH"
-        failures += status != "ok"
-        print(f"{status:8} {case}: written by {ranges(found, releases) or 'none'}")
-        if status != "ok":
-            print(f"         the page says: {ranges(claimed, releases) or 'none'}")
+        # Compare only the releases the case was checked with; the others were reported
+        # above as errors, and the case is marked unchecked with them.
+        claimed, found = CLAIMS[case] & checked[case], written[case]
+        unchecked = set(releases) - checked[case]
+        if found != claimed:
+            status = "MISMATCH"
+            failures += 1
+        else:
+            status = "UNCHECKED" if unchecked else "ok"
+        print(f"{status:9} {case}: written by {ranges(found, releases) or 'none'}")
+        if found != claimed:
+            print(f"          the page says: {ranges(claimed, releases) or 'none'}")
+        if unchecked:
+            print(f"          not checked with {ranges(unchecked, releases)}")
         for detail, refusing in refusals[case].items():
-            print(f"         not written by {ranges(set(refusing), releases)}: {detail[:150]}")
+            print(f"          not written by {ranges(set(refusing), releases)}: {detail[:150]}")
     print(f"{failures} problems; stores under {root}")
     raise SystemExit(1 if failures else 0)
 
