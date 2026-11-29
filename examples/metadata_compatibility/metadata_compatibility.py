@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import sys
 import tempfile
 import warnings
@@ -380,6 +381,7 @@ def chunk_size_zero(path: Path) -> None:
 
     # Writing a chunk first stores the repaired metadata, so the chunk is stored under it.
     grid = {"name": "regular", "configuration": {"chunk_shape": [0]}}
+    shutil.rmtree(path / "written_to", ignore_errors=True)
     write_json(path / "written_to" / "zarr.json", array_v3(shape=[20], chunk_grid=grid))
     with record_warnings():
         zarr.open_array(path / "written_to", mode="r+")[:2] = 1
@@ -388,7 +390,7 @@ def chunk_size_zero(path: Path) -> None:
     assert sorted(chunk.name for chunk in (path / "written_to" / "c").iterdir()) == ["0", "1"]
     assert zarr.open_array(path / "written_to", mode="r")[:3].tolist() == [1, 1, 0]
 
-    # Consolidating copies the metadata as it is stored, with the chunk size of 0.
+    # Consolidating copies the metadata as it is stored, without the repair.
     entry = consolidated(path / "consolidated", array_v3(shape=[20], chunk_grid=grid))
     assert entry["chunk_grid"] == grid
 
@@ -453,7 +455,7 @@ def regular_grid_edge_lists(path: Path) -> None:
             "configuration": {"kind": "inline", "chunk_shapes": [2, [5, 10, 5]]},
         }
 
-    # Consolidating copies the metadata as it is stored, with the `regular` grid.
+    # Consolidating copies the metadata as it is stored, without the repair.
     entry = consolidated(path / "consolidated", array_v3(shape=[4, 20], chunk_grid=grid))
     assert entry["chunk_grid"] == grid
 
