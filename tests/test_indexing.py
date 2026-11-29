@@ -2077,7 +2077,12 @@ def test_get_selection_out(store: StorePath) -> None:
         assert_array_equal(expect, out.as_numpy_array()[:])
 
 
-@pytest.mark.xfail(reason="reading a field raises TypeError when it is cast to the record dtype")
+@pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning")
+@pytest.mark.xfail(
+    raises=TypeError,
+    strict=True,
+    reason="reading a field raises TypeError when the chunk is cast to the field dtype",
+)
 def test_get_selections_with_fields(store: StorePath) -> None:
     """Would verify that basic, orthogonal, coordinate, and mask selections with structured-array `fields` arguments return the correct sub-fields (xfail: field reads raise TypeError)."""
     a = np.array(
@@ -2201,16 +2206,31 @@ def distinct_values(shape: tuple[int, ...], dtype: np.dtype[Any], start: int) ->
     return out
 
 
+def other_dtype(dtype: np.dtype[Any]) -> np.dtype[Any]:
+    """`dtype` with each integer leaf made float and each float leaf made integer."""
+    if dtype.names is None:
+        return np.dtype("f8" if dtype.kind in "iu" else "i8")
+    return np.dtype([(name, other_dtype(dtype[name])) for name in dtype.names])
+
+
 @pytest.mark.parametrize(
-    ("zarr_format", "shards", "order"),
-    [(2, None, "C"), (2, None, "F"), (3, None, "C"), (3, None, "F"), (3, (2, 6), "C")],
-    ids=["v2", "v2-F", "v3", "v3-F", "v3-sharded"],
+    ("zarr_format", "shards", "order", "pipeline"),
+    [
+        (2, None, "C", "BatchedCodecPipeline"),
+        (2, None, "F", "FusedCodecPipeline"),
+        (3, None, "C", "FusedCodecPipeline"),
+        (3, None, "F", "BatchedCodecPipeline"),
+        (3, (2, 6), "C", "BatchedCodecPipeline"),
+        (3, (2, 6), "C", "FusedCodecPipeline"),
+    ],
+    ids=["v2", "v2-F-fused", "v3-fused", "v3-F", "v3-sharded", "v3-sharded-fused"],
 )
-@pytest.mark.parametrize("pipeline", ["BatchedCodecPipeline", "FusedCodecPipeline"])
 @pytest.mark.parametrize(
-    "fields", ["d", ["d"], ("d",), None, []], ids=["str", "list", "tuple", "none", "empty"]
+    "fields",
+    ["b", ["d"], ("b",), None, []],
+    ids=["str-leaf", "list-nested", "tuple-leaf", "none", "empty"],
 )
-@pytest.mark.parametrize("value_kind", ["array", "python"])
+@pytest.mark.parametrize("value_kind", ["array", "python", "scalar", "other-dtype"])
 @pytest.mark.parametrize(
     "method",
     [
@@ -2232,6 +2252,7 @@ def test_set_selection_with_fields(
     fields: str | list[str] | tuple[str, ...] | None,
     value_kind: str,
     method: str,
+    request: pytest.FixtureRequest,
 ) -> None:
     """A write that names one field changes only that field of the selected records, matching NumPy; naming no field writes whole records. Records outside the selection, and the other fields of records in never-written chunks, keep their values."""
     field_names = (
@@ -2283,13 +2304,29 @@ def test_set_selection_with_fields(
             sel = (slice(0, 2), 0)
             expected_index = (slice(0, 2 * block_shape[0]), slice(0, block_shape[1]))
         shape = target[expected_index].shape
-        if method == "basic-broadcast":
-            if not field_names:
-                pytest.skip("broadcasting whole records across chunks is a separate bug")
+        if method == "basic-broadcast" and value_kind != "scalar":
+            # the value broadcasts along the leading axis of the selection
             shape = shape[-1:]
+            if not field_names:
+                request.applymarker(
+                    pytest.mark.xfail(
+                        raises=IndexError,
+                        strict=True,
+                        reason="a whole-record write of a value that broadcasts along a "
+                        "leading axis raises IndexError, for any dtype",
+                    )
+                )
+        if value_kind == "scalar":
+            shape = ()
         value_array = distinct_values(shape, target.dtype, start=100)
-        # Python values are tuples (records) or nested lists of them
-        value: Any = value_array if value_kind == "array" else value_array.tolist()
+        value: Any
+        if value_kind == "array":
+            value = value_array
+        elif value_kind == "other-dtype":
+            value = value_array.astype(other_dtype(target.dtype))
+        else:
+            # a Python number or tuple (record), or nested lists of them
+            value = value_array.tolist()
 
         if method in ("basic", "basic-broadcast", "basic-0d"):
             z.set_basic_selection(sel, value, fields=fields)
@@ -2311,18 +2348,31 @@ def test_set_selection_with_fields(
 
 
 @pytest.mark.parametrize("fields", [["a", "b"], ("a", "b")], ids=["list", "tuple"])
-@pytest.mark.parametrize("method", ["basic", "orthogonal", "coordinate", "mask", "block"])
+@pytest.mark.parametrize(
+    "method", ["basic", "orthogonal", "coordinate", "mask", "block", "setitem"]
+)
 def test_set_selection_with_multiple_fields_raises(
     fields: list[str] | tuple[str, ...], method: str
 ) -> None:
     """A write that names several fields is rejected, because NumPy-style multi-field assignment is not supported."""
     z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
-    setter = getattr(z, f"set_{method}_selection")
     sel: Any = [True, False, True, False] if method == "mask" else [0, 2]
-    if method in ("basic", "block"):
+    if method in ("basic", "block", "setitem"):
         sel = slice(0, 2)
-    with pytest.raises(IndexError, match="multiple fields are not supported"):
-        setter(sel, 1, fields=fields)
+    if method == "setitem":
+        with pytest.raises(IndexError, match="multiple fields are not supported"):
+            z[(sel, *fields)] = 1
+    else:
+        setter = getattr(z, f"set_{method}_selection")
+        with pytest.raises(IndexError, match="multiple fields are not supported"):
+            setter(sel, 1, fields=fields)
+
+
+def test_set_coordinate_selection_with_out_of_range_python_value_raises() -> None:
+    """A coordinate write of a Python number the dtype cannot hold is rejected, as for other writes, rather than wrapping."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype="uint8", fill_value=0)
+    with pytest.raises(OverflowError):
+        z.vindex[[0, 2]] = [300, 1]
 
 
 def test_set_selection_with_missing_field_raises() -> None:
