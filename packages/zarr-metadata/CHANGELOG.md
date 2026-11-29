@@ -2,6 +2,59 @@
 
 <!-- towncrier release notes start -->
 
+## 0.9.0 (2026-11-16)
+
+### Features
+
+- `zarr_metadata.typed_json.check` and definitions' configurations now read more annotated-types constraints, as pydantic does: `MinLen`, `MaxLen` and `Len` on an array or a string, and `MultipleOf` on an integer. A value outside them is an `invalid_value` problem whose `ctx` uses pydantic's names (`min_length`, `multiple_of`), and the JSON Schema writes the matching keyword, such as `minItems`, `minLength` or `multipleOf`. A constraint on a type it does not apply to raises `TypeError`. Constant rules now live on the types, so the JSON Schemas say them too: non-empty `codecs`, sharding `codecs` and `index_codecs`, rectilinear edge lists, `struct` fields and v3 `struct` field names; `length_bytes` of at least 1 for `null_terminated_bytes` and zarr-python `raw_bytes`, and a positive multiple of 4 for `fixed_length_utf32`. Raw `r<N>` declares its bits a positive multiple of 8 on its type, and a refused name's message now names them: `bits in "r12": ...`. `check` now also refuses `"codecs": []`. ([#4636](https://github.com/zarr-developers/zarr-python/pull/4636))
+
+- Add `ZarrV3NodeType` and `ZARR_V3_NODE_TYPE` for the `node_type` member of a
+    v3 document, and constants for the separator the spec assumes when one is
+    absent: `ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR` (`"."`),
+    `DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR` (`"/"`) and
+    `V2_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR` (`"."`). The `TypeIs` functions
+    `is_zarr_v2_array_order`, `is_zarr_v2_array_dimension_separator` (in
+    `zarr_metadata.v2.array`) and `is_zarr_v3_node_type` (in `zarr_metadata.v3`)
+    narrow any value to the matching `Literal` type, under every type checker. ([#4638](https://github.com/zarr-developers/zarr-python/pull/4638))
+
+### Bugfixes
+
+- Strategies in `zarr_metadata.testing.strategies` that draw codec pipelines, such as `array_documents` and `pipelines`, now draw the same examples on every derandomized Hypothesis run. A codec was sampled from options that hold strategies, which Hypothesis labels by their memory address, so the examples its mutator produced varied from one process to the next. ([#4635](https://github.com/zarr-developers/zarr-python/pull/4635))
+
+- The `rectilinear` chunk grid now refuses an empty list of chunk edge lengths, such as `"chunk_shapes": [[]]`, even along a dimension of length 0. zarr-extensions#78 made the list form non-empty; a dimension with no chunks writes a bare integer instead. The JSON Schema says `minItems: 1` for the list, and `chunk_grid_configurations` no longer draws an empty list. ([#4636](https://github.com/zarr-developers/zarr-python/pull/4636))
+
+
+## 0.8.0 (2026-11-12)
+
+### Features
+
+- **Breaking:** `create_default` derives each member that depends on a member given, unless that member is given too. A data type brings its default fill value and, in v3, its array -> bytes codec: `vlen-utf8` for `string`, `vlen-bytes` for `bytes` and `variable_length_bytes`, and `bytes` otherwise, so `ZarrV3ArrayMetadata.create_default(data_type="string")` now works. Some defaults change: a time data type gets `"NaT"` where it got `0`, `|O` gets `null` where it got `0`, and in v2 `|b1` gets `false`, `|S` and `<U` get `""`, and `|V` and structs get null bytes, where these got `null`. The defaults come from new hooks on a data type definition, `fill_value_default` and, in v3, `array_bytes_codec_default`, so an extension data type can declare its own, with `ConstantFillValue` for a default that does not depend on the configuration. `zarr_metadata.definition.default_fill_value` and `zarr_metadata.v3.definition.default_array_bytes_codec` read them. ([#4621](https://github.com/zarr-developers/zarr-python/pull/4621))
+
+- **Breaking:** A v3 codec is defined with the class of its kind, `ArrayArrayCodecDefinition`, `ArrayBytesCodecDefinition` or `BytesBytesCodecDefinition`, instead of `CodecDefinition(kind=...)`, and `CodecDefinition` is now their abstract base. Only a codec that receives an array, an `ArrayCodecDefinition`, takes `chunk_rules` and `pipelines`, and only an array -> array codec takes `transition`, so giving one to a codec that cannot use it is a `TypeError`.
+
+    A v3 data type definition declares what kind of numbers its values are with `number_class`, a `NumberClass`: `"integral"`, `"floating_point"`, `"complex"` or `"non_numeric"`. `cast_value` and `scale_offset` read it instead of a list of data type names, so a data type defined elsewhere is judged by what it declares: both refuse one that declares complex or non-numeric values, `cast_value` refuses to `wrap` to one that declares floating-point values, and one that declares no number class is accepted by both, as before. ([#4628](https://github.com/zarr-developers/zarr-python/pull/4628))
+
+### Bugfixes
+
+- `ZarrV2ArrayMetadata.create_default(shape=...)` derives a chunk length of 1 for a dimension of length 0, as the v3 model does, where it wrote 0, which zarr-python repairs to 1 on read. ([#4621](https://github.com/zarr-developers/zarr-python/pull/4621))
+
+- **Breaking:** `cast_value` and `scale_offset` refuse data types their specs do not list, which they accepted: both refuse `numpy.datetime64` and `numpy.timedelta64`, which `cast_value` also refuses as the data type it casts to, and `scale_offset` refuses `complex64` and `complex128`. `zarr_metadata.testing.strategies` no longer draws these combinations. ([#4628](https://github.com/zarr-developers/zarr-python/pull/4628))
+
+### Deprecations and Removals
+
+- **Breaking:** The models' `update` method is now `replace`, the name Python gives a method that returns a changed copy of an immutable value, as `str.replace`, `datetime.replace` and `dataclasses.replace` do: `update`, as `dict.update` uses it, says that the object itself changes. It takes the same members and returns a new model, read in the model's own scope, as before. Each model also defines `__replace__`, so `copy.replace(model, attributes={"a": 1})` works on Python 3.13 and later. To migrate, rename each `model.update(...)` call to `model.replace(...)`. The `...Update` TypedDicts that type its members keep their names. ([#4622](https://github.com/zarr-developers/zarr-python/pull/4622))
+
+### Misc
+
+- The types of every extension (each codec's, data type's, chunk grid's and
+    chunk key encoding's name constants, `Literal` types, configuration and object
+    `TypedDict`s and metadata aliases, in both formats) now live in private modules
+    that hold types only and import no definition. A definition of one kind can
+    therefore import the types of another kind at run time, as a data type that
+    names its default codec does. Every name keeps its public import paths, since
+    each extension's module re-exports its types. ([#4627](https://github.com/zarr-developers/zarr-python/pull/4627))
+
+
 ## 0.7.0 (2026-11-11)
 
 ### Features
