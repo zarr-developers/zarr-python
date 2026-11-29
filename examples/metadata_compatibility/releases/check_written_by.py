@@ -9,7 +9,9 @@ Check the "Written by" lines of the Metadata compatibility page against zarr rel
 This script runs `write_with_release.py` with zarr 2.18.7 and every zarr 3 release, each
 in an environment that `uv` builds, and finds which releases wrote the metadata of each
 case. `CLAIMS` holds what the page says: the releases that wrote it. The script reports
-every case where the two differ, and every release or case that could not run.
+every case where the two differ, and every release or case that could not run. It also
+prints why each release that refused to write a case's metadata refused, so that a
+refusal for an unrelated reason shows.
 
     uv run check_written_by.py                       # every case, every release
     uv run check_written_by.py --case json_nan_tokens/format_3_array
@@ -83,7 +85,10 @@ CLAIMS: dict[str, frozenset[str]] = {
 
 
 def run_release(release: str, cases: list[str], root: Path) -> dict[str, dict[str, str]]:
-    """Run the writer with one release. Return each case's result, or raise if it failed."""
+    """Run the writer with one release. Return each case's result, or raise if it failed.
+
+    With no `cases`, the writer runs all of its cases, which must be those of `CLAIMS`.
+    """
     result = subprocess.run(
         [
             "uv",
@@ -108,8 +113,11 @@ def run_release(release: str, cases: list[str], root: Path) -> dict[str, dict[st
         if line.startswith("RESULT "):
             parsed = json.loads(line.removeprefix("RESULT "))
             results[parsed["case"]] = parsed
-    if result.returncode != 0 or set(results) != set(cases):
-        raise RuntimeError(f"exit {result.returncode}\n{result.stdout}\n{result.stderr}".strip())
+    if result.returncode != 0 or set(results) != set(cases or CLAIMS):
+        raise RuntimeError(
+            f"exit {result.returncode}; cases run: {sorted(results)}\n"
+            f"{result.stdout}\n{result.stderr}".strip()
+        )
     if any(parsed["zarr"] != release for parsed in results.values()):
         raise RuntimeError(f"ran with another zarr than {release}")
     return results
@@ -136,14 +144,16 @@ def main() -> None:
     parser.add_argument("--keep", type=Path, help="keep the stores in this directory")
     arguments = parser.parse_args()
     cases = arguments.case or list(CLAIMS)
+    named = arguments.case
     releases = tuple(release for release in RELEASES if release in (arguments.release or RELEASES))
     root = arguments.keep or Path(tempfile.mkdtemp())
 
     failures = 0
     written: dict[str, set[str]] = {case: set() for case in cases}
+    refusals: dict[str, dict[str, list[str]]] = {case: {} for case in cases}
     for release in releases:
         try:
-            results = run_release(release, cases, root)
+            results = run_release(release, named, root)
         except RuntimeError as error:
             failures += 1
             print(
@@ -153,6 +163,8 @@ def main() -> None:
         for case, result in results.items():
             if result["outcome"] == "written":
                 written[case].add(release)
+            elif result["detail"]:
+                refusals[case].setdefault(result["detail"], []).append(release)
             elif result["outcome"] == "could not run":
                 failures += 1
                 print(f"ERROR    {case} could not run with zarr {release}: {result['detail']}")
@@ -165,6 +177,8 @@ def main() -> None:
         print(f"{status:8} {case}: written by {ranges(found, releases) or 'none'}")
         if status != "ok":
             print(f"         the page says: {ranges(claimed, releases) or 'none'}")
+        for detail, refusing in refusals[case].items():
+            print(f"         not written by {ranges(set(refusing), releases)}: {detail[:150]}")
     print(f"{failures} problems; stores under {root}")
     raise SystemExit(1 if failures else 0)
 

@@ -25,7 +25,7 @@ uv run examples/metadata_compatibility/metadata_compatibility.py samples
 
 ## Writing the metadata with old releases
 
-The reproducers write the metadata that old releases wrote by hand, as JSON. The
+The reproducers write by hand, as JSON, the metadata that old releases wrote. The
 scripts in `releases/` get it from the releases themselves, so the "Written by"
 lines of the page can be checked. The test suite does not run them: they need
 network access and an environment per release.

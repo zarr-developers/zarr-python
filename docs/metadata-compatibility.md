@@ -227,7 +227,7 @@ of metadata, and asserts that `zarr` reads or writes them as this page says.
 Given a directory, the script keeps the stores there, one directory per
 function, for reading with another Zarr implementation.
 
-The reproducers write the metadata that old releases wrote by hand. Two scripts
+The reproducers write by hand the metadata that old releases wrote. Two scripts
 in
 [`examples/metadata_compatibility/releases/`](https://github.com/zarr-developers/zarr-python/tree/main/examples/metadata_compatibility/releases)
 get it from the releases themselves. `write_with_release.py` runs with a

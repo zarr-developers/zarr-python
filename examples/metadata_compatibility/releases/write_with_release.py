@@ -136,9 +136,12 @@ def chunk_size_true(path: Path, zarr_format: int) -> bool:
 
 def regular_grid_edge_lists(path: Path) -> bool:
     """`chunks=(2, (5, 10, 5))` is stored as a `regular` grid that lists edge lengths."""
-    # Releases that do not read nested chunks refuse them with a TypeError.
+    # Releases that do not read nested chunks refuse them with a TypeError. With the flag,
+    # releases that read them as a rectilinear grid write one instead of refusing.
     refusals = (*REFUSALS, TypeError)
-    create_array(path, 3, refusals, shape=(4, 20), chunks=(2, (5, 10, 5)), dtype="i4")
+    check_format(3)
+    with zarr.config.set({"array.rectilinear_chunks": True}):
+        create_array(path, 3, refusals, shape=(4, 20), chunks=(2, (5, 10, 5)), dtype="i4")
     grid = array_document(path, 3)["chunk_grid"]
     assert isinstance(grid, dict)
     return grid["name"] == "regular" and chunk_shape_json(path, 3) == "[2, [5, 10, 5]]"
