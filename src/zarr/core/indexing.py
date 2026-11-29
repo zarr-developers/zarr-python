@@ -1574,7 +1574,8 @@ def check_fields(fields: Fields | None, dtype: np.dtype[Any]) -> np.dtype[Any]:
         raise IndexError(
             f"'fields' argument must be a string or list of strings; found {type(fields)!r}"
         )
-    if fields:
+    # an empty string names a field (one that cannot exist); an empty sequence names none
+    if isinstance(fields, str) or fields:
         if dtype.names is None:
             raise IndexError("invalid 'fields' argument, array does not have any fields")
         try:

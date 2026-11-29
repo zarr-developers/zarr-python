@@ -5,7 +5,7 @@ import warnings
 from collections import Counter
 from dataclasses import asdict
 from dataclasses import fields as dataclass_fields
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import numpy as np
@@ -39,6 +39,7 @@ from zarr.core.indexing import (
     oindex_set,
     replace_ellipsis,
 )
+from zarr.core.sync import sync
 from zarr.registry import get_ndbuffer_class
 from zarr.storage import MemoryStore, StorePath
 
@@ -2076,9 +2077,9 @@ def test_get_selection_out(store: StorePath) -> None:
         assert_array_equal(expect, out.as_numpy_array()[:])
 
 
-@pytest.mark.xfail(reason="fields are not supported in v3")
+@pytest.mark.xfail(reason="reading a field raises TypeError when it is cast to the record dtype")
 def test_get_selections_with_fields(store: StorePath) -> None:
-    """Would verify that basic, orthogonal, coordinate, and mask selections with structured-array `fields` arguments return the correct sub-fields (xfail: fields unsupported in v3)."""
+    """Would verify that basic, orthogonal, coordinate, and mask selections with structured-array `fields` arguments return the correct sub-fields (xfail: field reads raise TypeError)."""
     a = np.array(
         [("aaa", 1, 4.2), ("bbb", 2, 8.4), ("ccc", 3, 12.6)],
         dtype=[("foo", "S3"), ("bar", "i4"), ("baz", "f8")],
@@ -2185,140 +2186,171 @@ def test_get_selections_with_fields(store: StorePath) -> None:
         z.get_basic_selection(Ellipsis, fields=slice(None))  # type: ignore[arg-type]
 
 
-@pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning")
-def test_set_selections_with_fields(store: StorePath) -> None:
-    """Basic, orthogonal, coordinate, and mask set-selections with structured-array `fields` write only the named field and reject multi-field assignment."""
-    v = np.array(
-        [("aaa", 1, 4.2), ("bbb", 2, 8.4), ("ccc", 3, 12.6)],
-        dtype=[("foo", "S3"), ("bar", "i4"), ("baz", "f8")],
-    )
-    a = np.empty_like(v)
-    z = zarr_array_from_numpy_array(store, v, chunk_shape=(2,))
+FIELDS_DTYPE = np.dtype([("a", "i4"), ("b", "f8"), ("d", [("x", "i2"), ("y", "i2")])])
+FIELDS_FILL = np.array((1, 2.5, (3, 4)), dtype=FIELDS_DTYPE)[()]
 
-    fields_fixture: list[str | list[str]] = [
-        "foo",
-        [],
-        ["foo"],
-        ["foo", "bar"],
-        ["foo", "baz"],
-        ["bar", "baz"],
-        ["foo", "bar", "baz"],
-        ["bar", "foo"],
-        ["baz", "bar", "foo"],
-    ]
 
-    for fields in fields_fixture:
-        # currently multi-field assignment is not supported in numpy, so we won't support
-        # it either
-        if isinstance(fields, list) and len(fields) > 1:
-            with pytest.raises(IndexError):
-                z.set_basic_selection(Ellipsis, v, fields=fields)
-            with pytest.raises(IndexError):
-                z.set_orthogonal_selection([0, 2], v[[0, 2]], fields=fields)  # type: ignore[arg-type]
-            with pytest.raises(IndexError):
-                z.set_coordinate_selection([0, 2], v[[0, 2]], fields=fields)
-            with pytest.raises(IndexError):
-                z.set_mask_selection([True, False, True], v[[0, 2]], fields=fields)  # type: ignore[arg-type]
-
-        else:
-            if isinstance(fields, list) and len(fields) == 1:
-                # work around numpy does not support multi-field assignment even if there
-                # is only one field
-                key = fields[0]
-            elif isinstance(fields, list) and len(fields) == 0:
-                # work around numpy ambiguity about what is a field selection
-                key = Ellipsis
-            else:
-                key = fields
-
-            # setup expectation
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            assert_array_equal(a, z[:])
-            a[key] = v[key]
-            # total selection
-            z.set_basic_selection(Ellipsis, v[key], fields=fields)
-            assert_array_equal(a, z[:])
-
-            # basic selection with slice
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            a[key][0:2] = v[key][0:2]
-            z.set_basic_selection(slice(0, 2), v[key][0:2], fields=fields)
-            assert_array_equal(a, z[:])
-
-            # orthogonal selection
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            ix = [0, 2]
-            a[key][ix] = v[key][ix]
-            z.set_orthogonal_selection(ix, v[key][ix], fields=fields)
-            assert_array_equal(a, z[:])
-
-            # coordinate selection
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            ix = [0, 2]
-            a[key][ix] = v[key][ix]
-            z.set_coordinate_selection(ix, v[key][ix], fields=fields)
-            assert_array_equal(a, z[:])
-
-            # mask selection
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            ix = [True, False, True]
-            a[key][ix] = v[key][ix]
-            z.set_mask_selection(ix, v[key][ix], fields=fields)
-            assert_array_equal(a, z[:])
+def distinct_values(shape: tuple[int, ...], dtype: np.dtype[Any], start: int) -> npt.NDArray[Any]:
+    """An array whose scalar leaves differ from each other, field by field."""
+    out = np.empty(shape, dtype=dtype)
+    if dtype.names is None:
+        out[...] = (np.arange(product(shape)) + start).reshape(shape)
+    else:
+        for k, name in enumerate(dtype.names):
+            out[name] = distinct_values(shape, dtype[name], start + 1000 * (k + 1))
+    return out
 
 
 @pytest.mark.parametrize(
-    ("zarr_format", "shards"), [(2, None), (3, None), (3, (6,))], ids=["v2", "v3", "v3-sharded"]
+    ("zarr_format", "shards", "order"),
+    [(2, None, "C"), (2, None, "F"), (3, None, "C"), (3, None, "F"), (3, (2, 6), "C")],
+    ids=["v2", "v2-F", "v3", "v3-F", "v3-sharded"],
 )
-@pytest.mark.parametrize("read_missing_chunks", [True, False])
-def test_set_field_preserves_other_fields(
-    zarr_format: ZarrFormat, shards: tuple[int, ...] | None, read_missing_chunks: bool
+@pytest.mark.parametrize("pipeline", ["BatchedCodecPipeline", "FusedCodecPipeline"])
+@pytest.mark.parametrize(
+    "fields", ["d", ["d"], ("d",), None, []], ids=["str", "list", "tuple", "none", "empty"]
+)
+@pytest.mark.parametrize("value_kind", ["array", "python"])
+@pytest.mark.parametrize(
+    "method",
+    [
+        "basic",
+        "basic-broadcast",
+        "basic-0d",
+        "orthogonal",
+        "coordinate",
+        "mask",
+        "block",
+        "setitem",
+    ],
+)
+def test_set_selection_with_fields(
+    zarr_format: ZarrFormat,
+    shards: tuple[int, ...] | None,
+    order: Literal["C", "F"],
+    pipeline: str,
+    fields: str | list[str] | tuple[str, ...] | None,
+    value_kind: str,
+    method: str,
 ) -> None:
-    """Writing one field of a structured array leaves the other fields of each record unchanged, including in chunks that were never written."""
-    dtype = np.dtype([("a", "i4"), ("b", "f8"), ("c", "i2")])
-    data = np.array([(i, i * 1.5, -i) for i in range(10)], dtype=dtype)
-    z = zarr.create_array(
-        {},
-        shape=(12,),
-        chunks=(3,),
-        shards=shards,
-        dtype=dtype,
-        zarr_format=zarr_format,
-        fill_value=None if zarr_format == 2 else 0,
-        config={"read_missing_chunks": read_missing_chunks},
+    """A write that names one field changes only that field of the selected records, matching NumPy; naming no field writes whole records. Records outside the selection, and the other fields of records in never-written chunks, keep their values."""
+    field_names = (
+        [fields] if isinstance(fields, str) else list(fields if fields is not None else [])
     )
-    # the last chunk (elements 9-11) is only partly written, the last shard is missing
-    z[:10] = data
-    expected = np.zeros(12, dtype=dtype)
-    expected[:10] = data
+    store = MemoryStore()
+    with zarr.config.set({"codec_pipeline.path": f"zarr.core.codec_pipeline.{pipeline}"}):
+        # A field write reads the selected records first. It must read missing chunks as
+        # the fill value even when reads of the array would raise for them.
+        z = zarr.create_array(
+            store,
+            shape=(4, 6),
+            chunks=(2, 3),
+            shards=shards,
+            dtype=FIELDS_DTYPE,
+            zarr_format=zarr_format,
+            fill_value=FIELDS_FILL,
+            order=order if zarr_format == 2 else None,
+            config={"order": order, "read_missing_chunks": False},
+        )
+        expected = np.full((4, 6), FIELDS_FILL, dtype=FIELDS_DTYPE)
+        written = distinct_values((2, 6), FIELDS_DTYPE, start=0)
+        # rows 2-3 (the second row of chunks, and the second shard) are never written
+        z[:2] = written
+        expected[:2] = written
+        assert not sync(store.exists("1.0" if zarr_format == 2 else "c/1/0"))
 
-    z.set_basic_selection(slice(2, 8), np.full(6, 7.0), fields="b")
-    expected["b"][2:8] = 7.0
-    z.set_basic_selection(4, 9, fields=["a"])
-    expected["a"][4] = 9
-    z.set_orthogonal_selection([0, 11], np.array([-5, -6], dtype="i2"), fields="c")
-    expected["c"][[0, 11]] = [-5, -6]
-    z.set_coordinate_selection([10, 1], 3.25, fields="b")
-    expected["b"][[10, 1]] = 3.25
-    mask = np.zeros(12, dtype=bool)
-    mask[[5, 9]] = True
-    z.set_mask_selection(mask, 8, fields="a")
-    expected["a"][mask] = 8
+        target = expected[field_names[0]] if field_names else expected
+        sel: Any
+        if method in ("basic", "basic-broadcast", "setitem"):
+            sel = (slice(1, 4), slice(2, 5))
+            expected_index: Any = sel
+        elif method == "basic-0d":
+            sel = (3, 4)
+            expected_index = sel
+        elif method == "orthogonal":
+            sel = ([0, 3], [1, 5])
+            expected_index = np.ix_(*sel)
+        elif method == "coordinate":
+            sel = ([0, 3, 2], [5, 0, 4])
+            expected_index = sel
+        elif method == "mask":
+            sel = np.zeros((4, 6), dtype=bool)
+            sel[[0, 3, 2], [1, 4, 0]] = True
+            expected_index = sel
+        else:
+            # blocks are shards when the array is sharded
+            block_shape = shards if shards is not None else (2, 3)
+            sel = (slice(0, 2), 0)
+            expected_index = (slice(0, 2 * block_shape[0]), slice(0, block_shape[1]))
+        shape = target[expected_index].shape
+        if method == "basic-broadcast":
+            if not field_names:
+                pytest.skip("broadcasting whole records across chunks is a separate bug")
+            shape = shape[-1:]
+        value_array = distinct_values(shape, target.dtype, start=100)
+        # Python values are tuples (records) or nested lists of them
+        value: Any = value_array if value_kind == "array" else value_array.tolist()
 
-    assert_array_equal(z[:], expected)
+        if method in ("basic", "basic-broadcast", "basic-0d"):
+            z.set_basic_selection(sel, value, fields=fields)
+        elif method == "orthogonal":
+            z.set_orthogonal_selection(sel, value, fields=fields)
+        elif method == "coordinate":
+            z.set_coordinate_selection(sel, value, fields=fields)
+        elif method == "mask":
+            z.set_mask_selection(sel, value, fields=fields)
+        elif method == "block":
+            z.set_block_selection(sel, value, fields=fields)
+        else:
+            z[(*sel, *field_names)] = value
+        target[expected_index] = value_array
+
+    # read through a fresh handle that fills missing chunks
+    actual = zarr.open_array(store, mode="r", config={"read_missing_chunks": True})[...]
+    assert_array_equal(actual, expected)
 
 
-def test_set_multiple_fields_as_tuple_raises() -> None:
-    """A tuple naming several fields is rejected for writes, like a list."""
-    dtype = np.dtype([("a", "i4"), ("b", "f8")])
-    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=dtype, fill_value=0)
+@pytest.mark.parametrize("fields", [["a", "b"], ("a", "b")], ids=["list", "tuple"])
+@pytest.mark.parametrize("method", ["basic", "orthogonal", "coordinate", "mask", "block"])
+def test_set_selection_with_multiple_fields_raises(
+    fields: list[str] | tuple[str, ...], method: str
+) -> None:
+    """A write that names several fields is rejected, because NumPy-style multi-field assignment is not supported."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    setter = getattr(z, f"set_{method}_selection")
+    sel: Any = [True, False, True, False] if method == "mask" else [0, 2]
+    if method in ("basic", "block"):
+        sel = slice(0, 2)
     with pytest.raises(IndexError, match="multiple fields are not supported"):
-        z.set_basic_selection(slice(None), 1, fields=("a", "b"))
+        setter(sel, 1, fields=fields)
+
+
+def test_set_selection_with_missing_field_raises() -> None:
+    """A write that names a field the dtype does not have is rejected."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="field not found"):
+        z.set_basic_selection(slice(None), 1, fields="z")
+
+
+def test_set_selection_with_empty_field_name_raises() -> None:
+    """A write that names the empty string as its field is rejected, rather than writing the whole record."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="field not found"):
+        z.set_basic_selection(slice(None), 1, fields="")
+
+
+def test_set_selection_with_fields_on_unstructured_array_raises() -> None:
+    """A write that names a field of an array without fields is rejected."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype="i4", fill_value=0)
+    with pytest.raises(IndexError, match="does not have any fields"):
+        z.set_basic_selection(slice(None), 1, fields="a")
+
+
+def test_set_selection_with_non_string_fields_raises() -> None:
+    """A write whose `fields` is neither a string nor a sequence of strings is rejected."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="must be a string or list of strings"):
+        z.set_basic_selection(slice(None), 1, fields=1)  # type: ignore[arg-type]
 
 
 def test_slice_selection_uints() -> None:

@@ -3002,8 +3002,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing values to be stored into the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
         prototype : BufferPrototype, optional
             The prototype of the buffer used for setting the data. If not provided, the
             default buffer prototype is used.
@@ -3237,8 +3238,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like array containing the data to be stored in the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
         prototype : BufferPrototype, optional
             The prototype of the buffer used for setting the data. If not provided, the
             default buffer prototype is used.
@@ -3449,8 +3451,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing values to be stored into the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
 
         Examples
         --------
@@ -3629,8 +3632,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing values to be stored into the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
 
         Examples
         --------
@@ -3697,19 +3701,21 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         # setup indexer
         indexer = CoordinateIndexer(selection, self.shape, self._chunk_grid)
 
+        # the dtype of one element of `value`: the named field, or the whole record
+        value_dtype = check_fields(check_no_multi_fields(fields), self.dtype)
         # handle value - need ndarray-like flatten value
-        if not is_scalar(value, self.dtype):
+        if not is_scalar(value, value_dtype):
             try:
                 from numcodecs.compat import ensure_ndarray_like
 
                 value = ensure_ndarray_like(value)  # TODO replace with agnostic
             except TypeError:
                 # Handle types like `list` or `tuple`
-                value = np.array(value)  # TODO replace with agnostic
+                value = np.array(value, dtype=value_dtype)  # TODO replace with agnostic
         if hasattr(value, "shape") and len(value.shape) > 1:
             value = np.array(value).reshape(-1)
 
-        if not is_scalar(value, self.dtype) and (
+        if not is_scalar(value, value_dtype) and (
             isinstance(value, NDArrayLike) and indexer.shape != value.shape
         ):
             raise ValueError(
@@ -3841,8 +3847,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing the data to be stored in the block selection.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
         prototype : BufferPrototype, optional
             The prototype of the buffer used for setting the data. If not provided, the
             default buffer prototype is used.
@@ -5845,7 +5852,6 @@ async def _set_selection(
     dtype = zdtype.to_native_dtype()
 
     # check fields are sensible
-    check_fields(fields, dtype)
     fields = check_no_multi_fields(fields)
     # the dtype of the values being written: a single field, or the whole record
     value_dtype = check_fields(fields, dtype)
@@ -5872,7 +5878,7 @@ async def _set_selection(
                 value = np.array(value, dtype=value_dtype, order="A")
     value = cast("NDArrayLike", value)
 
-    if fields:
+    if fields is not None:
         # A field write must preserve the other fields of each record, so read the
         # selected records, replace the field, and write the whole records back.
         # Missing chunks are read as the fill value, as for any partial chunk write.
