@@ -256,6 +256,7 @@ def test_null_terminated_bytes_byte_list_fill_value(zarr_format: ZarrFormat) -> 
     [
         ("bytes", [{"name": "vlen-bytes"}], []),
         ("bytes", [{"name": "vlen-bytes"}], [104, 105]),
+        ("variable_length_bytes", [{"name": "vlen-bytes"}], []),
         ("variable_length_bytes", [{"name": "vlen-bytes"}], [104, 105]),
         (
             {"name": "raw_bytes", "configuration": {"length_bytes": 2}},

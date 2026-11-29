@@ -900,8 +900,8 @@ class RawBytes(ZDType[np.dtypes.VoidDType[int], np.void], HasLength, HasItemSize
 
         A base64-encoded string is accepted in both Zarr formats. In Zarr format 3 a
         list of integers in the range [0, 255] is accepted as well, with one integer
-        for each byte of this data type. That is the fill value encoding of the raw
-        data types, `r*`, in the Zarr V3 specification.
+        for each byte of this data type. The raw data types of the Zarr V3
+        specification, `r*`, write their fill value as such a list.
 
         Parameters
         ----------
@@ -922,8 +922,8 @@ class RawBytes(ZDType[np.dtypes.VoidDType[int], np.void], HasLength, HasItemSize
             If the data is not a base64-encoded string or, in Zarr format 3, a list of
             byte values.
         ValueError
-            If the data is a list of byte values whose length is not the length of this
-            data type.
+            If the data is a string that cannot be decoded as base64, or a list of byte
+            values whose length is not the length of this data type.
         """
         if check_json_str(data):
             return self.to_native_dtype().type(base64.standard_b64decode(data))
