@@ -396,8 +396,13 @@ VARIABLE_LENGTH_BYTES_DATA_TYPE_NAME: Final = "variable_length_bytes"
 VariableLengthBytesDataTypeName = Literal["variable_length_bytes"]
 """Literal type of the `data_type` field for `variable_length_bytes`."""
 
-VariableLengthBytesFillValue = Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for `variable_length_bytes`: a `Base64Bytes` string, which is what zarr-python writes and reads."""
+VariableLengthBytesFillValue = tuple[ByteValue, ...] | Base64Bytes
+"""Permitted JSON shape of the `fill_value` field for `variable_length_bytes`.
+
+Either a `Base64Bytes` string, which is what zarr-python writes, or a JSON
+array of integers in `[0, 255]`, one per byte. zarr-python reads both, as
+it does for `bytes`, because one class of its reads both names.
+"""
 
 
 # fixed_length_utf32: https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md

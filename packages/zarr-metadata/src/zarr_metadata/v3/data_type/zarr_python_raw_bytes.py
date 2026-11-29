@@ -41,10 +41,12 @@ def _fill_value_rules(
     without a word, which loses the bytes past the end, so a longer value
     is a problem.
 
-    Byte values must number exactly `length_bytes`, one per byte, which is
-    what the spec asks of the fill value of `r<N>`
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L97-L99).
-    zarr-python refuses any other number of them.
+    Byte values must number exactly `length_bytes`, one per byte:
+    zarr-python refuses any other number of them. The spec writes the fill
+    value of `r<N>` as byte values too
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L97-L99),
+    and `zarr_metadata.v3.data_type.raw` reads its count of them as one
+    per byte as well.
     """
     length_bytes = configuration["length_bytes"]
     if isinstance(value, str):

@@ -138,6 +138,9 @@ def test_zarr_python_is_core_and_extensions_with_zarr_python_s_own_data_types() 
         # Byte values, one per byte, are the same value as the string of those bytes.
         (_RAW, [65, 0, 0, 0], "QQAAAA=="),
         ("variable_length_bytes", "QQAA", "QQAA"),
+        # Byte values are the same value as the string of those bytes, as for `bytes`.
+        ("variable_length_bytes", [65, 0], "QQA="),
+        ("variable_length_bytes", [], ""),
     ],
 )
 def test_the_canonical_fill_value(data_type: object, value: object, canonical: str) -> None:
@@ -196,10 +199,11 @@ def test_error_raw_bytes_byte_values_that_do_not_number_length_bytes(value: list
     assert problems[0].message == f"expected 4 byte values, got {len(value)}"
 
 
-@pytest.mark.parametrize("data_type", [_NULL_TERMINATED, "variable_length_bytes"])
-def test_error_byte_values_for_a_type_that_takes_a_string(data_type: object) -> None:
-    resolved, _ = resolve(data_type, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
-    assert [(p.loc, p.kind) for p in fill_value_problems(resolved, [65, 66])] != []
+def test_error_null_terminated_bytes_written_as_byte_values() -> None:
+    resolved, _ = resolve(_NULL_TERMINATED, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
+    assert [(p.loc, p.kind) for p in fill_value_problems(resolved, [65, 66])] == [
+        ((), "invalid_type")
+    ]
 
 
 @pytest.mark.parametrize("data_type", [_NULL_TERMINATED, "variable_length_bytes", _RAW])

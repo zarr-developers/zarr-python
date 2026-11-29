@@ -220,7 +220,7 @@ def _complex_fill_values(width: FloatWidth) -> st.SearchStrategy[JSONValue]:
 _BYTES_FILL_VALUES: Final = st.integers(0, _MAX_BYTES).flatmap(_byte_values) | st.binary(
     max_size=_MAX_BYTES
 ).map(_base64)
-"""A `bytes` fill value: byte values, or the bytes in standard-alphabet base64."""
+"""A `bytes` or `variable_length_bytes` fill value: byte values, or the bytes in standard-alphabet base64."""
 
 _TEXT: Final = st.text(CHARACTERS, max_size=16)
 
@@ -365,7 +365,7 @@ DATA_TYPE_STRATEGIES: Final[Mapping[DataTypeDefinition[Any], DataTypeStrategy]] 
         ),
         fill_values=_base64_fill_values,
     ),
-    VARIABLE_LENGTH_BYTES_DATA_TYPE: _fill_values_of(st.binary(max_size=_MAX_BYTES).map(_base64)),
+    VARIABLE_LENGTH_BYTES_DATA_TYPE: _fill_values_of(_BYTES_FILL_VALUES),
     ZARR_PYTHON_RAW_BYTES_DATA_TYPE: DataTypeStrategy(
         configurations=lambda _strategies: _LENGTH_BYTES.map(
             lambda length_bytes: ZarrPythonRawBytesConfiguration(length_bytes=length_bytes)
