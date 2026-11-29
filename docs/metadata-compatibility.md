@@ -17,11 +17,14 @@ It does not list every invalid metadata document that `zarr` reads. A document
 that `zarr` reads only because it does not check for the problem is not listed.
 
 For each kind of metadata, the list says which software wrote it, how this
-version of `zarr` reads it, and whether other implementations read it (the end
-of the page says which versions were tested). Some are read by a repair: `zarr`
+version of `zarr` reads it, and whether other implementations read it (the section
+[Other implementations tested](#other-implementations-tested) says which versions). Some are read by a repair: `zarr`
 reads the metadata as the valid metadata it was meant to be, and stores that
 valid metadata the next time it writes the array's metadata. Where a repair
 needs you to act, opening the array warns and says what to do.
+`zarr.consolidate_metadata` does not store a repair: where a repair changes an
+array's chunk size, it copies the array's metadata into the consolidated
+metadata as it is stored.
 
 ## Written by this version
 
@@ -103,7 +106,7 @@ needs you to act, opening the array warns and says what to do.
         ```
 
 - **The tokens `NaN`, `Infinity` and `-Infinity` in a metadata document, which are not JSON, for a non-finite float in user attributes** (non-conformant)
-    - Written by: `zarr` 2, `zarr` 3.0.0 to 3.0.6, and `zarr` 3.1.1 and later (`zarr` 3.0.7 to 3.0.10 wrote the strings `"NaN"`, `"Infinity"` and `"-Infinity"`; `zarr` 3.1.0 refused to write them)
+    - Written by: `zarr` 2, `zarr` 3.0.0 to 3.0.6, and `zarr` 3.1.1 and later (`zarr` 3.0.7 to 3.0.10 wrote the strings `"NaN"`, `"Infinity"` and `"-Infinity"` in a `zarr.json`; `zarr` 3.1.0 refused to write them)
     - Current behavior: Read silently in any metadata document. Written without a warning.
     - Other implementations: zarrs rejects the document (`zarr.json`, or `.zattrs` with Zarr format 2), and tensorstore rejects such a `zarr.json`. tensorstore reads a Zarr format 2 array, whose `.zattrs` it does not read; `zarr` 2.18.7 reads it.
 

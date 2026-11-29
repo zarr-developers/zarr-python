@@ -17,8 +17,8 @@ same way (`true` as 1, `4.0` as 4) moves no chunks, so it is not marked.
 
 To read another kind of invalid document, add a repair to `ARRAY_REPAIRS` and describe
 the kind of document on the Metadata compatibility page of the documentation
-(`docs/metadata-compatibility.md`), which also lists the invalid metadata that is read
-elsewhere.
+(`docs/metadata-compatibility.md`), which also lists kinds of invalid metadata that
+other code reads.
 """
 
 from __future__ import annotations

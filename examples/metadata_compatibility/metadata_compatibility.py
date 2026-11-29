@@ -152,14 +152,15 @@ def structured_data_type(path: Path) -> None:
 # --8<-- [start:struct_bytes_codec_without_endian]
 def struct_bytes_codec_without_endian(path: Path) -> None:
     """A `bytes` codec with no `endian` on multi-byte structured data is little-endian."""
-    zarr.create_array(
-        path / "written",
-        shape=(2,),
-        dtype=Structured(fields=(("x", Int32()),)),
-        compressors=None,
-        zarr_format=3,
-        overwrite=True,
-    )
+    with record_warnings():
+        zarr.create_array(
+            path / "written",
+            shape=(2,),
+            dtype=Structured(fields=(("x", Int32()),)),
+            compressors=None,
+            zarr_format=3,
+            overwrite=True,
+        )
     assert read_json(path / "written" / "zarr.json")["codecs"] == [{"name": "bytes"}]
 
     # The same metadata, with a chunk that holds the little-endian bytes of 1 and 2.
@@ -285,7 +286,7 @@ def numcodecs_codecs(path: Path) -> None:
 def v2_consolidated_group_entries(path: Path) -> None:
     """A group entry in Zarr format 2 consolidated metadata carries an extra member."""
     group = zarr.create_group(path / "written", zarr_format=2, overwrite=True)
-    group.create_group("child")
+    group.create_group("child").create_group("grandchild")
 
     zarr.consolidate_metadata(path / "written", zarr_format=2)
     document = read_json(path / "written" / ".zmetadata")
@@ -314,19 +315,23 @@ def json_nan_tokens(path: Path) -> None:
     """A non-finite float in user attributes is stored as a token that is not JSON."""
     attributes = {"a": math.nan, "b": math.inf, "c": -math.inf}
     with record_warnings() as caught:
-        zarr.create_group(path, attributes=attributes, zarr_format=3, overwrite=True)
-    stored = (path / "zarr.json").read_text(encoding="utf-8")
+        zarr.create_group(path / "format_3", attributes=attributes, zarr_format=3, overwrite=True)
+    stored = (path / "format_3" / "zarr.json").read_text(encoding="utf-8")
     assert '"a": NaN' in stored
     assert '"b": Infinity' in stored
     assert '"c": -Infinity' in stored
     assert caught == []
 
     with record_warnings() as caught:
-        group = zarr.open_group(path, mode="r")
+        group = zarr.open_group(path / "format_3", mode="r")
     assert math.isnan(group.attrs["a"])
     assert group.attrs["b"] == math.inf
     assert group.attrs["c"] == -math.inf
     assert caught == []
+
+    zarr.create_group(path / "format_2", attributes=attributes, zarr_format=2, overwrite=True)
+    assert '"a": NaN' in (path / "format_2" / ".zattrs").read_text(encoding="utf-8")
+    assert math.isnan(zarr.open_group(path / "format_2", mode="r").attrs["a"])
 
 
 # --8<-- [end:json_nan_tokens]
@@ -353,6 +358,14 @@ def chunk_size_zero(path: Path) -> None:
             else:
                 assert len(caught) == 1
                 assert "The array holds only its fill value" in str(caught[0].message)
+
+    # Writing a chunk first stores the repaired metadata, so the chunk is stored under it.
+    grid = {"name": "regular", "configuration": {"chunk_shape": [0]}}
+    write_json(path / "written_to" / "zarr.json", array_v3(shape=[20], chunk_grid=grid))
+    with record_warnings():
+        zarr.open_array(path / "written_to", mode="r+")[:2] = 1
+    grid = {"name": "regular", "configuration": {"chunk_shape": [1]}}
+    assert read_json(path / "written_to" / "zarr.json")["chunk_grid"] == grid
 
 
 # --8<-- [end:chunk_size_zero]
@@ -405,7 +418,8 @@ def regular_grid_edge_lists(path: Path) -> None:
     # Reading needs no flag. Storing the rectilinear grid it was read as does.
     refusal = ""
     try:
-        stored_again(array)
+        with zarr.config.set({"array.rectilinear_chunks": False}):
+            stored_again(array)
     except ValueError as error:
         refusal = str(error)
     assert "Rectilinear chunk grids are experimental and disabled by default" in refusal
@@ -471,11 +485,11 @@ def group_consolidated_metadata_null(path: Path) -> None:
 # --8<-- [start:v2_datetime_without_unit]
 def v2_datetime_without_unit(path: Path) -> None:
     """A Zarr format 2 `datetime64` or `timedelta64` with no unit is read."""
-    for typestr in ("<M8", "<m8"):
-        write_json(path / typestr[1:] / ".zarray", array_v2(dtype=typestr, fill_value=None))
+    for name, typestr in (("datetime64", "<M8"), ("timedelta64", "<m8")):
+        write_json(path / name / ".zarray", array_v2(dtype=typestr, fill_value=None))
 
         with record_warnings() as caught:
-            array = zarr.open_array(path / typestr[1:], mode="r")
+            array = zarr.open_array(path / name, mode="r")
         assert array.dtype == np.dtype(typestr)
         assert stored_again(array)["dtype"] == f"{typestr}[generic]"
         assert caught == []
@@ -499,13 +513,18 @@ def numeric_fill_value_spellings(path: Path) -> None:
         ("float64", "1e5", "100000.0"),
         ("float64", "nan", '"NaN"'),
     ]
+    typestrs = {"int32": "<i4", "float64": "<f8"}
     for index, (data_type, fill_value, resaved) in enumerate(spellings):
         document = array_v3(data_type=data_type, fill_value=fill_value)
-        write_json(path / str(index) / "zarr.json", document)
-        with record_warnings() as caught:
-            array = zarr.open_array(path / str(index), mode="r")
-        assert json.dumps(stored_again(array)["fill_value"]) == resaved
-        assert caught == []
+        write_json(path / f"format_3_{index}" / "zarr.json", document)
+        document = array_v2(dtype=typestrs[data_type], fill_value=fill_value)
+        write_json(path / f"format_2_{index}" / ".zarray", document)
+
+        for name in (f"format_3_{index}", f"format_2_{index}"):
+            with record_warnings() as caught:
+                array = zarr.open_array(path / name, mode="r")
+            assert json.dumps(stored_again(array)["fill_value"]) == resaved
+            assert caught == []
 
 
 # --8<-- [end:numeric_fill_value_spellings]
