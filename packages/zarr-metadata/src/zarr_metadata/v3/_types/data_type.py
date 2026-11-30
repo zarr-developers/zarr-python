@@ -396,8 +396,13 @@ VARIABLE_LENGTH_BYTES_DATA_TYPE_NAME: Final = "variable_length_bytes"
 VariableLengthBytesDataTypeName = Literal["variable_length_bytes"]
 """Literal type of the `data_type` field for `variable_length_bytes`."""
 
-VariableLengthBytesFillValue = Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for `variable_length_bytes`: a `Base64Bytes` string, which is what zarr-python writes and reads."""
+VariableLengthBytesFillValue = tuple[ByteValue, ...] | Base64Bytes
+"""Permitted JSON shape of the `fill_value` field for `variable_length_bytes`.
+
+Either a `Base64Bytes` string, which is what zarr-python writes, or a JSON
+array of integers in `[0, 255]`, one per byte. zarr-python reads both, as
+it does for `bytes`, because one class of its reads both names.
+"""
 
 
 # fixed_length_utf32: https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md
@@ -510,8 +515,14 @@ class ZarrPythonRawBytes(TypedDict, closed=True):
     """
 
 
-ZarrPythonRawBytesFillValue = Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for zarr-python's `raw_bytes`: the bytes as a `Base64Bytes` string, which zarr-python writes `length_bytes` long."""
+ZarrPythonRawBytesFillValue = tuple[ByteValue, ...] | Base64Bytes
+"""Permitted JSON shape of the `fill_value` field for zarr-python's `raw_bytes`.
+
+Either the bytes as a `Base64Bytes` string, which zarr-python writes
+`length_bytes` long, or a JSON array of `length_bytes` integers in
+`[0, 255]`, one per byte. The spec writes the fill value of `r<N>` as
+such an array. zarr-python reads both and writes the string.
+"""
 
 
 # numpy_datetime64: https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.datetime64/README.md
