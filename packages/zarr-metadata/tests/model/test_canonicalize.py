@@ -313,6 +313,32 @@ def _v2_array_entry(document: dict[str, Any]) -> dict[str, Any]:
             _v3_listing(_V3_ARRAY_SPELLED_OUT, {**_V3_GROUP, "attributes": {}}),
             _v3_listing(_V3_ARRAY_SIMPLEST, _V3_GROUP),
         ),
+        # A listed group is written as its own `canonicalize` writes it, so the
+        # documents its own consolidated metadata lists are kept as written.
+        (
+            ZarrV3ConsolidatedMetadata,
+            {
+                **_v3_listing(),
+                "metadata": {
+                    "n0": {
+                        **_V3_GROUP,
+                        "attributes": {},
+                        "consolidated_metadata": _v3_listing(_V3_ARRAY_SPELLED_OUT),
+                    },
+                    "n0/n0": _V3_ARRAY_SPELLED_OUT,
+                },
+            },
+            {
+                **_v3_listing(),
+                "metadata": {
+                    "n0": {
+                        **_V3_GROUP,
+                        "consolidated_metadata": _v3_listing(_V3_ARRAY_SPELLED_OUT),
+                    },
+                    "n0/n0": _V3_ARRAY_SIMPLEST,
+                },
+            },
+        ),
         (ZarrV2ArrayMetadata, _V2_ARRAY, _V2_ARRAY),
         (ZarrV2ArrayMetadata, _V2_ARRAY_SPELLED_OTHERWISE, _V2_ARRAY),
         (ZarrV2ArrayMetadata, _V2_FLOATS, _V2_FLOATS),
@@ -373,6 +399,7 @@ def _v2_array_entry(document: dict[str, Any]) -> dict[str, Any]:
         "v3-group-claimed-extra-field",
         "v3-group-consolidated",
         "v3-consolidated",
+        "v3-consolidated-nested-listing",
         "v2-array-canonical",
         "v2-array-spelled-otherwise",
         "v2-array-nothing-to-simplify",

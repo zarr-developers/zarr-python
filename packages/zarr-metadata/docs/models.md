@@ -340,4 +340,11 @@ The other models work the same way. A v3 group does not read the documents
 its `consolidated_metadata` lists, so its `canonicalize` keeps them as
 written. `ZarrV3ConsolidatedMetadata.canonicalize` and
 `ZarrV2ConsolidatedMetadata.canonicalize` write each node they list in its
-simplest spelling.
+simplest spelling. A group they list is written as its own `canonicalize`
+writes it, so a listing inside that group is kept as written too.
+zarr-python lists every node of a hierarchy in the root group's listing,
+under its path, so the listing of a group inside it is empty or absent.
+
+Writing a canonical listing back into its group, with
+`replace(consolidated_metadata=...)`, gives a group that does not equal
+the original, because a group compares its listing as written.

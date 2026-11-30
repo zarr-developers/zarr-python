@@ -406,10 +406,11 @@ class ZarrV3GroupMetadata(Keyed):
         it means the same, and each extra field a definition in scope
         claims is written as `canonical_of` writes it. Everything else is
         kept as written. That includes the documents that
-        `consolidated_metadata` lists, which a group does not read:
-        `consolidated().canonicalize()` returns them in their simplest
-        spelling, and `replace(consolidated_metadata=...)` writes them
-        back into the group.
+        `consolidated_metadata` lists, which a group does not read and
+        compares as written: `consolidated().canonicalize()` returns them
+        in their simplest spelling. A group that
+        `replace(consolidated_metadata=...)` writes them into does not
+        equal this one, because its listing is written differently.
         """
         spelled = simplest_members(self._reading.extra_fields)
         document = canonical_members(self._document, spelled, empty=("attributes",))
@@ -620,6 +621,11 @@ class ZarrV3ConsolidatedMetadata(Keyed):
 
     def canonicalize(self) -> ZarrV3ConsolidatedMetadata:
         """Return this member with each document it lists in its simplest equivalent spelling, as that node's `canonicalize` writes it, read in this model's own scope.
+
+        A listed group is written as its own `canonicalize` writes it, so
+        the documents its own `consolidated_metadata` lists are kept as
+        written: the group compares them as written, and writing them
+        otherwise would give a model that does not equal this one.
 
         The result equals this model. Every model equal to this one, in
         this scope, gives the same member, apart from the order of the
