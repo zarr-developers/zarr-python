@@ -7,8 +7,9 @@ Run it with the release to test, not with this checkout:
 
 Each case writes a small store under DIR with the API call that the page names in an
 entry's "Written by" line, and decides whether the release wrote the metadata that the
-entry describes. A case is named after the reproducer of its entry, followed by the
-variant it writes. With no CASE, every case runs; `--list` lists them.
+entry describes. A case is named after its entry on the page, followed by the variant
+it writes, as in `chunk-size-zero/explicit-0/format-2`. With no CASE, every case runs;
+`--list` lists them.
 
 For each case the script prints every metadata document it stored, then one line:
 
@@ -165,7 +166,7 @@ def v2_empty_filters(path: Path) -> bool:
     return array_document(path, 2)["filters"] == []
 
 
-def group_consolidated_metadata_null(path: Path) -> bool:
+def consolidated_metadata_null(path: Path) -> bool:
     """A new Zarr format 3 group is stored with `"consolidated_metadata": null`."""
     check_format(3)
     zarr.open_group(str(path), mode="w", zarr_format=3)
@@ -197,7 +198,7 @@ def structured_data_type(path: Path) -> bool:
     return data_type_name(path) == "structured"
 
 
-def struct_bytes_codec_without_endian(path: Path) -> bool:
+def bytes_codec_without_endian(path: Path) -> bool:
     """A structured data type with multi-byte fields gets a `bytes` codec with no `endian`."""
     create_array(path, 3, shape=(2,), dtype=np.dtype([("x", "<i4")]))
     codecs = array_document(path, 3)["codecs"]
@@ -225,7 +226,7 @@ def fixed_length_bytes(path: Path, typestr: str, name: str) -> bool:
     return data_type_name(path) == name
 
 
-def numcodecs_codecs(path: Path) -> bool:
+def numcodecs_codec_names(path: Path) -> bool:
     """A codec from `zarr.codecs.numcodecs` is stored as `numcodecs.<id>`."""
     check_format(3)
     try:
@@ -247,7 +248,7 @@ def v2_consolidated_group_entries(path: Path) -> bool:
     return "consolidated_metadata" in entries["child/.zgroup"]
 
 
-def json_nan_tokens(path: Path, zarr_format: int, node: str) -> bool:
+def nan_infinity_tokens(path: Path, zarr_format: int, node: str) -> bool:
     """Non-finite floats in user attributes are stored as `NaN`, `Infinity`, `-Infinity`."""
     check_format(zarr_format)
     if node == "group":
@@ -265,44 +266,44 @@ def json_nan_tokens(path: Path, zarr_format: int, node: str) -> bool:
 
 
 CASES: dict[str, Callable[[Path], bool]] = {
-    "chunk_size_zero/explicit_0/format_2": partial(explicit_chunk_size, zarr_format=2, size=0),
-    "chunk_size_zero/explicit_0/format_3": partial(explicit_chunk_size, zarr_format=3, size=0),
-    "chunk_size_zero/explicit_false/format_2": partial(
+    "chunk-size-zero/explicit-0/format-2": partial(explicit_chunk_size, zarr_format=2, size=0),
+    "chunk-size-zero/explicit-0/format-3": partial(explicit_chunk_size, zarr_format=3, size=0),
+    "chunk-size-zero/explicit-false/format-2": partial(
         explicit_chunk_size, zarr_format=2, size=False
     ),
-    "chunk_size_zero/explicit_false/format_3": partial(
+    "chunk-size-zero/explicit-false/format-3": partial(
         explicit_chunk_size, zarr_format=3, size=False
     ),
-    "chunk_size_zero/zero_length_default/format_2": partial(zero_length_axis, zarr_format=2),
-    "chunk_size_zero/zero_length_default/format_3": partial(zero_length_axis, zarr_format=3),
-    "chunk_size_zero/zero_length_minus_1/format_2": partial(
+    "chunk-size-zero/zero-length-default/format-2": partial(zero_length_axis, zarr_format=2),
+    "chunk-size-zero/zero-length-default/format-3": partial(zero_length_axis, zarr_format=3),
+    "chunk-size-zero/zero-length-minus-1/format-2": partial(
         zero_length_axis, zarr_format=2, chunks=-1
     ),
-    "chunk_size_zero/zero_length_minus_1/format_3": partial(
+    "chunk-size-zero/zero-length-minus-1/format-3": partial(
         zero_length_axis, zarr_format=3, chunks=-1
     ),
-    "chunk_size_true/format_2": partial(chunk_size_true, zarr_format=2),
-    "chunk_size_true/format_3": partial(chunk_size_true, zarr_format=3),
-    "regular_grid_edge_lists": regular_grid_edge_lists,
-    "rectilinear_float_edges": rectilinear_float_edges,
-    "v2_empty_filters": v2_empty_filters,
-    "group_consolidated_metadata_null": group_consolidated_metadata_null,
-    "v2_datetime_without_unit/datetime64": partial(v2_datetime_without_unit, typestr="<M8"),
-    "v2_datetime_without_unit/timedelta64": partial(v2_datetime_without_unit, typestr="<m8"),
-    "string_fill_value_number": string_fill_value_number,
-    "structured_data_type": structured_data_type,
-    "struct_bytes_codec_without_endian": struct_bytes_codec_without_endian,
-    "variable_length_bytes": variable_length_bytes,
-    "null_terminated_bytes": partial(
+    "chunk-size-true/format-2": partial(chunk_size_true, zarr_format=2),
+    "chunk-size-true/format-3": partial(chunk_size_true, zarr_format=3),
+    "regular-grid-edge-lists": regular_grid_edge_lists,
+    "rectilinear-float-edges": rectilinear_float_edges,
+    "v2-empty-filters": v2_empty_filters,
+    "consolidated-metadata-null": consolidated_metadata_null,
+    "v2-datetime-without-unit/datetime64": partial(v2_datetime_without_unit, typestr="<M8"),
+    "v2-datetime-without-unit/timedelta64": partial(v2_datetime_without_unit, typestr="<m8"),
+    "string-fill-value-number": string_fill_value_number,
+    "structured-data-type": structured_data_type,
+    "bytes-codec-without-endian": bytes_codec_without_endian,
+    "variable-length-bytes": variable_length_bytes,
+    "null-terminated-bytes": partial(
         fixed_length_bytes, typestr="S4", name="null_terminated_bytes"
     ),
-    "raw_bytes": partial(fixed_length_bytes, typestr="V4", name="raw_bytes"),
-    "numcodecs_codecs": numcodecs_codecs,
-    "v2_consolidated_group_entries": v2_consolidated_group_entries,
-    "json_nan_tokens/format_2_group": partial(json_nan_tokens, zarr_format=2, node="group"),
-    "json_nan_tokens/format_2_array": partial(json_nan_tokens, zarr_format=2, node="array"),
-    "json_nan_tokens/format_3_group": partial(json_nan_tokens, zarr_format=3, node="group"),
-    "json_nan_tokens/format_3_array": partial(json_nan_tokens, zarr_format=3, node="array"),
+    "raw-bytes": partial(fixed_length_bytes, typestr="V4", name="raw_bytes"),
+    "numcodecs-codec-names": numcodecs_codec_names,
+    "v2-consolidated-group-entries": v2_consolidated_group_entries,
+    "nan-infinity-tokens/format-2-group": partial(nan_infinity_tokens, zarr_format=2, node="group"),
+    "nan-infinity-tokens/format-2-array": partial(nan_infinity_tokens, zarr_format=2, node="array"),
+    "nan-infinity-tokens/format-3-group": partial(nan_infinity_tokens, zarr_format=3, node="group"),
+    "nan-infinity-tokens/format-3-array": partial(nan_infinity_tokens, zarr_format=3, node="array"),
 }
 
 

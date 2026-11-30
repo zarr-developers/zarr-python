@@ -12,11 +12,12 @@ Reproduce the entries of the Metadata compatibility page of the documentation.
 That page lists kinds of stored metadata that `zarr` reads or writes although the
 Zarr specifications forbid writing them, or although they use a name the
 zarr-extensions registry does not define. Each function below reproduces one
-entry: it stores small arrays or groups with that kind of metadata in a
-directory, and asserts that `zarr` reads or writes them as the page says.
+entry, and is named after it, with `_` for `-`: it stores small arrays or groups
+with that kind of metadata in a directory, and asserts that `zarr` reads or
+writes them as the page says.
 
 Run it with `uv run metadata_compatibility.py`. Give it a directory to keep the
-stores, one directory per function, for reading with another Zarr
+stores, one directory per entry, named after it, for reading with another Zarr
 implementation: `uv run metadata_compatibility.py samples`.
 """
 
@@ -132,7 +133,7 @@ def rejection(path: Path) -> str:
 # --8<-- [end:helpers]
 
 
-# --8<-- [start:structured_data_type]
+# --8<-- [start:structured-data-type]
 def structured_data_type(path: Path) -> None:
     """`zarr.dtype.Structured` is stored as `structured`, which is read as `struct`."""
     data_type = {"name": "structured", "configuration": {"fields": [["x", "uint8"]]}}
@@ -160,11 +161,11 @@ def structured_data_type(path: Path) -> None:
     }
 
 
-# --8<-- [end:structured_data_type]
+# --8<-- [end:structured-data-type]
 
 
-# --8<-- [start:struct_bytes_codec_without_endian]
-def struct_bytes_codec_without_endian(path: Path) -> None:
+# --8<-- [start:bytes-codec-without-endian]
+def bytes_codec_without_endian(path: Path) -> None:
     """A `bytes` codec with no `endian` on multi-byte structured data is little-endian."""
     with record_warnings():
         zarr.create_array(
@@ -198,10 +199,10 @@ def struct_bytes_codec_without_endian(path: Path) -> None:
     assert array[:]["x"].tolist() == [1, 2]
 
 
-# --8<-- [end:struct_bytes_codec_without_endian]
+# --8<-- [end:bytes-codec-without-endian]
 
 
-# --8<-- [start:variable_length_bytes]
+# --8<-- [start:variable-length-bytes]
 def variable_length_bytes(path: Path) -> None:
     """Variable-length bytes are stored as `variable_length_bytes`; `bytes` is read too."""
     with record_warnings() as caught:
@@ -227,10 +228,10 @@ def variable_length_bytes(path: Path) -> None:
     assert "Invalid type: []" in rejection(path / "zarr_3_0")
 
 
-# --8<-- [end:variable_length_bytes]
+# --8<-- [end:variable-length-bytes]
 
 
-# --8<-- [start:null_terminated_bytes]
+# --8<-- [start:null-terminated-bytes]
 def null_terminated_bytes(path: Path) -> None:
     """A NumPy `S` data type is stored under an unregistered name, with a warning."""
     with record_warnings() as caught:
@@ -244,10 +245,10 @@ def null_terminated_bytes(path: Path) -> None:
     assert zarr.open_array(path, mode="r").dtype == np.dtype("S4")
 
 
-# --8<-- [end:null_terminated_bytes]
+# --8<-- [end:null-terminated-bytes]
 
 
-# --8<-- [start:raw_bytes]
+# --8<-- [start:raw-bytes]
 def raw_bytes(path: Path) -> None:
     """A NumPy `V` data type is stored under an unregistered name, with a warning."""
     with record_warnings() as caught:
@@ -261,11 +262,11 @@ def raw_bytes(path: Path) -> None:
     assert zarr.open_array(path, mode="r").dtype == np.dtype("V4")
 
 
-# --8<-- [end:raw_bytes]
+# --8<-- [end:raw-bytes]
 
 
-# --8<-- [start:numcodecs_codecs]
-def numcodecs_codecs(path: Path) -> None:
+# --8<-- [start:numcodecs-codec-names]
+def numcodecs_codec_names(path: Path) -> None:
     """A numcodecs codec is stored as `numcodecs.<id>`; reading needs its `configuration`."""
     with record_warnings() as caught:
         zarr.create_array(
@@ -293,10 +294,10 @@ def numcodecs_codecs(path: Path) -> None:
     assert "codec 'numcodecs.json2' is not available" in rejection(path / "not_wrapped")
 
 
-# --8<-- [end:numcodecs_codecs]
+# --8<-- [end:numcodecs-codec-names]
 
 
-# --8<-- [start:v2_consolidated_group_entries]
+# --8<-- [start:v2-consolidated-group-entries]
 def v2_consolidated_group_entries(path: Path) -> None:
     """A group entry in Zarr format 2 consolidated metadata carries an extra member."""
     group = zarr.create_group(path / "written", zarr_format=2, overwrite=True)
@@ -321,11 +322,11 @@ def v2_consolidated_group_entries(path: Path) -> None:
     assert written.metadata.consolidated_metadata == conformant.metadata.consolidated_metadata
 
 
-# --8<-- [end:v2_consolidated_group_entries]
+# --8<-- [end:v2-consolidated-group-entries]
 
 
-# --8<-- [start:json_nan_tokens]
-def json_nan_tokens(path: Path) -> None:
+# --8<-- [start:nan-infinity-tokens]
+def nan_infinity_tokens(path: Path) -> None:
     """A non-finite float in user attributes is stored as a token that is not JSON."""
     attributes = {"a": math.nan, "b": math.inf, "c": -math.inf}
     with record_warnings() as caught:
@@ -354,10 +355,10 @@ def json_nan_tokens(path: Path) -> None:
     assert caught == []
 
 
-# --8<-- [end:json_nan_tokens]
+# --8<-- [end:nan-infinity-tokens]
 
 
-# --8<-- [start:chunk_size_zero]
+# --8<-- [start:chunk-size-zero]
 def chunk_size_zero(path: Path) -> None:
     """A regular chunk size of 0 is read as 1; on an axis of positive length, with a warning."""
     for name, shape, size in (
@@ -395,10 +396,10 @@ def chunk_size_zero(path: Path) -> None:
     assert entry["chunk_grid"] == grid
 
 
-# --8<-- [end:chunk_size_zero]
+# --8<-- [end:chunk-size-zero]
 
 
-# --8<-- [start:chunk_size_true]
+# --8<-- [start:chunk-size-true]
 def chunk_size_true(path: Path) -> None:
     """A chunk size of JSON `true` is read as 1, without a warning."""
     grid = {"name": "regular", "configuration": {"chunk_shape": [True]}}
@@ -428,10 +429,10 @@ def chunk_size_true(path: Path) -> None:
     assert '"chunk_shapes": [[1, 19]]' in json.dumps(stored["rectilinear"])
 
 
-# --8<-- [end:chunk_size_true]
+# --8<-- [end:chunk-size-true]
 
 
-# --8<-- [start:regular_grid_edge_lists]
+# --8<-- [start:regular-grid-edge-lists]
 def regular_grid_edge_lists(path: Path) -> None:
     """A `regular` grid that lists chunk edge lengths is read as a rectilinear grid."""
     grid = {"name": "regular", "configuration": {"chunk_shape": [2, [5, 10, 5]]}}
@@ -460,10 +461,10 @@ def regular_grid_edge_lists(path: Path) -> None:
     assert entry["chunk_grid"] == grid
 
 
-# --8<-- [end:regular_grid_edge_lists]
+# --8<-- [end:regular-grid-edge-lists]
 
 
-# --8<-- [start:rectilinear_float_edges]
+# --8<-- [start:rectilinear-float-edges]
 def rectilinear_float_edges(path: Path) -> None:
     """An integral float is read as a rectilinear chunk edge length, and nowhere else."""
     grid = {"name": "rectilinear", "configuration": {"kind": "inline", "chunk_shapes": [[4.0, 16]]}}
@@ -479,10 +480,10 @@ def rectilinear_float_edges(path: Path) -> None:
     assert "chunk edge length must be an int, got 5.0" in rejection(path / "regular")
 
 
-# --8<-- [end:rectilinear_float_edges]
+# --8<-- [end:rectilinear-float-edges]
 
 
-# --8<-- [start:v2_empty_filters]
+# --8<-- [start:v2-empty-filters]
 def v2_empty_filters(path: Path) -> None:
     """Zarr format 2 `filters: []` is read as `filters: null`, with a warning."""
     write_json(path / ".zarray", array_v2(filters=[]))
@@ -494,11 +495,11 @@ def v2_empty_filters(path: Path) -> None:
     assert "Found an empty list of filters" in str(caught[0].message)
 
 
-# --8<-- [end:v2_empty_filters]
+# --8<-- [end:v2-empty-filters]
 
 
-# --8<-- [start:group_consolidated_metadata_null]
-def group_consolidated_metadata_null(path: Path) -> None:
+# --8<-- [start:consolidated-metadata-null]
+def consolidated_metadata_null(path: Path) -> None:
     """A group with `"consolidated_metadata": null` is read as one with none."""
     document = {"zarr_format": 3, "node_type": "group", "consolidated_metadata": None}
     write_json(path / "zarr.json", document)
@@ -509,10 +510,10 @@ def group_consolidated_metadata_null(path: Path) -> None:
     assert caught == []
 
 
-# --8<-- [end:group_consolidated_metadata_null]
+# --8<-- [end:consolidated-metadata-null]
 
 
-# --8<-- [start:v2_datetime_without_unit]
+# --8<-- [start:v2-datetime-without-unit]
 def v2_datetime_without_unit(path: Path) -> None:
     """A Zarr format 2 `datetime64` or `timedelta64` with no unit is read."""
     for name, typestr in (("datetime64", "<M8"), ("timedelta64", "<m8")):
@@ -529,10 +530,10 @@ def v2_datetime_without_unit(path: Path) -> None:
     assert zarr.open_array(path / "fill_0", mode="r")[:].view("int64").tolist() == [0] * 20
 
 
-# --8<-- [end:v2_datetime_without_unit]
+# --8<-- [end:v2-datetime-without-unit]
 
 
-# --8<-- [start:numeric_fill_value_spellings]
+# --8<-- [start:numeric-fill-value-spellings]
 def numeric_fill_value_spellings(path: Path) -> None:
     """A numeric fill value spelled as a float or a string is read as the number."""
     # The data type, the stored fill value, and the JSON text of the fill value re-saved.
@@ -557,10 +558,10 @@ def numeric_fill_value_spellings(path: Path) -> None:
             assert caught == []
 
 
-# --8<-- [end:numeric_fill_value_spellings]
+# --8<-- [end:numeric-fill-value-spellings]
 
 
-# --8<-- [start:string_fill_value_number]
+# --8<-- [start:string-fill-value-number]
 def string_fill_value_number(path: Path) -> None:
     """A number as the fill value of a variable-length string array is read as a string."""
     document = array_v2(dtype="|O", filters=[{"id": "vlen-utf8"}], fill_value=0)
@@ -576,24 +577,24 @@ def string_fill_value_number(path: Path) -> None:
         assert caught == []
 
 
-# --8<-- [end:string_fill_value_number]
+# --8<-- [end:string-fill-value-number]
 
 
 REPRODUCERS = (
     structured_data_type,
-    struct_bytes_codec_without_endian,
+    bytes_codec_without_endian,
     variable_length_bytes,
     null_terminated_bytes,
     raw_bytes,
-    numcodecs_codecs,
+    numcodecs_codec_names,
     v2_consolidated_group_entries,
-    json_nan_tokens,
+    nan_infinity_tokens,
     chunk_size_zero,
     chunk_size_true,
     regular_grid_edge_lists,
     rectilinear_float_edges,
     v2_empty_filters,
-    group_consolidated_metadata_null,
+    consolidated_metadata_null,
     v2_datetime_without_unit,
     numeric_fill_value_spellings,
     string_fill_value_number,
@@ -603,9 +604,10 @@ REPRODUCERS = (
 def main() -> None:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp())
     for reproduce in REPRODUCERS:
-        path = root / reproduce.__name__
+        name = reproduce.__name__.replace("_", "-")
+        path = root / name
         reproduce(path)
-        print(f"{reproduce.__name__}: as documented ({path})")
+        print(f"{name}: as documented ({path})")
 
 
 if __name__ == "__main__":

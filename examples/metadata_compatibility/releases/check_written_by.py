@@ -14,7 +14,7 @@ prints why each release that refused to write a case's metadata refused, so that
 refusal for an unrelated reason shows.
 
     uv run check_written_by.py                       # every case, every release
-    uv run check_written_by.py --case json_nan_tokens/format_3_array
+    uv run check_written_by.py --case nan-infinity-tokens/format-3-array
     uv run check_written_by.py --release 3.0.0 --release 3.1.0 --keep samples
 
 It needs `uv` and network access, and takes a few minutes, so the test suite does not
@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 WRITER = Path(__file__).with_name("write_with_release.py")
+PAGE = Path(__file__).parents[3] / "docs" / "metadata-compatibility.md"
 OUTCOMES = ("written", "not written", "could not run")
 
 RELEASES = (
@@ -54,34 +56,34 @@ def span(first: str, last: str = RELEASES[-1]) -> frozenset[str]:
 # For each case of `write_with_release.py`: the releases that wrote its metadata, as the
 # page says.
 CLAIMS: dict[str, frozenset[str]] = {
-    "chunk_size_zero/explicit_0/format_2": span("2.18.7", "3.2.1"),
-    "chunk_size_zero/explicit_0/format_3": span("3.0.0", "3.1.6"),
-    "chunk_size_zero/explicit_false/format_2": span("2.18.7", "3.2.1"),
-    "chunk_size_zero/explicit_false/format_3": span("3.0.0", "3.1.6"),
-    "chunk_size_zero/zero_length_default/format_2": span("3.0.0", "3.0.8"),
-    "chunk_size_zero/zero_length_default/format_3": span("3.0.0", "3.0.8"),
-    "chunk_size_zero/zero_length_minus_1/format_2": span("2.18.7", "3.3.0"),
-    "chunk_size_zero/zero_length_minus_1/format_3": span("3.0.0", "3.1.6"),
-    "chunk_size_true/format_2": span("3.0.0", "3.1.5"),
-    "chunk_size_true/format_3": span("3.0.0", "3.1.5") | span("3.2.0", "3.2.1"),
-    "regular_grid_edge_lists": span("3.2.0", "3.2.1"),
-    "rectilinear_float_edges": span("3.2.0", "3.2.1"),
-    "v2_empty_filters": span("3.0.0", "3.0.3"),
-    "group_consolidated_metadata_null": span("3.0.0", "3.1.3"),
-    "v2_datetime_without_unit/datetime64": span("3.0.0", "3.4.2"),
-    "v2_datetime_without_unit/timedelta64": span("3.0.0", "3.4.2"),
-    "string_fill_value_number": span("2.18.7", "3.0.10"),
-    "structured_data_type": span("3.1.0", "3.1.6"),
-    "struct_bytes_codec_without_endian": span("3.1.0", "3.1.6"),
-    "variable_length_bytes": span("3.1.0"),
-    "null_terminated_bytes": span("3.1.0"),
-    "raw_bytes": span("3.1.0"),
-    "numcodecs_codecs": span("3.1.3"),
-    "v2_consolidated_group_entries": span("3.0.0"),
-    "json_nan_tokens/format_2_group": span("2.18.7") - {"3.1.0"},
-    "json_nan_tokens/format_2_array": span("2.18.7", "3.0.6") | span("3.1.1"),
-    "json_nan_tokens/format_3_group": span("3.0.0", "3.0.6") | span("3.1.1"),
-    "json_nan_tokens/format_3_array": span("3.1.1"),
+    "chunk-size-zero/explicit-0/format-2": span("2.18.7", "3.2.1"),
+    "chunk-size-zero/explicit-0/format-3": span("3.0.0", "3.1.6"),
+    "chunk-size-zero/explicit-false/format-2": span("2.18.7", "3.2.1"),
+    "chunk-size-zero/explicit-false/format-3": span("3.0.0", "3.1.6"),
+    "chunk-size-zero/zero-length-default/format-2": span("3.0.0", "3.0.8"),
+    "chunk-size-zero/zero-length-default/format-3": span("3.0.0", "3.0.8"),
+    "chunk-size-zero/zero-length-minus-1/format-2": span("2.18.7", "3.3.0"),
+    "chunk-size-zero/zero-length-minus-1/format-3": span("3.0.0", "3.1.6"),
+    "chunk-size-true/format-2": span("3.0.0", "3.1.5"),
+    "chunk-size-true/format-3": span("3.0.0", "3.1.5") | span("3.2.0", "3.2.1"),
+    "regular-grid-edge-lists": span("3.2.0", "3.2.1"),
+    "rectilinear-float-edges": span("3.2.0", "3.2.1"),
+    "v2-empty-filters": span("3.0.0", "3.0.3"),
+    "consolidated-metadata-null": span("3.0.0", "3.1.3"),
+    "v2-datetime-without-unit/datetime64": span("3.0.0", "3.4.2"),
+    "v2-datetime-without-unit/timedelta64": span("3.0.0", "3.4.2"),
+    "string-fill-value-number": span("2.18.7", "3.0.10"),
+    "structured-data-type": span("3.1.0", "3.1.6"),
+    "bytes-codec-without-endian": span("3.1.0", "3.1.6"),
+    "variable-length-bytes": span("3.1.0"),
+    "null-terminated-bytes": span("3.1.0"),
+    "raw-bytes": span("3.1.0"),
+    "numcodecs-codec-names": span("3.1.3"),
+    "v2-consolidated-group-entries": span("3.0.0"),
+    "nan-infinity-tokens/format-2-group": span("2.18.7") - {"3.1.0"},
+    "nan-infinity-tokens/format-2-array": span("2.18.7", "3.0.6") | span("3.1.1"),
+    "nan-infinity-tokens/format-3-group": span("3.0.0", "3.0.6") | span("3.1.1"),
+    "nan-infinity-tokens/format-3-array": span("3.1.1"),
 }
 
 
@@ -131,6 +133,12 @@ def run_release(release: str, cases: list[str], root: Path) -> dict[str, dict[st
     return results
 
 
+def entry_names() -> set[str]:
+    """The names of the page's entries, from their headings: ### `name` {#name}."""
+    text = PAGE.read_text(encoding="utf-8")
+    return set(re.findall(r"^### `([a-z0-9-]+)` \{#\1\}$", text, flags=re.MULTILINE))
+
+
 def ranges(releases: frozenset[str] | set[str], within: tuple[str, ...]) -> str:
     """Name `releases` as runs of consecutive releases in `within`."""
     runs: list[list[str]] = []
@@ -151,6 +159,9 @@ def main() -> None:
     parser.add_argument("--release", action="append", choices=RELEASES, default=[])
     parser.add_argument("--keep", type=Path, help="keep the stores in this directory")
     arguments = parser.parse_args()
+    unknown = sorted({case.split("/")[0] for case in CLAIMS} - entry_names())
+    if unknown:
+        raise SystemExit(f"CLAIMS names cases of no entry of {PAGE}: {', '.join(unknown)}")
     named = list(dict.fromkeys(arguments.case))
     cases = named or list(CLAIMS)
     releases = tuple(release for release in RELEASES if release in (arguments.release or RELEASES))
