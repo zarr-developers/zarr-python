@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import re
 import subprocess
 from pathlib import Path
 
@@ -12,6 +14,39 @@ EXAMPLE_PATHS = tuple(sorted((ZARR_PROJECT_PATH / "examples").glob("*/*.py")))
 def test_example_paths() -> None:
     """The example scripts are found, so the parametrized test below is not empty."""
     assert len(EXAMPLE_PATHS) > 0
+
+
+def test_metadata_compatibility_names() -> None:
+    """
+    Each entry of the Metadata compatibility page shows the reproducer named after it.
+
+    An entry's heading is ``### `name` {#name}``. Under it the page includes the snippet
+    section `name` of the reproducer script, which defines the function `name` with `_`
+    for `-`, and that function is in `REPRODUCERS`.
+    """
+    page = (ZARR_PROJECT_PATH / "docs" / "metadata-compatibility.md").read_text(encoding="utf-8")
+    included: dict[str, list[str]] = {}
+    for section in re.split(r"^#+ ", page, flags=re.MULTILINE):
+        heading = re.match(r"`([a-z0-9-]+)` \{#\1\}\n", section)
+        if heading:
+            included[heading[1]] = re.findall(r'metadata_compatibility\.py:([a-z0-9-]+)"', section)
+    assert len(included) == len(re.findall(r"^### ", page, flags=re.MULTILINE))
+
+    script = ZARR_PROJECT_PATH / "examples" / "metadata_compatibility" / "metadata_compatibility.py"
+    source = script.read_text(encoding="utf-8")
+    snippets = dict(
+        re.findall(r"^# --8<-- \[start:([a-z0-9-]+)\]\ndef (\w+)\(", source, re.MULTILINE)
+    )
+    reproducers = next(
+        node.value
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "REPRODUCERS"
+    )
+    assert isinstance(reproducers, ast.Tuple)
+
+    assert included == {name: [name] for name in snippets}
+    assert snippets == {name: name.replace("-", "_") for name in included}
+    assert [getattr(element, "id", None) for element in reproducers.elts] == list(snippets.values())
 
 
 @pytest.mark.examples
