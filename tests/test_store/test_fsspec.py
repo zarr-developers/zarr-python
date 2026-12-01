@@ -13,7 +13,7 @@ import pytest
 from packaging.version import parse as parse_version
 
 import zarr.api.asynchronous
-from zarr import Array
+from zarr import Array, AsyncGroup
 from zarr.abc.store import OffsetByteRequest
 from zarr.core.buffer import Buffer, cpu, default_buffer_prototype
 from zarr.core.sync import _collect_aiterator, sync
@@ -489,6 +489,7 @@ async def test_fsspec_store_list_nested_via_reference_filesystem(path: str) -> N
 
     group = await zarr.api.asynchronous.open_group(store, mode="r")
     subgroup = await group.getitem("a")
+    assert isinstance(subgroup, AsyncGroup)
     assert [name async for name in subgroup.group_keys()] == ["b"]
 
 

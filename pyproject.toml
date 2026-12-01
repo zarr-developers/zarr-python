@@ -376,7 +376,6 @@ enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "tr
 # TODO: fix the type errors in these modules and remove them from this list
 [[tool.mypy.overrides]]
 module = [
-    "tests.test_store.test_fsspec",
     "tests.test_group",
     "tests.test_indexing",
     "tests.test_properties",
