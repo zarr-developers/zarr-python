@@ -15,7 +15,6 @@ test and prompts removing the exclusion.
 
 from __future__ import annotations
 
-import base64
 import copy
 import dataclasses
 import importlib.util
@@ -36,12 +35,11 @@ from zarr_metadata.model import read_array_metadata_v3
 from zarr_metadata.testing.strategies import (
     DEFAULT_STRATEGIES,
     ChunkGridStrategy,
-    DataTypeStrategy,
     array_documents,
 )
 from zarr_metadata.v3.chunk_grid import RECTILINEAR_CHUNK_GRID
 from zarr_metadata.v3.codec import CAST_VALUE_CODEC
-from zarr_metadata.v3.data_type import BYTES_DATA_TYPE, RAW_BYTES_DATA_TYPE
+from zarr_metadata.v3.data_type import RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import ChunkGridDefinition, CodecDefinition, DataTypeDefinition
 
 import zarr
@@ -62,10 +60,6 @@ _DIVERGENCES: Final = {
         "`must_understand`, is refused. Documents are drawn in canonical spelling."
     ),
     "raw bits": "The core `r*` data types are not implemented. None are drawn.",
-    "bytes fill value": (
-        "A `bytes` fill value written as an array of integers is refused. Only the "
-        "base64 spelling is drawn."
-    ),
     "sharding behind transpose": (
         "A sharding codec after a `transpose` is validated against the untransposed "
         "chunk. Such documents are rejected from the draw."
@@ -89,12 +83,6 @@ _DIVERGENCES: Final = {
 }
 
 _MAX_LISTED_CHUNKS: Final = 10_000
-
-
-def _base64_fill_values(
-    _configuration: Mapping[str, Any], _strategies: Strategies
-) -> st.SearchStrategy[str]:
-    return st.binary(max_size=16).map(lambda data: base64.standard_b64encode(data).decode())
 
 
 def _listed_chunks(dimension: Any) -> int:
@@ -128,9 +116,6 @@ def _supported(strategies: Strategies) -> Strategies:
         if definition is not RAW_BYTES_DATA_TYPE
         and (_HAS_CAST_VALUE_RS or definition is not CAST_VALUE_CODEC)
     }
-    bytes_strategy = out.get(BYTES_DATA_TYPE)
-    if isinstance(bytes_strategy, DataTypeStrategy):
-        out[BYTES_DATA_TYPE] = dataclasses.replace(bytes_strategy, fill_values=_base64_fill_values)
     grid_strategy = out.get(RECTILINEAR_CHUNK_GRID)
     if isinstance(grid_strategy, ChunkGridStrategy):
         out[RECTILINEAR_CHUNK_GRID] = dataclasses.replace(
@@ -288,11 +273,6 @@ def test_data_type_object_spelling(data_type: dict[str, Any]) -> None:
 @pytest.mark.xfail(strict=True, raises=ValueError, reason=_DIVERGENCES["raw bits"])
 def test_raw_bits_data_type() -> None:
     ArrayV3Metadata.from_dict(_document("r16", [0, 0], [{"name": "bytes"}]))
-
-
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=_DIVERGENCES["bytes fill value"])
-def test_bytes_fill_value_as_integers() -> None:
-    ArrayV3Metadata.from_dict(_document("bytes", [1, 2], [{"name": "vlen-bytes"}]))
 
 
 @pytest.mark.xfail(strict=True, raises=ValueError, reason=_DIVERGENCES["sharding behind transpose"])
