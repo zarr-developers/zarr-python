@@ -507,6 +507,20 @@ def test_wrap_sync_filesystem(tmp_path: pathlib.Path) -> None:
 
 
 @pytest.mark.skipif(
+    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
+    reason="No AsyncFileSystemWrapper",
+)
+def test_wrap_sync_filesystem_new_store_path(tmp_path: pathlib.Path) -> None:
+    # Regression for #2808: the store root does not exist yet, and the
+    # wrapped local filesystem does not create parent directories on write.
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+
+    store = FsspecStore.from_url(f"file://{tmp_path}/new.zarr")
+    assert isinstance(store.fs, AsyncFileSystemWrapper)
+    array_roundtrip(store)
+
+
+@pytest.mark.skipif(
     parse_version(fsspec.__version__) >= parse_version("2024.12.0"),
     reason="No AsyncFileSystemWrapper",
 )

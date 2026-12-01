@@ -4,6 +4,7 @@ import posixpath
 import warnings
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from packaging.version import parse as parse_version
 
@@ -250,6 +251,12 @@ class FsspecStore(Store):
 
         opts = storage_options or {}
         opts = {"asynchronous": True, **opts}
+        if urlparse(url).scheme in ("", "file", "local"):
+            # The local filesystem does not create parent directories on
+            # write by default, so a new store path fails with
+            # FileNotFoundError (#2808). Default auto_mkdir to True for
+            # local URLs, unless the caller set it explicitly.
+            opts.setdefault("auto_mkdir", True)
 
         fs, path = url_to_fs(url, **opts)
         if not fs.async_impl:
