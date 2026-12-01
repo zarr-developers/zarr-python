@@ -181,11 +181,11 @@ def test_parent(store: Store, zarr_format: ZarrFormat) -> None:
     grandchild = child.create_group("grandchild")
     arr = grandchild.create_array("arr", shape=(1,), dtype="uint8")
 
-    assert root.parent is None
-    assert child.parent == root
-    assert grandchild.parent == child
-    assert arr.parent == grandchild
-    assert zarr.create_array(store, shape=(1,), dtype="uint8", overwrite=True).parent is None
+    assert root.get_parent() is None
+    assert child.get_parent() == root
+    assert grandchild.get_parent() == child
+    assert arr.get_parent() == grandchild
+    assert zarr.create_array(store, shape=(1,), dtype="uint8", overwrite=True).get_parent() is None
 
 
 @pytest.mark.parametrize("consolidated_metadata", [True, False])

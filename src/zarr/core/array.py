@@ -2261,9 +2261,11 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         """Final component of name."""
         return self.async_array.basename
 
-    @property
-    def parent(self) -> Group | None:
-        """The group containing this array, or ``None`` for an array at the root of the store."""
+    def get_parent(self) -> Group | None:
+        """Open the group containing this array, or return ``None`` at the root of the store.
+
+        The parent is read from the store on each call.
+        """
         from zarr.core.group import _open_parent
 
         return _open_parent(self.store_path, self.metadata.zarr_format)

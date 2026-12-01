@@ -51,12 +51,13 @@ print(root['foo/bar'])
 print(root['foo/bar/baz'])
 ```
 
-To move up the hierarchy, use the `parent` property of a group or array. It returns
-`None` for a node at the root of the store:
+To move up the hierarchy, call the `get_parent()` method of a group or array. It opens
+the parent group from the store on each call, and returns `None` for a node at the root
+of the store:
 
 ```python exec="true" session="groups" source="above" result="ansi"
-print(root['foo/bar/baz'].parent)
-print(root.parent)
+print(root['foo/bar/baz'].get_parent())
+print(root.get_parent())
 ```
 
 Accessing a member with `[]` returns either an [`zarr.Array`][] or a [`zarr.Group`][], depending on

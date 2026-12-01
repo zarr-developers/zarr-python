@@ -2285,9 +2285,11 @@ class Group(SyncMixin):
         """Final component of name."""
         return self._async_group.basename
 
-    @property
-    def parent(self) -> Group | None:
-        """The group containing this group, or ``None`` for the root group."""
+    def get_parent(self) -> Group | None:
+        """Open the group containing this group, or return ``None`` for the root group.
+
+        The parent is read from the store on each call.
+        """
         return _open_parent(self.store_path, self.metadata.zarr_format)
 
     @property
