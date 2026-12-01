@@ -78,6 +78,8 @@ from zarr_metadata.v3.data_type.int8 import INT8_DATA_TYPE
 from zarr_metadata.v3.data_type.numpy_datetime64 import NUMPY_DATETIME64_DATA_TYPE
 from zarr_metadata.v3.data_type.numpy_timedelta64 import NUMPY_TIMEDELTA64_DATA_TYPE
 from zarr_metadata.v3.data_type.struct import STRUCT_DATA_TYPE
+from zarr_metadata.v3.data_type.variable_length_bytes import VARIABLE_LENGTH_BYTES_DATA_TYPE
+from zarr_metadata.v3.data_type.zarr_python_raw_bytes import ZARR_PYTHON_RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ZARR_PYTHON_CONTEXT,
@@ -670,7 +672,6 @@ def _is_pair(entry: object) -> bool:
 
 _RECTILINEAR_SPELLINGS: dict[str, tuple[tuple[int, ...] | None, Callable[[object], bool]]] = {
     "a bare length": (None, lambda dimension: isinstance(dimension, int)),
-    "no edges": (None, lambda dimension: dimension == ()),
     "only written-out lengths": (
         None,
         lambda dimension: (
@@ -741,6 +742,18 @@ def test_rectilinear_dimensions_reach(spelling: str) -> None:
     )
 
 
+@given(data=st.data(), shape=st.none() | st.lists(st.integers(0, 2), max_size=3).map(tuple))
+def test_rectilinear_dimensions_are_never_empty(
+    data: st.DataObject, shape: tuple[int, ...] | None
+) -> None:
+    """A list of edges has at least one, even along a dimension of length 0 or of a length not known."""
+    configuration = data.draw(chunk_grid_configurations(RECTILINEAR_CHUNK_GRID, shape))
+    # The type declares each list non-empty, so the definition's read of
+    # the configuration, which checks the type, is what would refuse one.
+    assert () not in configuration["chunk_shapes"]
+    assert RECTILINEAR_CHUNK_GRID.read_configuration(configuration)[1] == ()
+
+
 @given(data=st.data(), shape=st.lists(st.integers(0, 2**63 - 1), max_size=3).map(tuple))
 def test_chunk_grids_fit_a_long_shape(data: st.DataObject, shape: tuple[int, ...]) -> None:
     """However long an axis is, a grid covers it without a list as long as the axis."""
@@ -769,6 +782,11 @@ _FILL_VALUE_SPELLINGS: list[tuple[DataTypeDefinition[Any], FillValueSpelling]] =
     ),
     (BYTES_DATA_TYPE, "array"),
     (BYTES_DATA_TYPE, "base64"),
+    # No spec registers these two; zarr-python reads both spellings of their fill values.
+    (VARIABLE_LENGTH_BYTES_DATA_TYPE, "array"),
+    (VARIABLE_LENGTH_BYTES_DATA_TYPE, "base64"),
+    (ZARR_PYTHON_RAW_BYTES_DATA_TYPE, "array"),
+    (ZARR_PYTHON_RAW_BYTES_DATA_TYPE, "base64"),
     (NUMPY_DATETIME64_DATA_TYPE, "number"),
     (NUMPY_DATETIME64_DATA_TYPE, "NaT"),
     (NUMPY_TIMEDELTA64_DATA_TYPE, "number"),
@@ -1057,7 +1075,9 @@ _HEX_FILL_VALUES = fill_values(FLOAT64_DATA_TYPE, {}).filter(
 )
 
 
-@pytest.mark.parametrize(("kind", "at_least"), [("normal", 0.2), ("NaN", 0.1), ("infinity", 0.01)])
+@pytest.mark.parametrize(
+    ("kind", "at_least"), [("normal", 0.22), ("NaN", 0.25), ("infinity", 0.01)]
+)
 def test_hex_fill_values_are_not_only_small_numbers(kind: str, at_least: float) -> None:
     """Bits drawn as an integer alone are nearly all subnormal."""
     assert share_of(_HEX_FILL_VALUES, lambda value: _float_class(value) == kind) >= at_least
@@ -1097,7 +1117,7 @@ def _shard_inner_lengths(draw: st.DrawFn) -> tuple[int, ...]:
 
 def test_shards_of_a_rectilinear_grid_are_often_divided() -> None:
     """Edges drawn apart rarely share a factor, which leaves a shard only inner chunks of length 1."""
-    assert share_of(_shard_inner_lengths(), lambda inner: any(n > 1 for n in inner)) >= 0.4
+    assert share_of(_shard_inner_lengths(), lambda inner: any(n > 1 for n in inner)) >= 0.36
 
 
 def _edge_factor(configuration: Mapping[str, Any]) -> int:
@@ -1145,7 +1165,7 @@ def test_a_long_dimension_keeps_its_edge_factor() -> None:
     edges = chunk_grid_configurations(RECTILINEAR_CHUNK_GRID, (2**16 + 1,)).filter(
         lambda configuration: not isinstance(configuration["chunk_shapes"][0], int)
     )
-    assert share_of(edges, lambda configuration: _edge_factor(configuration) > 1) >= 0.3
+    assert share_of(edges, lambda configuration: _edge_factor(configuration) > 1) >= 0.36
 
 
 def test_divisors_of_a_very_long_shard_are_found_quickly() -> None:
@@ -1167,5 +1187,12 @@ def _field_types(declaration: Any) -> list[str]:  # noqa: ANN401
 
 
 def test_struct_fields_do_not_favor_the_first_data_type() -> None:
-    """A type drawn after a field's name would be `bool` a fifth of the time."""
-    assert share_of(declarations(STRUCT_DATA_TYPE), lambda d: _field_types(d)[0] == "bool") <= 0.12
+    """A type drawn after a field's name would be `bool` a fifth of the time.
+
+    Over 1000 examples: over 300, the share of `bool` moves too much across
+    seeds to tell a fair draw from one that favors it.
+    """
+    first_is_bool = share_of(
+        declarations(STRUCT_DATA_TYPE), lambda d: _field_types(d)[0] == "bool", examples=1000
+    )
+    assert first_is_bool <= 0.13

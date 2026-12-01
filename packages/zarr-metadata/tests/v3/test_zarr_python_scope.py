@@ -135,10 +135,15 @@ def test_zarr_python_is_core_and_extensions_with_zarr_python_s_own_data_types() 
         # zarr-python pads a shorter value with null bytes, and writes it padded.
         (_RAW, "QQ==", "QQAAAA=="),
         (_RAW, "QQAAAA==", "QQAAAA=="),
+        # Byte values, one per byte, are the same value as the string of those bytes.
+        (_RAW, [65, 0, 0, 0], "QQAAAA=="),
         ("variable_length_bytes", "QQAA", "QQAA"),
+        # Byte values are the same value as the string of those bytes, as for `bytes`.
+        ("variable_length_bytes", [65, 0], "QQA="),
+        ("variable_length_bytes", [], ""),
     ],
 )
-def test_the_canonical_fill_value(data_type: object, value: str, canonical: str) -> None:
+def test_the_canonical_fill_value(data_type: object, value: object, canonical: str) -> None:
     resolved, problems = resolve(data_type, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
     assert problems == ()
     assert fill_value_problems(resolved, value) == ()
@@ -183,6 +188,21 @@ def test_error_a_fill_value_longer_than_the_type(data_type: object, value: str) 
     resolved, _ = resolve(data_type, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
     assert [(p.loc, p.kind) for p in fill_value_problems(resolved, value)] == [
         ((), "invalid_value")
+    ]
+
+
+@pytest.mark.parametrize("value", [[], [65], [65, 66, 67], [65, 66, 67, 68, 69]])
+def test_error_raw_bytes_byte_values_that_do_not_number_length_bytes(value: list[int]) -> None:
+    resolved, _ = resolve(_RAW, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
+    problems = fill_value_problems(resolved, value)
+    assert [(p.loc, p.kind) for p in problems] == [((), "invalid_value")]
+    assert problems[0].message == f"expected 4 byte values, got {len(value)}"
+
+
+def test_error_null_terminated_bytes_written_as_byte_values() -> None:
+    resolved, _ = resolve(_NULL_TERMINATED, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
+    assert [(p.loc, p.kind) for p in fill_value_problems(resolved, [65, 66])] == [
+        ((), "invalid_type")
     ]
 
 
