@@ -155,7 +155,7 @@ def test_create_array_defaults(store: Store) -> None:
     arr = g.create_array("three", dtype="i8", shape=(1,), chunks=(1,), compressor=Zstd())
     assert arr.compressors != ()
     assert not (arr.filters)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Cannot specify both `compressor` and `compressors`"):
         g.create_array(
             "four", dtype="i8", shape=(1,), chunks=(1,), compressor=None, compressors=None
         )
@@ -325,9 +325,10 @@ def test_other_dtype_roundtrip(fill_value: bytes | None, tmp_path: Path) -> None
     assert (a == za[:]).all()
 
 
-# numcodecs deprecates its Pickle codec in newer releases and warns whenever one is created.
-# These tests create Pickle codecs on purpose to check zarr's decode gate, so the warning is
-# expected; older numcodecs releases don't emit it, so the filter ignores rather than asserts it.
+# numcodecs deprecates its Pickle codec and warns whenever one is created
+# (zarr-developers/numcodecs#905). These tests create Pickle codecs on purpose to check zarr's
+# decode gate, so the warning is expected. numcodecs versions without that deprecation don't
+# emit it, so the filter ignores the warning rather than requiring it.
 ignore_pickle_deprecation = pytest.mark.filterwarnings(
     "ignore:The Pickle codec is deprecated:DeprecationWarning"
 )
