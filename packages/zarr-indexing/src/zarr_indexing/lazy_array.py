@@ -106,7 +106,7 @@ still names the first element because positional keys are normalized against
 the domain's origin. The literal frame is reachable through `view.transform`,
 and directly through the two literal keys: an `IndexDomain` restricts the view
 to those coordinates, and an `IndexTransform` composes onto it. Dimensions with
-labels, read from a Zarr v3 array or given by `with_dim_names`, match a labeled
+labels, read by `from_zarr` or given by `with_dim_names`, match a labeled
 `IndexDomain` key by name. A reversed view
 carries a negative origin, as in TensorStore, because a reversing map traverses
 the source frame backwards. The current main Zarr `Array` does not expose this
@@ -160,7 +160,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import numpy as np
 
-from zarr_indexing._labels import Labels, canonical_labels, match_dimensions
+from zarr_indexing._labels import Labels, match_dimensions
 from zarr_indexing.boundary import (
     SelectionMode,
     normalize_positional_selection,
@@ -219,6 +219,13 @@ class ArrayLike(Protocol):
     def __getitem__(self, key: Any) -> Any: ...
 
 
+class ZarrArrayLike(ArrayLike, Protocol):
+    """The surface `LazyArray.from_zarr` needs from a Zarr array."""
+
+    @property
+    def metadata(self) -> Any: ...
+
+
 # NumPy's dtype-specialized ``__getitem__`` overloads do not structurally match
 # the deliberately broad protocol above under strict type checking.  Accept an
 # ndarray explicitly so users do not have to erase its type with ``cast(Any, …)``.
@@ -226,18 +233,18 @@ _WrappedArray = ArrayLike | np.ndarray[Any, Any]
 
 
 # --------------------------------------------------------------------------- #
-# Partition and label discovery
+# Partition discovery
 # --------------------------------------------------------------------------- #
 
 
 def _read_source_attribute(array: Any, name: str) -> Any:
-    """Read an attribute describing the source, treating any failure as "absent".
+    """Read a partition-describing attribute, treating any failure as "absent".
 
     Discovery inspects an object we did not write. A missing attribute is the
     common case, but zarr raises an `AttributeError` subclass from
     `read_chunk_sizes` on a lazy view, and other backends compute the attribute
     lazily and may fail for their own reasons. Any failure here means "this
-    array does not advertise that", never a hard error.
+    array does not advertise a partitioning", never a hard error.
     """
     try:
         return getattr(array, name, None)
@@ -283,20 +290,6 @@ def _discover_write_grid(array: Any, shape: tuple[int, ...]) -> tuple[DimensionG
         return None
     try:
         return dimension_grids_from_chunks(declared, shape)
-    except (ValueError, TypeError):
-        return None
-
-
-def _discover_labels(array: Any, ndim: int) -> Labels:
-    """Resolve the dimension names a Zarr v3 array stores, or None for an unlabeled source.
-
-    As with partition discovery, names that do not describe `ndim` dimensions
-    mean "no advertised names" rather than an error; `with_dim_names` validates
-    strictly. Zarr v2 metadata has no names.
-    """
-    metadata = _read_source_attribute(array, "metadata")
-    try:
-        return canonical_labels(_read_source_attribute(metadata, "dimension_names"), ndim)
     except (ValueError, TypeError):
         return None
 
@@ -626,8 +619,8 @@ class LazyArray:
         with basic (integer/slice) indexing; `__setitem__` is not required, so
         a read-only source wraps as well as a writable one. Its partitioning,
         if it advertises one, is discovered here; use `with_parts` to choose
-        a different one. So are the dimension names of a Zarr v3 array; use
-        `with_dim_names` to name other arrays, or to replace or remove names.
+        a different one. Its dimensions start unnamed; use `from_zarr` to read
+        the names a Zarr array stores, or `with_dim_names` to give names.
         This conservative constructor selects `basic_reader`; use `from_numpy`
         for a NumPy array or `with_reader` to select another backend adapter.
 
@@ -664,8 +657,7 @@ class LazyArray:
             )
         shape = tuple(int(s) for s in array.shape)
         self._array = array
-        domain = IndexDomain((0,) * len(shape), shape, labels=_discover_labels(array, len(shape)))
-        self._transform = IndexTransform.identity(domain)
+        self._transform = IndexTransform.from_shape(shape)
         self._parts = _discover_parts(array, shape)
         self._reader = basic_reader
         self._part_owner = _PartOwner()
@@ -678,6 +670,17 @@ class LazyArray:
                 f"LazyArray.from_numpy requires a numpy.ndarray, got {type(array).__name__}"
             )
         return cls(array).with_reader(numpy_reader)
+
+    @classmethod
+    def from_zarr(cls, array: ZarrArrayLike) -> LazyArray:
+        """Wrap a Zarr array and name its dimensions as the array does.
+
+        The names are `array.metadata.dimension_names`, which Zarr v3 metadata may
+        store. Zarr v2 metadata stores none, so a v2 array's view is unnamed until
+        `with_dim_names` names it. This package does not import Zarr; any array with
+        the same `metadata` works.
+        """
+        return cls(array).with_dim_names(getattr(array.metadata, "dimension_names", None))
 
     @classmethod
     def _derive(
@@ -784,10 +787,9 @@ class LazyArray:
         """Return the same view with its dimensions named by `dim_names`, in order.
 
         `None` or `""` leaves a dimension unlabeled, and `dim_names=None` removes
-        every label. The wrapper reads names only from
-        `array.metadata.dimension_names`, where Zarr v3 stores them, and this method
-        replaces them. For Zarr v2, which stores none, pass names you know, or a
-        convention such as Xarray's `array.attrs["_ARRAY_DIMENSIONS"]`.
+        every label. `from_zarr` gives a view the names its Zarr v3 array stores,
+        and this method replaces them. Zarr v2 stores none, so pass names you know,
+        or a convention such as Xarray's `array.attrs["_ARRAY_DIMENSIONS"]`.
 
         Examples
         --------

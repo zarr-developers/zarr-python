@@ -373,90 +373,37 @@ def test_with_dim_names_rejects_a_non_string_entry() -> None:
         _view((6, 8), None).with_dim_names(cast("Any", (0, 1)))
 
 
-class _Metadata:
-    """A foreign metadata object advertising `dimension_names`."""
-
-    def __init__(self, names: object) -> None:
-        self.dimension_names = names
-
-
-class _Source:
-    """A NumPy-backed source with arbitrary metadata."""
-
-    def __init__(self, metadata: object) -> None:
-        self._array = np.arange(48).reshape(6, 8)
-        self.metadata = metadata
-        self.shape = self._array.shape
-        self.dtype = self._array.dtype
-
-    def __getitem__(self, key: Any) -> Any:
-        return self._array[key]
-
-
-@pytest.mark.parametrize(
-    ("metadata", "labels"),
-    [
-        (_Metadata(("y", "x")), ("y", "x")),
-        (_Metadata(["y", None]), ("y", "")),
-        (_Metadata(("x", "x")), ("x", "x")),
-        (_Metadata((None, None)), None),
-        (_Metadata(None), None),
-        (None, None),
-        ({"dimension_names": ("y", "x")}, None),
-        (_Metadata(("y",)), None),
-        (_Metadata("yx"), None),
-        (_Metadata((0, 1)), None),
-    ],
-)
-def test_source_dimension_names_are_discovered(metadata: object, labels: Labels) -> None:
-    """Usable names label the view; names that do not fit leave it unlabeled, never an error."""
-    view = LazyArray(_Source(metadata))
-    assert view.transform.domain == IndexDomain((0, 0), (6, 8), labels=labels)
-    np.testing.assert_array_equal(view.result(), np.arange(48).reshape(6, 8))
-
-
-class _RaisingMetadata:
-    """Metadata whose names cannot be read."""
-
-    @property
-    def dimension_names(self) -> object:
-        raise OSError("closed")
-
-
-class _RaisingSource(_Source):
-    """A source whose metadata cannot be read."""
-
-    @property
-    def metadata(self) -> object:
-        raise OSError("closed")
-
-    @metadata.setter
-    def metadata(self, value: object) -> None:
-        """Ignore the base class's assignment."""
-
-
-@pytest.mark.parametrize("source", [_Source(_RaisingMetadata()), _RaisingSource(None)])
-def test_unreadable_dimension_names_leave_the_view_unlabeled(source: _Source) -> None:
-    assert LazyArray(source).transform.domain.labels is None
-
-
-@pytest.mark.parametrize("zarr_format", [2, 3])
-def test_zarr_dimensions_match_by_name(zarr_format: int) -> None:
-    """Zarr v3 names are read from the array; Zarr v2 stores none, so `with_dim_names` gives them."""
+@pytest.mark.parametrize("names", [("y", "x"), ("y", None), ("x", "x"), None])
+def test_from_zarr_reads_v3_dimension_names(names: Any) -> None:
+    """`from_zarr` takes the stored names as they are; the plain constructor takes none."""
     zarr = pytest.importorskip("zarr")
-    names = {"dimension_names": ("y", "x")} if zarr_format == 3 else {}
-    array = zarr.create_array(
-        {}, shape=(6, 8), chunks=(2, 2), dtype="i4", zarr_format=zarr_format, **names
-    )
+    array = zarr.create_array({}, shape=(6, 8), chunks=(2, 2), dtype="i4", dimension_names=names)
     array[:] = np.arange(48).reshape(6, 8)
-    view = LazyArray(array)
-    if zarr_format == 2:
-        assert view.transform.domain.labels is None
-        array.attrs["_ARRAY_DIMENSIONS"] = ["y", "x"]
-        view = view.with_dim_names(array.attrs["_ARRAY_DIMENSIONS"])
+    view = LazyArray.from_zarr(array)
+    assert view.dim_names == names
+    assert LazyArray(array).dim_names is None
+    np.testing.assert_array_equal(view.result(), array[:])
+    assert [p.base_coords for p in view.parts()] == [
+        p.base_coords for p in LazyArray(array).parts()
+    ]
+
+
+def test_from_zarr_leaves_v2_unnamed() -> None:
+    """Zarr v2 metadata has no names, so `with_dim_names` gives them, here from Xarray's convention."""
+    zarr = pytest.importorskip("zarr")
+    array = zarr.create_array({}, shape=(6, 8), chunks=(2, 2), dtype="i4", zarr_format=2)
+    array[:] = np.arange(48).reshape(6, 8)
+    array.attrs["_ARRAY_DIMENSIONS"] = ["y", "x"]
+    view = LazyArray.from_zarr(array)
+    assert view.dim_names is None
     key = IndexDomain((2, 0), (4, 3), labels=("x", "y"))
-    np.testing.assert_array_equal(view[key].result(), array[0:3, 2:4])
-    assert view.with_dim_names(None).transform.domain.labels is None
+    named = view.with_dim_names(array.attrs["_ARRAY_DIMENSIONS"])
+    np.testing.assert_array_equal(named[key].result(), array[0:3, 2:4])
+
+
+def test_from_zarr_rejects_an_array_without_metadata() -> None:
+    with pytest.raises(AttributeError, match="metadata"):
+        LazyArray.from_zarr(cast("Any", np.zeros((6, 8))))
 
 
 @pytest.mark.parametrize(

@@ -146,16 +146,15 @@ A view's dimensions can have labels. `view.dim_names` lists them, with `None` fo
 dimension without one, and is `None` when no dimension has one. Where they come
 from depends on the source:
 
-- **Zarr v3** arrays can store dimension names, and `LazyArray(array)` reads them
-  from `array.metadata.dimension_names`. That attribute is the only place it looks.
-- **A source without that attribute** starts without labels, even one that has
-  names elsewhere. Name its dimensions with `with_dim_names`, one entry per dimension
-  and `None` for a dimension without a name:
-  `LazyArray(array).with_dim_names(["y", "x"])`.
-  Zarr v2 stores no dimension names, but Xarray records them in
-  `array.attrs["_ARRAY_DIMENSIONS"]`.
+- **`LazyArray(array)`** starts without labels, whatever `array` is.
+- **`LazyArray.from_zarr(array)`** reads the dimension names a Zarr v3 array can
+  store in its metadata. Zarr v2 metadata stores none.
+- **`with_dim_names`** names the dimensions of any view, one entry per dimension and
+  `None` for a dimension without a name:
+  `LazyArray(array).with_dim_names(["y", "x"])`. For a Zarr v2 array written by
+  Xarray, the names are in `array.attrs["_ARRAY_DIMENSIONS"]`.
 
-`with_dim_names` also replaces discovered names, and `with_dim_names(None)` removes
+`with_dim_names` also replaces names a view already has, and `with_dim_names(None)` removes
 them. Remove them to match every key by position, to call
 `view.transform.inverted()`, which rejects labels, or to send a transform with
 repeated labels to TensorStore, which requires them to be unique.
@@ -179,7 +178,7 @@ These cases match by position:
   repeated ones.
 - An `IndexTransform` key. The result has the labels of the key's domain.
 
-Domains taken from views are labeled too. The domain of a view with dimensions
+A domain taken from a labeled view is labeled too. The domain of a view with dimensions
 `("y", "x")` selects by name from any labeled view, and is an error on one whose
 dimensions have other names. A dimension gathered by `oindex` has no label, so a
 domain that names it is an error too. A view with every dimension gathered has no
