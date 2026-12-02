@@ -140,6 +140,55 @@ moment a NumPy key is interpreted, so relative and absolute steps compose freely
 --8<-- "snippets/key_types.py:key-types"
 ```
 
+### Dimension labels {#dimension-labels}
+
+A view's dimensions can have labels. `view.dim_names` lists them, with `None` for a
+dimension without one, and is `None` when no dimension has one. Where they come
+from depends on the source:
+
+- **Zarr v3** arrays can store dimension names, and `LazyArray(array)` reads them
+  from `array.metadata.dimension_names`. That attribute is the only place it looks.
+- **A source without that attribute** starts without labels, even one that has
+  names elsewhere. Name its dimensions with `with_dim_names`, one entry per dimension
+  and `None` for a dimension without a name:
+  `LazyArray(array).with_dim_names(["y", "x"])`.
+  Zarr v2 stores no dimension names, but Xarray records them in
+  `array.attrs["_ARRAY_DIMENSIONS"]`.
+
+`with_dim_names` also replaces discovered names, and `with_dim_names(None)` removes
+them. Remove them to match every key by position, to call
+`view.transform.inverted()`, which rejects labels, or to send a transform with
+repeated labels to TensorStore, which requires them to be unique.
+
+Indexing carries labels along: a kept dimension keeps its label, and a new or
+array-indexed dimension has none until `with_dim_names` names it. When a view and an
+`IndexDomain` key are both labeled, the key's dimensions match the view's by
+name. One key therefore selects the same region of arrays whose dimensions are
+in different orders, and a fully labeled key may leave dimensions out. An
+unknown name is an error, and so is one that names several dimensions. If both
+are only partly labeled, the key's unlabeled dimensions match the view's
+unlabeled dimensions from left to right. The view keeps its own dimension order,
+so values assigned through a key are in the view's order too.
+
+These cases match by position:
+
+- An unlabeled `IndexDomain` key on any view.
+- A labeled `IndexDomain` key on an unlabeled view, which also takes the key's
+  labels. Call `with_dim_names` first when the order could differ.
+- An `IndexDomain` key with the same labels in the same order as the view, even
+  repeated ones.
+- An `IndexTransform` key. The result has the labels of the key's domain.
+
+Domains taken from views are labeled too. The domain of a view with dimensions
+`("y", "x")` selects by name from any labeled view, and is an error on one whose
+dimensions have other names. A dimension gathered by `oindex` has no label, so a
+domain that names it is an error too. A view with every dimension gathered has no
+labels at all, so there the domain matches by position.
+
+```python
+--8<-- "snippets/key_types.py:labels"
+```
+
 ### A transform points from the request to the source
 
 An `IndexTransform` records how every coordinate in a request finds its source
