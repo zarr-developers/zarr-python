@@ -473,6 +473,35 @@ class TestCacheStore:
         assert info["cached_keys"] == 0
         assert info["current_size"] == 0
 
+    async def test_hit_on_inherited_entry_registers_it(self) -> None:
+        """A hit on an entry left by an earlier CacheStore over the same cache
+        store registers it for size accounting and eviction (#4282)."""
+        source_store = MemoryStore()
+        cache_store = MemoryStore()
+
+        first = CacheStore(source_store, cache_store=cache_store, max_size=100)
+        data = CPUBuffer.from_bytes(b"x" * 40)
+        await first.set("key1", data)
+        await first.set("key2", data)
+
+        # A new instance over the same cache store starts with empty tracking
+        second = CacheStore(source_store, cache_store=cache_store, max_size=100)
+        assert second.cache_info()["current_size"] == 0
+
+        # A hit on an inherited entry registers it
+        result = await second.get("key1", default_buffer_prototype())
+        assert result is not None
+        info = second.cache_info()
+        assert info["current_size"] == 40
+        assert info["cached_keys"] == 1
+
+        # The registered entry counts toward max_size, so further writes evict
+        # it as the least recently used entry
+        await second.set("key3", data)
+        await second.set("key4", data)
+        assert not await cache_store.exists("key1")
+        assert second.cache_info()["current_size"] <= 100
+
     async def test_get_nonexistent_key(self) -> None:
         """Test getting a key that doesn't exist in either store."""
         source_store = MemoryStore()
