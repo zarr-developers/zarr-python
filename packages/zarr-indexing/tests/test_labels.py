@@ -404,7 +404,9 @@ def test_with_dim_names_accepts_xarray_v2_names() -> None:
     array = zarr.create_array({}, shape=(6, 8), chunks=(2, 2), dtype="i4", zarr_format=2)
     array[:] = np.arange(48).reshape(6, 8)
     array.attrs["_ARRAY_DIMENSIONS"] = ["y", "x"]
-    view = LazyArray.from_zarr(array).with_dim_names(array.attrs["_ARRAY_DIMENSIONS"])
+    unnamed = LazyArray.from_zarr(array)
+    assert unnamed.dim_names is None  # `from_zarr` reads metadata, not attributes
+    view = unnamed.with_dim_names(array.attrs["_ARRAY_DIMENSIONS"])
     key = IndexDomain((2, 0), (4, 3), labels=("x", "y"))
     np.testing.assert_array_equal(view[key].result(), array[0:3, 2:4])
 

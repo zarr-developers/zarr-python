@@ -228,12 +228,6 @@ class ZarrArrayLike(ArrayLike, Protocol):
     def metadata(self) -> Any: ...
 
 
-# NumPy's dtype-specialized ``__getitem__`` overloads do not structurally match
-# the deliberately broad protocol above under strict type checking.  Accept an
-# ndarray explicitly so users do not have to erase its type with ``cast(Any, …)``.
-_WrappedArray = ArrayLike | np.ndarray[Any, Any]
-
-
 # --------------------------------------------------------------------------- #
 # Partition discovery
 # --------------------------------------------------------------------------- #
@@ -640,7 +634,7 @@ class LazyArray:
 
     __slots__ = ("_array", "_part_owner", "_parts", "_reader", "_transform")
 
-    def __init__(self, array: _WrappedArray) -> None:
+    def __init__(self, array: ArrayLike) -> None:
         """Wrap `array` without reading it; parameters are documented on the class.
 
         Reject `numpy.matrix`, normalize the shape, and inspect partition metadata.
@@ -687,7 +681,7 @@ class LazyArray:
     @classmethod
     def _derive(
         cls,
-        array: _WrappedArray,
+        array: ArrayLike,
         transform: IndexTransform,
         parts: tuple[DimensionGrid, ...] | None,
         reader: Reader,
@@ -712,7 +706,7 @@ class LazyArray:
     # -- array-like surface -------------------------------------------------
 
     @property
-    def array(self) -> _WrappedArray:
+    def array(self) -> ArrayLike:
         """The wrapped array."""
         return self._array
 
