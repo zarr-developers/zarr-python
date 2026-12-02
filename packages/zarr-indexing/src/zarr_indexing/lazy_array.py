@@ -216,7 +216,9 @@ class ArrayLike(Protocol):
     def shape(self) -> tuple[int, ...]: ...
     @property
     def dtype(self) -> Any: ...
-    def __getitem__(self, key: Any) -> Any: ...
+    # Positional-only, because sources name this parameter differently: Zarr's
+    # arrays call it `selection`.
+    def __getitem__(self, key: Any, /) -> Any: ...
 
 
 class ZarrArrayLike(ArrayLike, Protocol):
@@ -677,8 +679,8 @@ class LazyArray:
 
         The names are `array.metadata.dimension_names`, which Zarr v3 metadata may
         store. Zarr v2 metadata stores none, so a v2 array's view is unnamed until
-        `with_dim_names` names it. This package does not import Zarr; any array with
-        the same `metadata` works.
+        `with_dim_names` names it. `array` must have the `metadata` attribute that
+        Zarr-Python 3 arrays have. This package does not import Zarr.
         """
         return cls(array).with_dim_names(getattr(array.metadata, "dimension_names", None))
 

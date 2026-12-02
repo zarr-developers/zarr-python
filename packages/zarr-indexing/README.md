@@ -19,7 +19,8 @@ Key types:
   absolute domain, which every view keeps.
   composes a transform and returns a new view without reading data, and
   `result()` materializes it into owned system memory. `LazyArray(source)` uses
-  the basic reader; `from_numpy` selects `numpy_reader`, which currently uses
+  the basic reader; `from_zarr` also names dimensions as a Zarr v3 array does;
+  `from_numpy` selects `numpy_reader`, which currently uses
   the same slab-and-gather implementation. Device sources that refuse NumPy
   conversion need a custom reader to transfer values into the output buffer.
 - `Reader` — the explicit backend execution boundary: transforms say which

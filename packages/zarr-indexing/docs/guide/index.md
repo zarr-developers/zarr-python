@@ -143,8 +143,8 @@ moment a NumPy key is interpreted, so relative and absolute steps compose freely
 ### Dimension labels {#dimension-labels}
 
 A view's dimensions can have labels. `view.dim_names` lists them, with `None` for a
-dimension without one, and is `None` when no dimension has one. Where they come
-from depends on the source:
+dimension without one, and is `None` when no dimension has one. How a
+view gets them depends on how it is made:
 
 - **`LazyArray(array)`** starts without labels, whatever `array` is.
 - **`LazyArray.from_zarr(array)`** reads the dimension names a Zarr v3 array can
