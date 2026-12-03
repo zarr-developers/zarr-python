@@ -212,6 +212,24 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         )
         assert [v.to_bytes() if v is not None else None for v in values] == [b"NA", None, b"ME"]
 
+    async def test_get_partial_values_leaves_missing_root_absent(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "store"
+        store = LocalStore(root)
+        assert await store.get_partial_values(cpu.buffer_prototype, [("missing", None)]) == [None]
+        assert not root.exists()
+
+    async def test_get_partial_values_propagates_permission_error(
+        self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def deny_read(path: pathlib.Path) -> bytes:
+            raise PermissionError(path)
+
+        monkeypatch.setattr(pathlib.Path, "read_bytes", deny_read)
+        with pytest.raises(PermissionError):
+            await store.get_partial_values(cpu.buffer_prototype, [("key", None)])
+
     async def test_concurrent_lazy_open(self, store_not_open: LocalStore) -> None:
         """Concurrent first calls on an unopened store all succeed.
 

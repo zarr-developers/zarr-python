@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from zarr.core.buffer import BufferPrototype
 
 
-def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer:
+def _read_file(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer:
     if byte_range is None:
         return prototype.buffer.from_bytes(path.read_bytes())
     with path.open("rb") as f:
@@ -43,6 +43,13 @@ def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None)
         else:
             raise TypeError(f"Unexpected byte_range, got {byte_range}.")
         return prototype.buffer.from_bytes(f.read())
+
+
+def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer | None:
+    try:
+        return _read_file(path, prototype, byte_range)
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
 
 
 if sys.platform == "win32":
@@ -319,11 +326,7 @@ class LocalStore(Store):
         if prototype is None:
             prototype = default_buffer_prototype()
         self._ensure_open_sync()
-        path = self.root / key
-        try:
-            return _get(path, prototype, byte_range)
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            return None
+        return _get(self.root / key, prototype, byte_range)
 
     def set_sync(self, key: str, value: Buffer) -> None:
         self._ensure_open_sync()
@@ -351,12 +354,7 @@ class LocalStore(Store):
         if prototype is None:
             prototype = default_buffer_prototype()
         await self._ensure_open()
-        path = self.root / key
-
-        try:
-            return await asyncio.to_thread(_get, path, prototype, byte_range)
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            return None
+        return await asyncio.to_thread(_get, self.root / key, prototype, byte_range)
 
     async def get_partial_values(
         self,
@@ -364,8 +362,8 @@ class LocalStore(Store):
         key_ranges: Iterable[tuple[str, ByteRequest | None]],
     ) -> list[Buffer | None]:
         # docstring inherited
-        args = ((key, prototype, byte_range) for key, byte_range in key_ranges)
-        return await concurrent_map(args, self.get, limit=None)  # TODO: fix limit
+        args = ((_get, self.root / key, prototype, byte_range) for key, byte_range in key_ranges)
+        return await concurrent_map(args, asyncio.to_thread, limit=None)  # TODO: fix limit
 
     async def set(self, key: str, value: Buffer) -> None:
         # docstring inherited
