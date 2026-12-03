@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
     from typing import Any
 
-# Not `__name__`: `zarr_storage.legacy` has this module too, and logs under `zarr` as well.
+# Not `__name__`: this module is in `zarr` and in `zarr_storage.legacy`, and logs as zarr in both.
 logger = logging.getLogger("zarr.core.sync")
 
 

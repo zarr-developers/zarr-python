@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from zarr.abc.store import ByteRequest, Store
 from zarr.storage._wrapper import WrapperStore
 
-# Not `__name__`: `zarr_storage.legacy` has this module too, and logs under `zarr` as well.
+# Not `__name__`: this module is in `zarr` and in `zarr_storage.legacy`, and logs as zarr in both.
 logger = logging.getLogger("zarr.experimental.cache_store")
 
 if TYPE_CHECKING:
