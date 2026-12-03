@@ -218,7 +218,7 @@ def test_a_value_of_the_shape_reads_as_itself(
         (tuple[int, ...], 5, (), "invalid_type"),
         (int | str, 2.5, (), "invalid_type"),
         (Mapping[str, int], {"k": "v"}, ("k",), "invalid_type"),
-        (JSONValue, {"k": object()}, (), "invalid_type"),
+        (JSONValue, {"k": object()}, ("k",), "invalid_type"),
         (
             Blosc | Gzip,
             {"name": "gzip", "configuration": {"level": "x"}},

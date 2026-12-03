@@ -39,7 +39,12 @@ from zarr_metadata._json import (
 from zarr_metadata._json import prefixed as _prefix
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._context import disagreements, scoped
-from zarr_metadata.definition._definition import UnclaimedDeclaration, declarations_of, held
+from zarr_metadata.definition._definition import (
+    UnclaimedDeclaration,
+    declarations_of,
+    held,
+    typed_document,
+)
 from zarr_metadata.definition._scope import (
     Conflict,
     ScopeConflictError,
@@ -54,7 +59,6 @@ from zarr_metadata.model._array_v3 import (
     ZarrV3ArrayMetadataReading,
     array_key_of,
     extra_fields_key,
-    members_past_the_levels,
     must_understand_subset,
     no_extra_fields,
     read_array_metadata_v3,
@@ -66,7 +70,6 @@ from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JS
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
     StoreKey,
-    attributes_of,
     check_literal,
     load_store_json,
     located_conflicts,
@@ -949,36 +952,28 @@ def read_group_v3(
     """
     if not is_object(value):
         return ZarrV3GroupMetadataReading(problems=not_an_object(value)), None
-    doc = value
-    found: list[ValidationProblem] = list(missing_keys(_GROUP_METADATA_REQUIRED_KEYS_V3, doc))
-    past = members_past_the_levels(doc, at)
-    found.extend(past.values())
-    whole, doc = doc, {key: item for key, item in doc.items() if key not in past}
-    extra_fields, extra, others = read_extra_fields_v3(doc, GroupExtraFieldDefinition, context, at)
+    # As for an array: the TypedDict types each member first, then each
+    # member the spec does not define is read as the scope reads it.
+    typed = typed_document(value, ZarrV3GroupMetadataJSON, at)
+    found: list[ValidationProblem] = list(typed.problems)
+    members = typed.members
+    extra_fields, extra, others = read_extra_fields_v3(
+        members, GroupExtraFieldDefinition, context, at
+    )
     found.extend(others)
-    found.extend(check_literal(doc, "zarr_format", 3))
-    found.extend(check_literal(doc, "node_type", "group"))
-    attributes: dict[str, JSONValue] | None = {}
-    if "attributes" in doc:
-        attributes, problems = attributes_of(doc["attributes"], at)
-        found.extend(problems)
+    attributes: dict[str, JSONValue] | None = (
+        cast("dict[str, JSONValue]", members.get("attributes", {}))
+        if "attributes" in members or "attributes" not in value
+        else None
+    )
     member = extra_fields.get(ZARR_V3_CONSOLIDATED_METADATA_KEY)
     consolidated: dict[str, JSONValue] | UNSET = member if isinstance(member, dict) else UNSET
     reading = ZarrV3GroupMetadataReading(
-        problems=with_input(found, whole), extra_fields=MappingProxyType(extra)
+        problems=with_input(found, value), extra_fields=MappingProxyType(extra)
     )
-    document: dict[str, JSONValue] | None = None
-    if len(found) == 0 and attributes is not None:
-        # The document the model holds: each member as refined above, in
-        # the document's order, built from what was read instead of being
-        # refined again.
-        refined: dict[str, JSONValue] = {
-            **extra_fields,
-            "zarr_format": 3,
-            "node_type": "group",
-            "attributes": attributes,
-        }
-        document = {key: refined[key] for key in cast("Mapping[str, object]", doc)}
+    # The document the model holds is the typed members, in the document's
+    # order, built from what was read instead of being refined again.
+    document = members if len(found) == 0 else None
     return reading, GroupMembersV3(attributes, extra_fields, consolidated, document)
 
 

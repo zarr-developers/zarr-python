@@ -594,11 +594,11 @@ def test_each_problem_is_a_line_error_of_pydantic_s() -> None:
         Manifest.model_validate({"metadata": doc})
     errors = raised.value.errors()
     assert [(e["type"], e["loc"], e["input"]) for e in errors] == [
-        ("invalid_type", ("metadata", "fill_value"), {"a": 1}),
         ("invalid_value", ("metadata", "codecs", 1, "configuration", "level"), 12),
+        ("invalid_type", ("metadata", "fill_value"), {"a": 1}),
     ]
-    assert errors[0]["msg"] == 'expected an integer, got {"a": 1}'
-    assert errors[1].get("ctx") == {"ge": 0, "le": 9}
+    assert errors[1]["msg"] == 'expected an integer, got {"a": 1}'
+    assert errors[0].get("ctx") == {"ge": 0, "le": 9}
 
 
 def test_a_message_holding_a_ctx_placeholder_is_reported_as_it_is() -> None:

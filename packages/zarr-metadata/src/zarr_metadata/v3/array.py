@@ -6,7 +6,7 @@ from typing import Annotated, Final, Literal, NotRequired
 from annotated_types import Ge, MinLen
 from typing_extensions import TypedDict
 
-from zarr_metadata._common import JSONValue
+from zarr_metadata._common import JSONValue, UserJSONValue
 from zarr_metadata.v3._common import (
     ZarrV3ChunkGridDeclaration,
     ZarrV3ChunkKeyEncodingDeclaration,
@@ -54,8 +54,8 @@ class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
     then zero or more bytes -> bytes codecs, so the list is never empty
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L974-L983).
     """
-    attributes: NotRequired[Mapping[str, JSONValue]]
-    """User attributes: arbitrary JSON values by string key."""
+    attributes: NotRequired[Mapping[str, UserJSONValue]]
+    """User attributes: arbitrary JSON values by string key, whose numbers may also be `NaN`, `Infinity` or `-Infinity`, as zarr-python writes them."""
     storage_transformers: NotRequired[tuple[ZarrV3StorageTransformerDeclaration, ...]]
     """The storage transformers between the array and its store.
 

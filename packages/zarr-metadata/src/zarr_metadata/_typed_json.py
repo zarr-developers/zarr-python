@@ -530,6 +530,11 @@ def _holds(annotation: object, alias: object, seen: frozenset[object]) -> bool:
     return any(_holds(argument, alias, seen) for argument in get_args(inner))
 
 
+def holds(annotation: object, alias: object) -> bool:
+    """Whether `alias` occurs in `annotation`, at any depth of its type arguments, following any aliases in it. A TypedDict's members are not looked inside."""
+    return _holds(annotation, alias, frozenset())
+
+
 def shape_of(annotation: object) -> str | None:
     """The top-level JSON shape an annotation allows, used to choose a union branch.
 
@@ -622,7 +627,19 @@ _NUMBER: Final = _scalar(
 _BOOLEAN: Final = _scalar("a boolean", lambda value: isinstance(value, bool))
 _STRING: Final = _scalar("a string", lambda value: isinstance(value, str))
 _NULL: Final = _scalar("null", lambda value: value is None)
-_JSON: Final = _scalar("a JSON value", is_json)
+
+
+def _json(value: object, loc: Loc) -> Parsed:
+    """A member annotated `JSONValue`: JSON as RFC 8259 defines it. A value refined as user data may hold a number that is not finite, which is reported where it sits, as `refine_json` reports it."""
+    if is_json(value):
+        return value, ()
+    _, found = refine_json(value, loc)
+    if len(found) != 0:
+        return value, found
+    return value, problem(loc, f"expected a JSON value, got {shown(value)}")
+
+
+_JSON: Final[Parser] = _json
 _USER_JSON: Final = _scalar("a JSON value", lambda value: is_canonical_json(value, finite=False))
 
 
