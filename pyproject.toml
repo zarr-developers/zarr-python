@@ -441,12 +441,13 @@ filterwarnings = [
     "error",
     "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
     "ignore:Numcodecs codecs are not in the Zarr version 3 specification.*:UserWarning",
-    # "(in|while)" below: an error in a finalizer is reported as "Exception ignored in: ..." up to
-    # Python 3.13, and as "Exception ignored while ..." from 3.14.
+    # "(in|while)" and "(in|on|while)" below: an error in a finalizer is reported as
+    # "Exception ignored in: ..." up to Python 3.13, and as "Exception ignored while ..." from 3.14.
+    # Weakref callbacks, which s3fs uses, can also say "Exception ignored on calling ..." from 3.14.
     # s3fs finalizers can fail during session cleanup when aiobotocore sessions are garbage
     # collected without being entered. This is a known issue in s3fs/aiobotocore, and pytest
     # per-test filterwarnings markers can't catch it (https://github.com/pytest-dev/pytest/issues/14096).
-    "ignore:Exception ignored ((on calling weakref callback)|((in|while)[\\s\\S]*Session was never entered)):pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|on|while)[\\s\\S]*Session was never entered:pytest.PytestUnraisableExceptionWarning",
     # pytest-asyncio implicitly creates an event loop in _get_event_loop_no_warn during
     # fixture setup/teardown and never closes it (allocation site verified with
     # PYTHONTRACEMALLOC: pytest_asyncio/plugin.py). When the garbage collector reclaims
