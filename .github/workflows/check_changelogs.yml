@@ -39,5 +39,8 @@ jobs:
       - name: Check zarr-indexing changelog entries
         run: just check-changelogs packages/zarr-indexing/changes
 
+      - name: Check zarr-storage changelog entries
+        run: just check-changelogs packages/zarr-storage/changes
+
       - name: Check zarr-http-server changelog entries
         run: just check-changelogs packages/zarr-http-server/changes

@@ -1,0 +1,30 @@
+INHERIT: mkdocs-base.yml
+
+site_name: zarr-storage
+# The package lives in the zarr-python monorepo; point the header source
+# widget at the package directory rather than the repository root.
+repo_name: zarr-python/packages/zarr-storage
+repo_url: https://github.com/zarr-developers/zarr-python/tree/main/packages/zarr-storage
+# Absolute because mkdocs would otherwise append this to repo_url's subpath.
+edit_uri: https://github.com/zarr-developers/zarr-python/edit/main/packages/zarr-storage/docs/
+site_description: Storage for Zarr implementations.
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, 'https://zarr-storage.readthedocs.io/']
+
+# --strict promotes warnings to errors, but broken link anchors and pages
+# missing from nav are only INFO by default. Warn so strict fails on them.
+validation:
+  links:
+    anchors: warn
+  nav:
+    omitted_files: warn
+
+nav:
+  - index.md
+  - API Reference:
+      - api/index.md
+      - '<code class="doc-symbol doc-symbol-toc doc-symbol-module"></code> <code>zarr_storage.legacy</code>': api/legacy.md
+      - '<code class="doc-symbol doc-symbol-toc doc-symbol-module"></code> <code>zarr_storage.legacy.testing</code>': api/legacy_testing.md
+  - Release notes: release-notes.md
+  # This site is a Read the Docs subproject of zarr-python; give readers a way
+  # back to the parent docs, which list every companion package.
+  - 'zarr-python ↪': https://zarr.readthedocs.io/
