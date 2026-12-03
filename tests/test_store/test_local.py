@@ -222,6 +222,25 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         assert await store.get_partial_values(cpu.buffer_prototype, [("missing", None)]) == [None]
         assert not root.exists()
 
+    async def test_get_partial_values_replaced_root(self, tmp_path: pathlib.Path) -> None:
+        root = tmp_path / "store"
+        store = await LocalStore.open(root)
+        root.rename(tmp_path / "original")
+        root.write_bytes(b"not a directory")
+
+        with pytest.raises(NotADirectoryError):
+            await store.get_partial_values(
+                cpu.buffer_prototype, [("first", None), ("second", None)]
+            )
+
+    async def test_get_partial_values_file_as_key_prefix(self, store: LocalStore) -> None:
+        await store.set("prefix", self.buffer_cls.from_bytes(b"data"))
+        child, value = await store.get_partial_values(
+            cpu.buffer_prototype, [("prefix/child", None), ("prefix", None)]
+        )
+        assert child is None
+        assert value is not None and value.to_bytes() == b"data"
+
     async def test_get_partial_values_propagates_permission_error(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:

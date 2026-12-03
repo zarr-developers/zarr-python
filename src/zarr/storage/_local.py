@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import io
 import os
 import shutil
+import stat
 import sys
 import time
 import uuid
@@ -154,6 +156,16 @@ def _ensure_root(root: Path, *, create: bool) -> None:
         root.mkdir(parents=True, exist_ok=True)
     if not root.exists():
         raise FileNotFoundError(f"{root} does not exist")
+
+
+def _check_batch_root(root: Path) -> None:
+    """Distinguish missing keys from an existing root that cannot contain keys."""
+    try:
+        mode = root.stat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(mode):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), root)
 
 
 def _clear(root: Path) -> None:
@@ -369,8 +381,14 @@ class LocalStore(Store):
     ) -> list[Buffer | None]:
         # docstring inherited
         # Consume the iterable before scheduling reads in case it raises partway through.
-        args = [(_get, self.root / key, prototype, byte_range) for key, byte_range in key_ranges]
-        return await concurrent_map(args, asyncio.to_thread, limit=None)  # TODO: fix limit
+        root = self.root
+        args = [(_get, root / key, prototype, byte_range) for key, byte_range in key_ranges]
+        values: list[Buffer | None] = await concurrent_map(
+            args, asyncio.to_thread, limit=None  # TODO: fix limit
+        )
+        if any(value is None for value in values):
+            await asyncio.to_thread(_check_batch_root, root)
+        return values
 
     async def set(self, key: str, value: Buffer) -> None:
         # docstring inherited
