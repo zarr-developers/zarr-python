@@ -5,32 +5,36 @@ is drawn for the data type and the chunk the codecs before it hand on, so new co
 and nestings are covered as soon as zarr-metadata defines them.
 
 zarr-python refuses one kind of valid document on purpose: one whose fill value the
-codecs cannot encode, because an unwritten chunk holds the fill value. A document
-refused for any other reason is a divergence from the spec.
+codecs cannot encode, because an unwritten chunk holds the fill value. The test decides
+which documents those are by encoding a chunk that holds the fill value. A document
+refused although its fill value encodes, or accepted although it does not, is a bug.
 
-`_DIVERGENCES` lists the known divergences. The strategies here leave out each one
-they can, and a strict xfail test below pins each one, so that fixing it fails that
-test and prompts removing the exclusion.
+The codecs themselves are the reference, so a codec that is wrong in the same way when
+it encodes a chunk and when it encodes the fill value is not caught here.
+
+`_DIVERGENCES` lists the known divergences from the spec. The strategies here leave out
+each one they can, and a strict xfail test below pins each one, so that fixing it fails
+that test and prompts removing the exclusion.
 """
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import importlib.util
 import json
-import traceback
 import warnings
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
+import numpy as np
 import pytest
 
 # Not installed in the `min_deps` env: see the `conformance` dependency group.
 pytest.importorskip("zarr_metadata.testing")
 
-from hypothesis import event, given, reject
+from hypothesis import event, given, reject, settings
 from hypothesis import strategies as st
+from zarr_metadata.definition import canonical_of, resolve
 from zarr_metadata.testing.strategies import (
     DEFAULT_STRATEGIES,
     ChunkGridStrategy,
@@ -39,12 +43,19 @@ from zarr_metadata.testing.strategies import (
 from zarr_metadata.v3.chunk_grid import RECTILINEAR_CHUNK_GRID
 from zarr_metadata.v3.codec import CAST_VALUE_CODEC
 from zarr_metadata.v3.data_type import RAW_BYTES_DATA_TYPE
-from zarr_metadata.v3.definition import ChunkGridDefinition, CodecDefinition, DataTypeDefinition
+from zarr_metadata.v3.definition import (
+    CORE_AND_EXTENSIONS_CONTEXT,
+    ChunkGridDefinition,
+    CodecDefinition,
+    DataTypeDefinition,
+)
 
 import zarr
-from zarr.abc.codec import ArrayArrayCodec
-from zarr.core.metadata.v3 import ArrayV3Metadata
-from zarr.registry import get_codec_class
+from zarr.abc.codec import ArrayArrayCodec, SupportsSyncCodec
+from zarr.core.array_spec import ArrayConfig, ArraySpec
+from zarr.core.buffer import default_buffer_prototype
+from zarr.core.dtype import get_data_type_from_json, get_data_type_from_native_dtype
+from zarr.core.metadata.v3 import ArrayV3Metadata, parse_codecs
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -56,16 +67,17 @@ _HAS_CAST_VALUE_RS: Final = importlib.util.find_spec("cast_value_rs") is not Non
 _DIVERGENCES: Final = {
     "data type spellings": (
         "A data type written as an object, such as `{'name': 'int8'}` or one with "
-        "`must_understand`, is refused. Documents are drawn in canonical spelling."
+        "`must_understand`, is refused. Data types are written in their simplest spelling."
     ),
     "raw bits": "The core `r*` data types are not implemented. None are drawn.",
     "sharding behind transpose": (
         "A sharding codec after a `transpose` is validated against the untransposed "
-        "chunk. Such documents are rejected from the draw."
+        "chunk. No document with a transpose that moves an axis before one is tested."
     ),
     "cast_value hex scalar map": (
-        "A `scalar_map` value written as a hex string is refused while the fill value "
-        "is encoded, so the property counts it as a fill value rejection. Not excluded."
+        "A `scalar_map` entry that writes a float as a hex string is refused while a value "
+        "is cast, whether or not the entry maps that value. Encoding the fill value fails "
+        "the same way, so the property does not see it. Not excluded."
     ),
     "expanded rectilinear runs": (
         "zarr-python expands each run-length pair of rectilinear edges into a list, so a "
@@ -142,12 +154,9 @@ def _value_transforming(strategies: Strategies) -> Strategies:
 
 
 _DOCUMENTS: Final = {
-    "every-definition": array_documents(
-        spellings="canonical", strategies=_supported(DEFAULT_STRATEGIES)
-    ),
+    "every-definition": array_documents(strategies=_supported(DEFAULT_STRATEGIES)),
     "value-transforming": array_documents(
         shapes=st.lists(st.integers(1, 16), min_size=1, max_size=2).map(tuple),
-        spellings="canonical",
         strategies=_value_transforming(_supported(DEFAULT_STRATEGIES)),
     ),
 }
@@ -157,81 +166,113 @@ def _codec_name(codec: str | Mapping[str, Any]) -> str:
     return codec if isinstance(codec, str) else codec["name"]
 
 
-def _is_array_array(codec: str | Mapping[str, Any]) -> bool:
-    return issubclass(get_codec_class(_codec_name(codec)), ArrayArrayCodec)
+def _moves_an_axis(codec: str | Mapping[str, Any]) -> bool:
+    if isinstance(codec, str) or codec["name"] != "transpose":
+        return False
+    order = codec["configuration"]["order"]
+    return list(order) != sorted(order)
 
 
-def _shard_behind_transpose(codecs: tuple[Any, ...]) -> bool:
-    """Whether the array's own codecs hold a transpose and a sharding codec, which follows it.
+def _shard_behind_transpose(codecs: list[Any]) -> bool:
+    """Whether a transpose that moves an axis precedes the array's own sharding codec.
 
     Only the array's own codecs: inside a shard, each codec is validated against the
     chunk the codecs before it leave.
     """
-    names = [_codec_name(codec) for codec in codecs]
-    return "transpose" in names and "sharding_indexed" in names
+    return any(map(_moves_an_axis, codecs)) and "sharding_indexed" in map(_codec_name, codecs)
 
 
-def _spliced(codecs: tuple[Any, ...]) -> list[Any]:
-    """The codecs up to the array -> bytes codec, each shard replaced by the codecs it holds.
+def _simplest_data_type(data_type: Any) -> Any:
+    read, problems = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
+    return json.loads(json.dumps(canonical_of(read, problems)))
 
-    The codecs inside a shard see the fill value as the codecs before the shard leave
-    it, so these codecs can encode the same fill values as `codecs`.
-    """
-    out: list[Any] = []
+
+def _simplest_data_types(codecs: list[Any]) -> None:
+    """Write each data type a `cast_value` casts to in its simplest spelling, in place."""
     for codec in codecs:
-        if _is_array_array(codec):
-            out.append(codec)
+        if _codec_name(codec) == "cast_value":
+            configuration = codec["configuration"]
+            configuration["data_type"] = _simplest_data_type(configuration["data_type"])
         elif _codec_name(codec) == "sharding_indexed":
-            return out + _spliced(codec["configuration"]["codecs"])
-        else:
-            return [*out, codec]
+            _simplest_data_types(codec["configuration"]["codecs"])
+            _simplest_data_types(codec["configuration"]["index_codecs"])
+
+
+def _array_array_codecs(codecs: list[Any]) -> list[ArrayArrayCodec]:
+    """The codecs that transform an array on its way to bytes: the array's own, then the shards'."""
+    out: list[ArrayArrayCodec] = []
+    for declaration in codecs:
+        if _codec_name(declaration) == "sharding_indexed":
+            return out + _array_array_codecs(declaration["configuration"]["codecs"])
+        (codec,) = parse_codecs([declaration])
+        if isinstance(codec, ArrayArrayCodec):
+            out.append(codec)
     return out
 
 
-def _verdict(document: dict[str, Any]) -> Exception | None:
+def _fill_value_encodes(document: dict[str, Any]) -> bool:
+    """Whether the codecs encode a chunk of one element, the fill value."""
+    data_type = get_data_type_from_json(document["data_type"], zarr_format=3)
+    fill_value = data_type.from_json_scalar(document["fill_value"], zarr_format=3)
+    chunk = np.full((1,) * len(document["shape"]), fill_value, dtype=data_type.to_native_dtype())
+    prototype = default_buffer_prototype()
+    for codec in _array_array_codecs(document["codecs"]):
+        spec = ArraySpec(
+            shape=chunk.shape,
+            dtype=data_type,
+            fill_value=chunk.reshape(-1)[0],
+            config=ArrayConfig.from_dict({}),
+            prototype=prototype,
+        )
+        evolved = codec.evolve_from_array_spec(spec)
+        assert isinstance(evolved, SupportsSyncCodec)
+        try:
+            encoded = evolved._encode_sync(prototype.nd_buffer.from_numpy_array(chunk), spec)
+        except ValueError:
+            return False
+        assert encoded is not None
+        before, chunk = chunk, encoded.as_numpy_array()
+        if chunk.dtype != before.dtype:
+            data_type = get_data_type_from_native_dtype(chunk.dtype)
+    return True
+
+
+def _refusal(document: dict[str, Any]) -> Exception | None:
     """The error zarr-python refuses `document` with, or None if it accepts it."""
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ArrayV3Metadata.from_dict(document)
+        ArrayV3Metadata.from_dict(document)
     except Exception as error:  # noqa: BLE001
         return error
     return None
 
 
-def _raised_encoding_fill_value(error: Exception) -> bool:
-    """Whether `error` was raised by a codec encoding the fill value."""
-    frames = traceback.extract_tb(error.__traceback__)
-    return isinstance(error, ValueError) and any(f.name == "resolve_metadata" for f in frames)
-
-
+# Few documents tell a right verdict from a wrong one, so the profiles' 300 examples often
+# miss a bug. With 2000, each slice caught an inner chain probed with the data type's
+# default scalar, and codecs re-validated against the array's own data type, for at least
+# 16 of 20 random seeds.
+@settings(max_examples=2000)
 @pytest.mark.parametrize("slice_", list(_DOCUMENTS))
 @given(data=st.data())
-def test_refuses_only_fill_values_the_codecs_cannot_encode(
+def test_refuses_exactly_the_fill_values_the_codecs_cannot_encode(
     slice_: str, data: st.DataObject
 ) -> None:
-    """zarr-python accepts each document, or refuses its fill value as the codecs
-    cannot encode it, and then refuses it too with the shards' codecs moved out of
-    the shards."""
+    """zarr-python refuses a document if, and only if, the codecs cannot encode its fill value."""
     # As a reader sees it: zarr-metadata draws JSON arrays as tuples.
     document = json.loads(json.dumps(data.draw(_DOCUMENTS[slice_])))
     if _shard_behind_transpose(document["codecs"]):
         reject()  # "sharding behind transpose" in _DIVERGENCES
-    with zarr.config.set({"array.rectilinear_chunks": True}):
-        error = _verdict(document)
-        if error is None:
-            event("accepted")
-            return
-        event("refused")
-        assert _raised_encoding_fill_value(error), (
-            f"zarr-python refuses a document the spec allows: {error!r}"
-        )
-        spliced = copy.deepcopy(document)
-        spliced["codecs"] = _spliced(document["codecs"])
-        assert _verdict(spliced) is not None, (
-            f"zarr-python refuses the fill value inside a shard ({error!r}) but accepts it "
-            "with the shard's codecs outside the shard"
-        )
+    document["data_type"] = _simplest_data_type(document["data_type"])
+    _simplest_data_types(document["codecs"])
+    with warnings.catch_warnings(), zarr.config.set({"array.rectilinear_chunks": True}):
+        # numpy warns when it computes with NaN and infinity.
+        warnings.simplefilter("ignore")
+        encodes = _fill_value_encodes(document)
+        error = _refusal(document)
+    event("fill value encodes" if encodes else "fill value does not encode")
+    if encodes:
+        assert error is None, f"zarr-python refuses a document the spec allows: {error!r}"
+    else:
+        assert isinstance(error, ValueError)
 
 
 def _document(

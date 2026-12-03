@@ -23,7 +23,7 @@ from zarr.codecs import (
     ShardingCodec,
     TransposeCodec,
 )
-from zarr.codecs.numcodecs import CRC32
+from zarr.codecs.numcodecs import CRC32, PackBits
 from zarr.codecs.sharding import (
     INDEX_LOCATION,
     MAX_UINT_64,
@@ -1606,4 +1606,22 @@ def test_sharding_rejects_fill_value_inner_chain_cannot_encode(layout: str) -> N
             fill_value=fill_value,
             compressors=None,
             **codecs,
+        )
+
+
+@pytest.mark.filterwarnings("ignore:Numcodecs codecs are not in the Zarr version 3 specification")
+def test_sharding_rejects_filter_that_changes_the_number_of_dimensions() -> None:
+    """A sharding codec behind a filter that flattens each chunk is rejected: the array's
+    chunk grid, which the inner chunk shape is checked against, says nothing about the
+    flattened chunk. Accepting it lost the end of each chunk whose flattened length the
+    inner chunk size did not divide."""
+    with pytest.raises(ValueError, match="has 1 dimensions, but the array's chunk grid has 2"):
+        zarr.create_array(
+            MemoryStore(),
+            shape=(8, 8),
+            chunks=(8, 8),
+            dtype="bool",
+            filters=[PackBits()],
+            serializer=ShardingCodec(chunk_shape=(8,)),
+            compressors=None,
         )
