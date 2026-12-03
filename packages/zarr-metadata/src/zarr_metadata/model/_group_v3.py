@@ -107,13 +107,6 @@ if TYPE_CHECKING:
     from zarr_metadata.v3.group import ZarrV3GroupMetadataStoreKey
 
 
-# The members a v3 group document must have. The members the spec defines
-# are `GroupExtraFieldDefinition.spec_members`; any other is an extra field.
-_GROUP_METADATA_REQUIRED_KEYS_V3: Final[frozenset[str]] = frozenset(
-    ZarrV3GroupMetadataJSON.__required_keys__
-)
-
-
 # Unlike the node aliases below, this one holds its union as a string: the
 # JSON TypedDicts are imported only for type checking, and the models are
 # defined later in this module.
@@ -958,7 +951,7 @@ def read_group_v3(
     found: list[ValidationProblem] = list(typed.problems)
     members = typed.members
     extra_fields, extra, others = read_extra_fields_v3(
-        members, GroupExtraFieldDefinition, context, at
+        typed.extension_fields, GroupExtraFieldDefinition, context, at
     )
     found.extend(others)
     attributes: dict[str, JSONValue] | None = (
@@ -971,9 +964,17 @@ def read_group_v3(
     reading = ZarrV3GroupMetadataReading(
         problems=with_input(found, value), extra_fields=MappingProxyType(extra)
     )
-    # The document the model holds is the typed members, in the document's
-    # order, built from what was read instead of being refined again.
-    document = members if len(found) == 0 else None
+    # The document the model holds: each member as it was refined above,
+    # in the document's order, built from what was read instead of being
+    # refined again.
+    document = (
+        {
+            key: members[key] if key in members else extra_fields[key]
+            for key in cast("Mapping[str, object]", value)
+        }
+        if len(found) == 0
+        else None
+    )
     return reading, GroupMembersV3(attributes, extra_fields, consolidated, document)
 
 

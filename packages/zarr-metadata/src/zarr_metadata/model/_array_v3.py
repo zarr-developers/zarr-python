@@ -84,13 +84,6 @@ if TYPE_CHECKING:
     from zarr_metadata.v3.array import ZarrV3ArrayMetadataStoreKey
 
 
-# The members a v3 array document must have. The members the spec defines
-# are `ArrayExtraFieldDefinition.spec_members`; any other is an extra field.
-_ARRAY_METADATA_REQUIRED_KEYS_V3: Final[frozenset[str]] = frozenset(
-    ZarrV3ArrayMetadataJSON.__required_keys__
-)
-
-
 def no_extra_fields() -> Mapping[str, ResolvedDeclaration[Any]]:
     """The extra fields of a reading of a document that has none."""
     return MappingProxyType({})
@@ -204,7 +197,7 @@ def read_array_v3(
     problems: list[ValidationProblem] = list(typed.problems)
     members = typed.members
     extra_fields, extra, found = read_extra_fields_v3(
-        members, ArrayExtraFieldDefinition, context, at
+        typed.extension_fields, ArrayExtraFieldDefinition, context, at
     )
     problems.extend(found)
     # Each declaration is read by `resolve`. It first checks the envelope.
@@ -278,24 +271,26 @@ def read_array_v3(
         dimension_names=UNSET if names is None else names,
         attributes=attributes,
         extra_fields=extra_fields,
-        document=members,
+        document={
+            key: members[key] if key in members else extra_fields[key]
+            for key in cast("Mapping[str, object]", value)
+        },
     )
 
 
 def read_extra_fields_v3(
-    members: Mapping[str, JSONValue],
+    fields: Mapping[str, object],
     kind: type[ExtraFieldDefinition[Any]],
     context: ZarrV3Context,
     at: Loc,
 ) -> tuple[
     dict[str, JSONValue], dict[str, ResolvedDeclaration[Any]], tuple[ValidationProblem, ...]
 ]:
-    """Read each of `members` (the typed members of a document at `at`, as `typed_document` returns them) that is not one of the `spec_members` of `kind` as an extra field of `kind`.
+    """Read each of `fields`, the members of a document at `at` that its TypedDict does not declare, as written (`TypedDocument.extension_fields`), as an extra field of `kind`.
 
     Returns three values: each member that is JSON, refined; each member
     as the scope read it, by key; and every problem, located in the
-    document. A
-    member that a definition in `context` claims is read by that
+    document. A member that a definition in `context` claims is read by that
     definition, and must be an object whose numbers are finite, unless the
     definition reads user data. Any other member is not read: it is an
     `UnclaimedDeclaration`, and, like attributes, need only be JSON as Python's
@@ -304,9 +299,7 @@ def read_extra_fields_v3(
     values: dict[str, JSONValue] = {}
     declarations: dict[str, ResolvedDeclaration[Any]] = {}
     problems: list[ValidationProblem] = []
-    for key, value in members.items():
-        if key in kind.spec_members:
-            continue
+    for key, value in fields.items():
         member = {key: value}
         definition = context.claimant(kind, key)
         refined, found = kind._refined(member, (*at, key), definition)  # pyright: ignore[reportPrivateUsage]

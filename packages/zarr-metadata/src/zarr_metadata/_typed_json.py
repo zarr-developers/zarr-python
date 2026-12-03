@@ -530,11 +530,6 @@ def _holds(annotation: object, alias: object, seen: frozenset[object]) -> bool:
     return any(_holds(argument, alias, seen) for argument in get_args(inner))
 
 
-def holds(annotation: object, alias: object) -> bool:
-    """Whether `alias` occurs in `annotation`, at any depth of its type arguments, following any aliases in it. A TypedDict's members are not looked inside."""
-    return _holds(annotation, alias, frozenset())
-
-
 def shape_of(annotation: object) -> str | None:
     """The top-level JSON shape an annotation allows, used to choose a union branch.
 
