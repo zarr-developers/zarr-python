@@ -50,6 +50,12 @@ def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None)
         return _read_file(path, prototype, byte_range)
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return None
+    except PermissionError:
+        # Opening a directory on Windows can report access denied.
+        with contextlib.suppress(OSError):
+            if path.is_dir():
+                return None
+        raise
 
 
 if sys.platform == "win32":
@@ -362,7 +368,8 @@ class LocalStore(Store):
         key_ranges: Iterable[tuple[str, ByteRequest | None]],
     ) -> list[Buffer | None]:
         # docstring inherited
-        args = ((_get, self.root / key, prototype, byte_range) for key, byte_range in key_ranges)
+        # Consume the iterable before scheduling reads in case it raises partway through.
+        args = [(_get, self.root / key, prototype, byte_range) for key, byte_range in key_ranges]
         return await concurrent_map(args, asyncio.to_thread, limit=None)  # TODO: fix limit
 
     async def set(self, key: str, value: Buffer) -> None:

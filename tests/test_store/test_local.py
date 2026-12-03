@@ -6,9 +6,11 @@ import io
 import os
 import pathlib
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -223,12 +225,49 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
     async def test_get_partial_values_propagates_permission_error(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        await store.set("key", self.buffer_cls.from_bytes(b"private"))
+
         def deny_read(path: pathlib.Path) -> bytes:
             raise PermissionError(path)
 
         monkeypatch.setattr(pathlib.Path, "read_bytes", deny_read)
         with pytest.raises(PermissionError):
             await store.get_partial_values(cpu.buffer_prototype, [("key", None)])
+
+    async def test_get_partial_values_directory_and_child(
+        self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await store.set("group/chunk", self.buffer_cls.from_bytes(b"data"))
+        if sys.platform != "win32":
+            # Windows denies opening directories for reading. Exercise that error on POSIX too.
+            read_bytes = pathlib.Path.read_bytes
+
+            def windows_read_bytes(path: pathlib.Path) -> bytes:
+                if path == store.root / "group":
+                    raise PermissionError(path)
+                return read_bytes(path)
+
+            monkeypatch.setattr(pathlib.Path, "read_bytes", windows_read_bytes)
+
+        directory, child = await store.get_partial_values(
+            cpu.buffer_prototype, [("group", None), ("group/chunk", None)]
+        )
+        assert directory is None
+        assert child is not None and child.to_bytes() == b"data"
+
+    async def test_get_partial_values_invalid_iterable_schedules_no_reads(
+        self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def key_ranges() -> Iterator[tuple[str, None]]:
+            yield "first", None
+            raise ValueError("invalid range sequence")
+
+        to_thread = AsyncMock()
+        monkeypatch.setattr(asyncio, "to_thread", to_thread)
+        with pytest.raises(ValueError, match="invalid range sequence"):
+            await store.get_partial_values(cpu.buffer_prototype, key_ranges())
+        await asyncio.sleep(0)  # Give any abandoned tasks a chance to start.
+        to_thread.assert_not_called()
 
     async def test_concurrent_lazy_open(self, store_not_open: LocalStore) -> None:
         """Concurrent first calls on an unopened store all succeed.
