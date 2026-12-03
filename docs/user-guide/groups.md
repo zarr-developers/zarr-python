@@ -108,6 +108,17 @@ print(list(root.keys()))
 print('foo' in root)
 ```
 
+To list only array names or only subgroup names, use [`zarr.Group.array_keys`][]
+or [`zarr.Group.group_keys`][]. These methods and `keys()` inspect node metadata
+without opening child arrays, so listing names does not require their codec
+implementations. Listing names does not fully validate array configurations.
+Retrieving arrays with `[]`, `arrays()`, or `array_values()`
+still requires those implementations.
+
+Opening a group with consolidated metadata still parses its array metadata and
+can require codecs. To inspect names when a codec is unavailable, open the group
+with `use_consolidated=False` and use a store that supports directory listing.
+
 The [`zarr.Group.members`][] method returns `(name, member)` pairs for the
 arrays and groups contained in a group:
 

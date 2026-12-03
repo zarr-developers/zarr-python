@@ -43,6 +43,7 @@ from zarr.core.common import (
     NodeType,
     ShapeLike,
     ZarrFormat,
+    concurrent_map,
     parse_shapelike,
 )
 from zarr.core.config import config
@@ -1424,6 +1425,8 @@ class AsyncGroup:
                 )
         # TODO: consider using aioitertools.builtins.sum for this
         # return await aioitertools.builtins.sum((1 async for _ in self.members()), start=0)
+        if max_depth == 0:
+            return len([key async for key in self.keys()])
         n = 0
         async for _ in self.members(max_depth=max_depth):
             n += 1
@@ -1610,9 +1613,50 @@ class AsyncGroup:
                 out_key = key.removeprefix(prefix + "/")
             yield out_key, node
 
+    async def _member_keys(self, node_type: NodeType | None = None) -> AsyncGenerator[str, None]:
+        """List immediate children without constructing arrays or resolving their codecs."""
+        consolidated = self.metadata.consolidated_metadata
+        if consolidated is not None:
+            for key, metadata in consolidated.metadata.items():
+                consolidated_kind = "group" if isinstance(metadata, GroupMetadata) else "array"
+                if node_type is None or consolidated_kind == node_type:
+                    yield key
+            return
+
+        if not self.store.supports_listing:
+            msg = (
+                f"The store associated with this group ({type(self.store)}) "
+                "does not support listing, "
+                "specifically via the `list_dir` method. "
+                "This function requires a store that supports listing."
+            )
+            raise ValueError(msg)
+
+        zarr_format = self.metadata.zarr_format
+        skip_keys = (
+            (ZARRAY_JSON, ZGROUP_JSON, ZATTRS_JSON, ZMETADATA_V2_JSON)
+            if zarr_format == 2
+            else (ZARR_JSON,)
+        )
+        keys = [key async for key in self.store.list_dir(self.path) if key not in skip_keys]
+        kinds = await concurrent_map(
+            [(self.store_path / key, zarr_format) for key in keys],
+            _read_node_type,
+            limit=config.get("async.concurrency"),
+        )
+        for key, kind in zip(keys, kinds, strict=True):
+            if kind is None:
+                warnings.warn(
+                    f"Object at {key} is not recognized as a component of a Zarr hierarchy.",
+                    ZarrUserWarning,
+                    stacklevel=1,
+                )
+            elif node_type is None or kind == node_type:
+                yield key
+
     async def keys(self) -> AsyncGenerator[str, None]:
-        """Iterate over member names."""
-        async for key, _ in self.members():
+        """Iterate over member names without opening the members."""
+        async for key in self._member_keys():
             yield key
 
     async def contains(self, member: str) -> bool:
@@ -1642,8 +1686,8 @@ class AsyncGroup:
                 yield name, value
 
     async def group_keys(self) -> AsyncGenerator[str, None]:
-        """Iterate over group names."""
-        async for key, _ in self.groups():
+        """Iterate over group names without opening the members."""
+        async for key in self._member_keys("group"):
             yield key
 
     async def group_values(self) -> AsyncGenerator[AsyncGroup, None]:
@@ -1660,8 +1704,8 @@ class AsyncGroup:
                 yield key, value
 
     async def array_keys(self) -> AsyncGenerator[str, None]:
-        """Iterate over array names."""
-        async for key, _ in self.arrays():
+        """Iterate over array names without opening the members."""
+        async for key in self._member_keys("array"):
             yield key
 
     async def array_values(
@@ -2463,7 +2507,7 @@ class Group(SyncMixin):
             yield (key, _parse_async_node(node))
 
     def keys(self) -> Generator[str]:
-        """Return an iterator over group member names.
+        """Return an iterator over member names without opening the members.
 
         Examples
         --------
@@ -2511,7 +2555,7 @@ class Group(SyncMixin):
             yield name, Group(async_group)
 
     def group_keys(self) -> Generator[str, None]:
-        """Return an iterator over group member names.
+        """Return an iterator over group names without opening the members.
 
         Examples
         --------
@@ -2521,8 +2565,7 @@ class Group(SyncMixin):
         >>> list(group.group_keys())
         ['subgroup']
         """
-        for name, _ in self.groups():
-            yield name
+        yield from self._sync_iter(self._async_group.group_keys())
 
     def group_values(self) -> Generator[Group, None]:
         """Return an iterator over group members.
@@ -2553,7 +2596,7 @@ class Group(SyncMixin):
             yield name, Array(async_array)
 
     def array_keys(self) -> Generator[str, None]:
-        """Return an iterator over group member names.
+        """Return an iterator over array names without opening the members.
 
         Examples
         --------
@@ -2564,8 +2607,7 @@ class Group(SyncMixin):
         ['subarray']
         """
 
-        for name, _ in self.arrays():
-            yield name
+        yield from self._sync_iter(self._async_group.array_keys())
 
     def array_values(self) -> Generator[AnyArray, None]:
         """Return an iterator over group members.
@@ -3698,6 +3740,28 @@ async def _iter_members_deep(
         async for name, node in subgroup_iter:
             key = f"{prefix}/{name}".lstrip("/")
             yield key, node
+
+
+async def _read_node_type(store_path: StorePath, zarr_format: ZarrFormat) -> NodeType | None:
+    """Read only the metadata needed to identify a node, without parsing codec pipelines."""
+    if zarr_format == 2:
+        # Match get_node's precedence when both metadata documents are present.
+        for filename, kind in ((ZARRAY_JSON, "array"), (ZGROUP_JSON, "group")):
+            buffer = await (store_path / filename).get()
+            if buffer is not None:
+                metadata = buffer_to_json_object(buffer)
+                if parse_zarr_format(metadata.get("zarr_format")) != 2:
+                    raise MetadataValidationError("Expected zarr_format 2")
+                return cast("NodeType", kind)
+        return None
+
+    buffer = await (store_path / ZARR_JSON).get()
+    if buffer is None:
+        return None
+    metadata = buffer_to_json_object(buffer)
+    if parse_zarr_format(metadata.get("zarr_format")) != 3:
+        raise MetadataValidationError("Expected zarr_format 3")
+    return parse_node_type(metadata.get("node_type"))
 
 
 async def _read_metadata_v3(store: Store, path: str) -> ArrayV3Metadata | GroupMetadata:
