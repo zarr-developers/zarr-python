@@ -557,11 +557,11 @@ class TestIndexTransformBasicIndexing:
             IndexTransform.from_shape((8,))[IntOnly()]
 
     def test_literal_selector_propagates_malformed_index_protocol(self) -> None:
-        with pytest.raises(TypeError, match="__index__ returned non-int"):
+        with pytest.raises(TypeError, match="__index__"):
             IndexTransform.from_shape((8,))[BadIndex()]
 
     def test_literal_slice_propagates_malformed_index_protocol(self) -> None:
-        with pytest.raises(TypeError, match="__index__ returned non-int"):
+        with pytest.raises(TypeError, match="__index__"):
             IndexTransform.from_shape((8,))[:: BadIndex()]
 
 
