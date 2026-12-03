@@ -16,6 +16,7 @@ import pytest
 import zarr
 import zarr.storage._local
 from zarr import create_array
+from zarr.abc.store import RangeByteRequest
 from zarr.core.buffer import Buffer, cpu
 from zarr.storage import LocalStore
 from zarr.storage._local import _RETRY_DELAYS, _atomic_write, _move_with_retry
@@ -198,6 +199,18 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         }
         await ops[method]()
         assert helper in {function for function, _ in filesystem_calls.off_loop}
+
+    async def test_get_partial_values_with_missing_key(self, store: LocalStore) -> None:
+        await store.set("chunk", self.buffer_cls.from_bytes(b"NAME"))
+        values = await store.get_partial_values(
+            cpu.buffer_prototype,
+            [
+                ("chunk", RangeByteRequest(0, 2)),
+                ("missing", None),
+                ("chunk", RangeByteRequest(2, 4)),
+            ],
+        )
+        assert [v.to_bytes() if v is not None else None for v in values] == [b"NA", None, b"ME"]
 
     async def test_concurrent_lazy_open(self, store_not_open: LocalStore) -> None:
         """Concurrent first calls on an unopened store all succeed.

@@ -364,11 +364,8 @@ class LocalStore(Store):
         key_ranges: Iterable[tuple[str, ByteRequest | None]],
     ) -> list[Buffer | None]:
         # docstring inherited
-        args = []
-        for key, byte_range in key_ranges:
-            path = self.root / key
-            args.append((_get, path, prototype, byte_range))
-        return await concurrent_map(args, asyncio.to_thread, limit=None)  # TODO: fix limit
+        args = ((key, prototype, byte_range) for key, byte_range in key_ranges)
+        return await concurrent_map(args, self.get, limit=None)  # TODO: fix limit
 
     async def set(self, key: str, value: Buffer) -> None:
         # docstring inherited
