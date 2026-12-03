@@ -570,6 +570,9 @@ class ArrayV3Metadata(Metadata):
         # Per-codec validate() must run before resolve_metadata(), since the
         # latter may rely on invariants the former checks (e.g. cast_value
         # rejects complex source dtypes that would otherwise crash _do_cast).
+        # Codecs validate against the chunk grid, so its rank must be checked first.
+        if len(shape_parsed) != chunk_grid_parsed.ndim:
+            raise ValueError("`chunk_grid` and `shape` need to have the same number of dimensions.")
         evolved: list[Codec] = []
         spec = array_spec
         for c in codecs_parsed_partial:
@@ -594,8 +597,6 @@ class ArrayV3Metadata(Metadata):
         self._validate_metadata()
 
     def _validate_metadata(self) -> None:
-        if len(self.shape) != self.chunk_grid.ndim:
-            raise ValueError("`chunk_grid` and `shape` need to have the same number of dimensions.")
         if isinstance(self.chunk_grid, RectilinearChunkGridMetadata):
             validate_rectilinear_edges(self.chunk_grid.chunk_shapes, self.shape)
         if self.dimension_names is not None and len(self.shape) != len(self.dimension_names):

@@ -1615,7 +1615,7 @@ def test_sharding_rejects_filter_that_changes_the_number_of_dimensions() -> None
     chunk grid, which the inner chunk shape is checked against, says nothing about the
     flattened chunk. Accepting it lost the end of each chunk whose flattened length the
     inner chunk size did not divide."""
-    with pytest.raises(ValueError, match="has 1 dimensions, but the array's chunk grid has 2"):
+    with pytest.raises(ValueError, match="has rank 1, but the array's chunk grid has rank 2"):
         zarr.create_array(
             MemoryStore(),
             shape=(8, 8),

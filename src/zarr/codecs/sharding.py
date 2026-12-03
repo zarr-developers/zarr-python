@@ -659,8 +659,8 @@ class ShardingCodec(
         # is still the array's own. Its edges then say nothing about the shards.
         if len(edges_per_dim) != len(self.chunk_shape):
             raise ValueError(
-                f"The shard's `chunk_shape` has {len(self.chunk_shape)} dimensions, but the "
-                f"array's chunk grid has {len(edges_per_dim)}."
+                f"The shard's `chunk_shape` has rank {len(self.chunk_shape)}, but the "
+                f"array's chunk grid has rank {len(edges_per_dim)}."
             )
         for i, (edges, inner) in enumerate(zip(edges_per_dim, self.chunk_shape, strict=True)):
             for edge in set(edges):
