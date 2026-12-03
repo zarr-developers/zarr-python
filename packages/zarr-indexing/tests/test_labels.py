@@ -531,3 +531,79 @@ def test_dim_names_pass_to_xarray(labels: Labels, expected: tuple[str, ...]) -> 
     xarray = pytest.importorskip("xarray")
     view = _view((6, 8), labels)
     assert xarray.DataArray(view, dims=view.dim_names).dims == expected
+
+
+@pytest.mark.parametrize(
+    ("region", "expected"),
+    [
+        ({}, np.s_[:, :]),
+        ({"x": slice(2, 6)}, np.s_[:, 2:6]),
+        ({"x": slice(2, 7, 2), "y": slice(None, 3)}, np.s_[:3, 2:7:2]),
+        ({"x": slice(2, 7, -2)}, np.s_[:, 6:1:-2]),
+        ({"y": 4}, np.s_[4]),
+        ({"x": 5, "y": 4}, np.s_[4, 5]),
+        ({"x": np.int64(5)}, np.s_[:, 5]),
+        ({"x": np.uint8(5), "y": [4, 0, 4]}, np.s_[[4, 0, 4], 5]),
+        ({"x": np.arange(-1, 9) % 8, "y": slice(1, 5, 2)}, np.s_[1:5:2, np.arange(-1, 9) % 8]),
+        ({"x": [1, 0], "y": [2, 2, 3]}, np.ix_([2, 2, 3], [1, 0])),
+    ],
+)
+def test_select_by_name(region: Any, expected: Any) -> None:
+    """Regions name dimensions in any order, and integers drop theirs."""
+    array = np.arange(48).reshape(6, 8)
+    selected = _view((6, 8), ("y", "x")).select_by_name(region)
+    np.testing.assert_array_equal(selected.result(), array[expected])
+
+
+def test_select_by_name_uses_coordinates_of_the_domain() -> None:
+    """A crop and the view it came from give the same cells for one region."""
+    view = _view((6, 8), ("y", "x"))
+    region = {"y": slice(3, 5), "x": 4}
+    crop = view[2:, 3:].select_by_name(region)
+    np.testing.assert_array_equal(crop.result(), view.select_by_name(region).result())
+    assert crop.dim_names == ("y",)
+
+
+@pytest.mark.parametrize("labels", [("y", "x"), ("z", "z"), None])
+def test_select_by_name_of_a_missing_or_repeated_dimension_raises(labels: Labels) -> None:
+    with pytest.raises(IndexError, match="'z' names [02] of the dimensions"):
+        _view((6, 8), labels).select_by_name({"z": 0})
+
+
+@pytest.mark.parametrize("wanted", [-1, slice(-1, 3), [0, -1], 6, [6]])
+def test_select_by_name_outside_the_domain_raises(wanted: Any) -> None:
+    """Coordinates are literal, so a negative one does not count from the end."""
+    with pytest.raises(BoundsCheckError):
+        _view((6, 8), ("y", "x")).select_by_name({"y": wanted})
+
+
+@pytest.mark.parametrize("wanted", [True, np.True_])
+def test_select_by_name_of_a_boolean_scalar_raises(wanted: Any) -> None:
+    """`True` would otherwise select coordinate 1."""
+    with pytest.raises(IndexError, match="'y' takes a boolean array"):
+        _view((6, 8), ("y", "x")).select_by_name({"y": wanted})
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ([5, 2], [5, 2]),
+        (range(3, 5), [3, 4]),
+        ([], []),
+        (np.array([False, True, False, True]), [3, 5]),
+        ([False, True, False, True], [3, 5]),
+    ],
+)
+def test_select_by_name_of_indices_in_a_crop(rows: Any, expected: list[int]) -> None:
+    """Indices are coordinates of the domain, a mask fits it, and the name is lost."""
+    crop = _view((6, 8), ("y", "x"))[2:].select_by_name({"y": rows})
+    array = np.arange(48).reshape(6, 8)
+    np.testing.assert_array_equal(crop.result(), array[np.array(expected, int)])
+    assert crop.dim_names == (None, "x")
+
+
+@pytest.mark.parametrize("rows", [[[1], [2]], [[1, 2], [3, 4]], [1.0], [True, False], [[True] * 6]])
+def test_select_by_name_of_other_arrays_raises(rows: Any) -> None:
+    """Only one-dimensional integers, or a mask as long as the dimension, select."""
+    with pytest.raises(IndexError):
+        _view((6, 8), ("y", "x")).select_by_name({"y": rows})
