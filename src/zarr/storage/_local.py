@@ -30,26 +30,26 @@ if TYPE_CHECKING:
     from zarr.core.buffer import BufferPrototype
 
 
-def _read_file(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer:
+def _read_file(path: Path, byte_range: ByteRequest | None) -> bytes:
     if byte_range is None:
-        return prototype.buffer.from_bytes(path.read_bytes())
+        return path.read_bytes()
     with path.open("rb") as f:
         size = f.seek(0, io.SEEK_END)
         if isinstance(byte_range, RangeByteRequest):
             f.seek(byte_range.start)
-            return prototype.buffer.from_bytes(f.read(byte_range.end - f.tell()))
+            return f.read(byte_range.end - f.tell())
         elif isinstance(byte_range, OffsetByteRequest):
             f.seek(byte_range.offset)
         elif isinstance(byte_range, SuffixByteRequest):
             f.seek(max(0, size - byte_range.suffix))
         else:
             raise TypeError(f"Unexpected byte_range, got {byte_range}.")
-        return prototype.buffer.from_bytes(f.read())
+        return f.read()
 
 
 def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer | None:
     try:
-        return _read_file(path, prototype, byte_range)
+        data = _read_file(path, byte_range)
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return None
     except PermissionError:
@@ -58,6 +58,7 @@ def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None)
             if path.is_dir():
                 return None
         raise
+    return prototype.buffer.from_bytes(data)
 
 
 if sys.platform == "win32":

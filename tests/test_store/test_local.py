@@ -27,6 +27,9 @@ from zarr.testing.utils import assert_bytes_equal
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from typing import Self
+
+    from zarr.core.common import BytesLike
 
 _LOCAL_STORE_FILE = zarr.storage._local.__file__
 _ASYNC_CODE_FLAGS = inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
@@ -213,6 +216,22 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
             ],
         )
         assert [v.to_bytes() if v is not None else None for v in values] == [b"NA", None, b"ME"]
+
+    @pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 7)])
+    async def test_get_partial_values_propagates_buffer_error(
+        self, store: LocalStore, byte_range: RangeByteRequest | None
+    ) -> None:
+        class FileBackedBuffer(cpu.Buffer):
+            @classmethod
+            def from_bytes(cls, bytes_like: BytesLike) -> Self:
+                path = store.root / bytes(bytes_like).decode("ascii")
+                return super().from_bytes(path.read_bytes())
+
+        await store.set("chunk", self.buffer_cls.from_bytes(b"backing"))
+        prototype = cpu.buffer_prototype._replace(buffer=FileBackedBuffer)
+        with pytest.raises(FileNotFoundError) as exc:
+            await store.get_partial_values(prototype, [("chunk", byte_range)])
+        assert exc.value.filename == str(store.root / "backing")
 
     async def test_get_partial_values_leaves_missing_root_absent(
         self, tmp_path: pathlib.Path
