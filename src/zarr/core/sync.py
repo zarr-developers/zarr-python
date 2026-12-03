@@ -14,7 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
     from typing import Any
 
-logger = logging.getLogger(__name__)
+# Not `__name__`: `zarr_storage.legacy` has this module too, and logs under `zarr` as well.
+logger = logging.getLogger("zarr.core.sync")
 
 
 # From https://github.com/fsspec/filesystem_spec/blob/master/fsspec/asyn.py

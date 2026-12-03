@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 
 import pytest
 
 from zarr_storage import legacy
 from zarr_storage.legacy import storage
 from zarr_storage.legacy.abc import store
+from zarr_storage.legacy.core import sync
+from zarr_storage.legacy.experimental import cache_store
+from zarr_storage.legacy.storage import _memory
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 WITHOUT_ZARR = """
 import sys
@@ -38,3 +45,9 @@ def test_exports_the_public_names(module: object) -> None:
     assert set(names) <= set(legacy.__all__)
     for name in names:
         assert getattr(legacy, name) is getattr(module, name)
+
+
+@pytest.mark.parametrize("module", [sync, _memory, cache_store])
+def test_logs_under_zarr(module: ModuleType) -> None:
+    """Settings on the `zarr` logger reach this code, as they do in zarr."""
+    assert module.logger.name == "zarr." + module.__name__.removeprefix("zarr_storage.legacy.")

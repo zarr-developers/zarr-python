@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from zarr_storage.legacy.abc.store import ByteRequest, Store
 from zarr_storage.legacy.storage._wrapper import WrapperStore
 
-logger = logging.getLogger(__name__)
+# Not `__name__`: `zarr_storage.legacy` has this module too, and logs under `zarr` as well.
+logger = logging.getLogger("zarr.experimental.cache_store")
 
 if TYPE_CHECKING:
     from zarr_storage.legacy.core.buffer.core import Buffer, BufferPrototype
