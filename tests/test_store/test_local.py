@@ -241,6 +241,30 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         assert await store.get_partial_values(cpu.buffer_prototype, [("missing", None)]) == [None]
         assert not root.exists()
 
+    async def test_get_partial_values_missing_read_only_root(self, tmp_path: pathlib.Path) -> None:
+        root = tmp_path / "store"
+        store = LocalStore(root, read_only=True)
+        with pytest.raises(FileNotFoundError) as exc:
+            await store.get_partial_values(cpu.buffer_prototype, [("chunk", None)])
+        assert exc.value.filename == str(root)
+        assert not root.exists()
+
+    async def test_get_partial_values_renamed_read_only_root(self, tmp_path: pathlib.Path) -> None:
+        root = tmp_path / "store"
+        root.mkdir()
+        (root / "chunk").write_bytes(b"data")
+        store = await LocalStore.open(root, read_only=True)
+        keys = [("chunk", None), ("missing", None)]
+        chunk, missing = await store.get_partial_values(cpu.buffer_prototype, keys)
+        assert chunk is not None
+        assert chunk.to_bytes() == b"data"
+        assert missing is None
+
+        root.rename(tmp_path / "moved")
+        with pytest.raises(FileNotFoundError) as exc:
+            await store.get_partial_values(cpu.buffer_prototype, keys)
+        assert exc.value.filename == str(root)
+
     async def test_get_partial_values_replaced_root(self, tmp_path: pathlib.Path) -> None:
         root = tmp_path / "store"
         store = await LocalStore.open(root)
@@ -258,7 +282,8 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
             cpu.buffer_prototype, [("prefix/child", None), ("prefix", None)]
         )
         assert child is None
-        assert value is not None and value.to_bytes() == b"data"
+        assert value is not None
+        assert value.to_bytes() == b"data"
 
     async def test_get_partial_values_propagates_permission_error(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
@@ -291,7 +316,8 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
             cpu.buffer_prototype, [("group", None), ("group/chunk", None)]
         )
         assert directory is None
-        assert child is not None and child.to_bytes() == b"data"
+        assert child is not None
+        assert child.to_bytes() == b"data"
 
     async def test_get_partial_values_invalid_iterable_schedules_no_reads(
         self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
