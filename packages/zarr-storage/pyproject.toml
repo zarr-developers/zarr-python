@@ -132,11 +132,12 @@ faulthandler_exit_on_timeout = true
 # As in the root pyproject.toml, where the reasons are: event loops, sockets and sessions that
 # pytest-asyncio and s3fs leave open. The warnings come when the garbage collector runs, in any test
 # or at the end of the session, so marks on the legacy tests can't catch them. The cost is that such
-# leaks go unnoticed in every test of this package. Python 3.14 says "while" where others say "in".
+# leaks go unnoticed in every test of this package. Python 3.14 says
+# "while", or "on" for some weakref callbacks, where others say "in".
 filterwarnings = [
     "error",
     "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
-    "ignore:Exception ignored ((on calling weakref callback)|((in|while)[\\s\\S]*Session was never entered)):pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|on|while)[\\s\\S]*Session was never entered:pytest.PytestUnraisableExceptionWarning",
     "ignore:Exception ignored (in|while)[\\s\\S]*<function BaseEventLoop.__del__:pytest.PytestUnraisableExceptionWarning",
     "ignore:Exception ignored (in|while)[\\s\\S]*<socket.socket fd=\\d+, family=(1|2), type=1:pytest.PytestUnraisableExceptionWarning",
 ]
