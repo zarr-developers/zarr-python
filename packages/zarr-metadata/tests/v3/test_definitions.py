@@ -1603,7 +1603,7 @@ def test_error_a_declaration_without_a_name_is_missing_one() -> None:
     resolved, problems = resolve({"configuration": {}}, CodecDefinition, CORE_CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert [(p.loc, p.kind, p.message) for p in problems] == [
-        (("name",), "missing_key", "missing required key")
+        (("name",), "missing_key", "missing required key 'name'")
     ]
 
 
