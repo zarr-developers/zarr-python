@@ -23,6 +23,8 @@ Key types:
   `from_numpy` selects `numpy_reader`, which currently uses
   the same slab-and-gather implementation. Device sources that refuse NumPy
   conversion need a custom reader to transfer values into the output buffer.
+- `iter_values`, `iter_filled` and `read_stacked` — read many views, loading each chunk
+  they share once
 - `Reader` — the explicit backend execution boundary: transforms say which
   values belong in the result, while readers say how a backend obtains them
 - `IndexDomain` — a rectangular region of integer coordinates
@@ -53,6 +55,7 @@ pip install zarr-indexing
 
 - [Lazy indexing a NumPy array](examples/lazy_indexing_numpy/README.md)
 - [Lazy indexing with Dask](examples/lazy_indexing_dask/README.md)
+- [Training on patches](examples/training_on_patches/README.md)
 
 ## Contributing
 
