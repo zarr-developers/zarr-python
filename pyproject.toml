@@ -127,7 +127,7 @@ test = [
 # strategies. Its own group, because zarr-metadata needs a newer typing-extensions than
 # the `min_deps` env pins; the test skips where it is not installed.
 conformance = [
-    "zarr-metadata[testing]==0.8.0",
+    "zarr-metadata[testing]==0.9.0",
 ]
 remote-tests = [
     {include-group = "test"},

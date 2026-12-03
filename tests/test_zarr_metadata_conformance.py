@@ -31,7 +31,6 @@ pytest.importorskip("zarr_metadata.testing")
 
 from hypothesis import event, given, reject
 from hypothesis import strategies as st
-from zarr_metadata.model import read_array_metadata_v3
 from zarr_metadata.testing.strategies import (
     DEFAULT_STRATEGIES,
     ChunkGridStrategy,
@@ -68,13 +67,6 @@ _DIVERGENCES: Final = {
         "A `scalar_map` value written as a hex string is refused while the fill value "
         "is encoded, so the property counts it as a fill value rejection. Not excluded."
     ),
-    # zarr-metadata's side: it follows the spec as of zarr-extensions 4da7b37a, before
-    # https://github.com/zarr-developers/zarr-extensions/pull/78 required at least one
-    # edge. zarr-python refuses an empty list, as the spec now says.
-    "empty rectilinear edges": (
-        "zarr-metadata accepts an empty list of edge lengths for an axis of length 0. "
-        "No such grid is drawn."
-    ),
     "expanded rectilinear runs": (
         "zarr-python expands each run-length pair of rectilinear edges into a list, so a "
         "valid run of many chunks exhausts memory. No grid listing more than "
@@ -95,7 +87,7 @@ def _listed_chunks(dimension: Any) -> int:
 def _readable(configuration: Mapping[str, Any]) -> bool:
     """Whether zarr-python reads the rectilinear grid without a known divergence."""
     return all(
-        dimension != () and _listed_chunks(dimension) <= _MAX_LISTED_CHUNKS
+        _listed_chunks(dimension) <= _MAX_LISTED_CHUNKS
         for dimension in configuration["chunk_shapes"]
     )
 
@@ -303,18 +295,6 @@ def test_cast_value_scalar_map_hex_float() -> None:
     ArrayV3Metadata.from_dict(
         _document("uint8", 0, [cast, {"name": "bytes", "configuration": {"endian": "little"}}])
     )
-
-
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason=_DIVERGENCES["empty rectilinear edges"]
-)
-def test_zarr_metadata_refuses_empty_rectilinear_edges() -> None:
-    document = _document("bool", False, [{"name": "bytes"}], chunk_shape=(0,))
-    document["chunk_grid"] = {
-        "name": "rectilinear",
-        "configuration": {"kind": "inline", "chunk_shapes": [[]]},
-    }
-    assert len(read_array_metadata_v3(document).problems) != 0
 
 
 @pytest.mark.xfail(
