@@ -124,6 +124,11 @@ def base64_spelling(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
+def base64_respelled(value: str) -> str:
+    """Return the bytes that the base64 `value` holds, in base64 again: `"QR=="` holds the byte that `"QQ=="` spells, so both become `"QQ=="`."""
+    return base64_spelling(base64.b64decode(value))
+
+
 def null_padded_bytes_spelling(value: str) -> str:
     """Return the bytes that the base64 `value` holds, without their trailing null bytes, in base64 again: one spelling for each value of NumPy's `S`.
 
@@ -144,6 +149,7 @@ __all__ = [
     "base64_bytes",
     "base64_decoded",
     "base64_problems",
+    "base64_respelled",
     "base64_spelling",
     "null_padded_bytes_spelling",
     "numpy_time_canonical",

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import math
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from zarr_metadata._json import ValidationProblem
-from zarr_metadata._numpy import base64_spelling
+from zarr_metadata._numpy import base64_respelled, base64_spelling
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import AcceptedDeclaration
 from zarr_metadata.v2._definition import STRUCT_NAME, ZarrV2DataTypeDefinition, item_bytes
@@ -58,7 +57,7 @@ def _fill_value_canonical(
     configuration: ZarrV2StructConfiguration, nested: Nested, value: ZarrV2Base64FillValue
 ) -> ZarrV2Base64FillValue:
     """Return the record's bytes in base64 again, so `"QR=="` and `"QQ=="`, which decode to the same byte, are one value. zarr-python 2 writes this spelling."""
-    return None if value is None else base64_spelling(base64.b64decode(value))
+    return None if value is None else base64_respelled(value)
 
 
 def _record_size(configuration: ZarrV2StructConfiguration, nested: Nested) -> int | None:

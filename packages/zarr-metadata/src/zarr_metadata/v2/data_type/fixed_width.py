@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-import base64
 from typing import TYPE_CHECKING, Final
 
-from zarr_metadata._numpy import base64_spelling, null_padded_bytes_spelling
+from zarr_metadata._numpy import (
+    base64_respelled,
+    base64_spelling,
+    null_padded_bytes_spelling,
+)
 from zarr_metadata.definition._definition import ConstantFillValue
 from zarr_metadata.v2._definition import CODE_POINT_BYTES, ZarrV2DataTypeDefinition
 from zarr_metadata.v2._types.data_type import ZarrV2Base64FillValue, ZarrV2ScalarConfiguration
@@ -48,7 +51,7 @@ def _void_fill_value_canonical(
     configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2Base64FillValue
 ) -> ZarrV2Base64FillValue:
     """Return the bytes in base64 again, so `"QR=="` and `"QQ=="`, which decode to the same byte, are one value. zarr-python 2 writes this spelling."""
-    return None if value is None else base64_spelling(base64.b64decode(value))
+    return None if value is None else base64_respelled(value)
 
 
 def _str_fill_value_canonical(
@@ -62,9 +65,11 @@ def _str_fill_value_canonical(
     NumPy pads a shorter string with `U+0000`, so `"a"` and `"a\\u0000"`
     are one value. NumPy cuts a longer string to `n` code points, and
     zarr-python 2 reads such a fill value without complaint, so for
-    `<U2`, `"abc"` and `"ab"` are one value. The v3 `fixed_length_utf32`
-    type refuses a string that is too long. This type does not, because
-    v2 arrays that zarr-python 2 reads would then not be read.
+    `<U2`, `"abc"` and `"ab"` are one value. This type has no rule for
+    the length of a fill value, so a string that is too long is read and
+    compared as the string NumPy stores. The `bytes` and `void` types in
+    this module differ: each refuses a fill value of the wrong size,
+    though zarr-python 2 cuts or pads one.
 
     A fill value of `<U0` is read as one of `<U1`. NumPy allocates a new
     array of `U0` as an array of `U1` (`np.empty(2, "<U0").dtype` is

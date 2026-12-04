@@ -262,8 +262,8 @@ codecs and fill value are compared the same way:
   `0.1` equals `0.10000000149011612`. For `|S3`, `"YQ=="` equals
   `"YQAA"`, which only adds padding. For `<U2`, `"abc"` equals `"ab"`,
   because an item of a NumPy array holds no more than its size. This
-  differs from v3,
-  where `fixed_length_utf32` refuses a string that is too long.
+  differs from v3, where `fixed_length_utf32` refuses a string that is
+  too long.
 - A v2 node with no `.zattrs` equals one with an empty `.zattrs`. The
   [v2 spec](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#attributes)
   says the key "does not have to be present, and if it is absent the
@@ -340,8 +340,10 @@ The canonical document is written from the same parts that `==` compares:
   of `true`. An extra field keeps its `must_understand` as written.
 
 A v2 codec is written with each numcodecs default it leaves out, as its
-definition's `canonical` writes it. So a canonical v2 document can be
-longer than the one it came from.
+definition's `canonical` writes it. A v2 float fill value is written as
+the float64 that equals the value the dtype stores, as zarr-python 2
+writes it: for `<f4`, `0.1` becomes `0.10000000149011612`. So a canonical
+v2 document can be longer than the one it came from.
 
 The order of the members of an object is not part of the spelling, because
 JSON gives it no meaning. Two equal models can give canonical documents

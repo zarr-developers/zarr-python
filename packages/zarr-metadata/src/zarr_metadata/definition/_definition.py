@@ -166,17 +166,6 @@ class ConstantFillValue:
         return hash(json_text(self.value))
 
 
-def _scalar_defaults(
-    what: str, defaults: Mapping[str, JSONValue]
-) -> tuple[tuple[str, JSONValue], ...]:
-    """`defaults` as pairs, in the order given, after checking that each default is a JSON scalar. Raises `TypeError` for any other value."""
-    for key, value in defaults.items():
-        if not (value is None or type(value) in (str, int, float, bool)):
-            msg = f"{what} takes a string, a number, a boolean or null for {key!r}, got {value!r}"
-            raise TypeError(msg)
-    return tuple(defaults.items())
-
-
 @dataclass(frozen=True, slots=True)
 class _Defaults:
     """What an absent member of a configuration means, by key. It is a value and not a closure, as `ConstantFillValue` is. Two of the same class compare equal, and hash equal, when their defaults are written the same way and in the same order, so `0` and `False` are two defaults. Two equal values therefore give the same result for a configuration, down to the order of its members."""
@@ -186,7 +175,14 @@ class _Defaults:
     """Each key with its default as JSON text, in the order of `defaults`. It is derived from `defaults` when the value is built, so it always agrees with them, and comparing, hashing or calling the value does not encode a default again."""
 
     def __post_init__(self) -> None:
-        """Write each default as JSON text."""
+        """Check that each default is a JSON scalar, and write it as JSON text. Raises `TypeError` for any other default, however the value is built."""
+        for key, value in self.defaults:
+            if not (value is None or type(value) in (str, int, float, bool)):
+                msg = (
+                    f"a declared default takes a string, a number, a boolean or null for "
+                    f"{key!r}, got {value!r}"
+                )
+                raise TypeError(msg)
         texts = tuple((key, json_text(value)) for key, value in self.defaults)
         object.__setattr__(self, "texts", texts)
 
@@ -229,7 +225,7 @@ def without_defaults(**defaults: JSONValue) -> Callable[[T], T]:
     compared as JSON, so `0` is not `False`. A default is a string, a
     number, a boolean or null.
     """
-    return _WithoutDefaults(_scalar_defaults("without_defaults", defaults))
+    return _WithoutDefaults(tuple(defaults.items()))
 
 
 def with_defaults(**defaults: JSONValue) -> Callable[[T], T]:
@@ -243,7 +239,7 @@ def with_defaults(**defaults: JSONValue) -> Callable[[T], T]:
     is, and a `canonical` that returns what it received is not checked
     again. A default is a string, a number, a boolean or null.
     """
-    return _WithDefaults(_scalar_defaults("with_defaults", defaults))
+    return _WithDefaults(tuple(defaults.items()))
 
 
 _DECLARATION_KINDS: Final[dict[TypeAliasType, type[Definition[Any]]]] = {}

@@ -1949,11 +1949,12 @@ def test_declared_defaults_are_values() -> None:
 def test_error_a_declared_default_that_is_not_a_scalar_is_refused(
     build: Callable[..., object],
 ) -> None:
-    """A default is a string, a number, a boolean or null. Any other value raises `TypeError` where the definition is written, because a default that is a list or an object could be changed after the definition is built."""
-    with pytest.raises(
-        TypeError, match=r"takes a string, a number, a boolean or null for 'a', got \[1\]"
-    ):
+    """A default is a string, a number, a boolean or null. Any other value raises `TypeError` where the definition is written, because a default that is a list or an object could be changed after the definition is built. The value checks its own defaults, so `dataclasses.replace` raises the same error."""
+    refused = r"takes a string, a number, a boolean or null for 'a', got \[1\]"
+    with pytest.raises(TypeError, match=refused):
         build(a=cast("Any", [1]))
+    with pytest.raises(TypeError, match=refused):
+        dataclasses.replace(cast("Any", build(a=0)), defaults=(("a", [1]),))
 
 
 @pytest.mark.parametrize(

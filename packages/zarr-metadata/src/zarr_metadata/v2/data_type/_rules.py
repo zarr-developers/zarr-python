@@ -140,9 +140,11 @@ def sized_base64_rules(
     """Check that a fill value that is not null is standard-alphabet base64 of exactly `size` bytes, or of at most `size` bytes when `exact` is False. Any size passes when `size` is None, which happens only when the item size is unknown."""
     if value is None:
         return
-    yield from base64_problems(value)
     held = base64_decoded(value)
-    if held is None or size is None:
+    if held is None:
+        yield from base64_problems(value)
+        return
+    if size is None:
         return
     if (len(held) != size) if exact else (len(held) > size):
         bound = "" if exact else "at most "

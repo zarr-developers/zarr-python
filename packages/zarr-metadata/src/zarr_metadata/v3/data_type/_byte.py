@@ -7,7 +7,7 @@ The type of one byte of such a fill value, `ByteValue`, is in
 from collections.abc import Iterator
 
 from zarr_metadata._json import ValidationProblem
-from zarr_metadata._numpy import base64_decoded, base64_problems, base64_spelling
+from zarr_metadata._numpy import base64_problems
 from zarr_metadata.v3._types.codec import VLEN_BYTES_CODEC_NAME, VlenBytesCodecObject
 
 
@@ -33,10 +33,4 @@ def vlen_bytes_codec(*_: object) -> VlenBytesCodecObject:
     return {"name": VLEN_BYTES_CODEC_NAME}
 
 
-__all__ = [
-    "base64_decoded",
-    "base64_fill_value_rules",
-    "base64_problems",
-    "base64_spelling",
-    "vlen_bytes_codec",
-]
+__all__ = ["base64_fill_value_rules", "vlen_bytes_codec"]

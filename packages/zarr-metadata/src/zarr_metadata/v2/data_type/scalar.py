@@ -100,7 +100,15 @@ _FLOAT_CODES: Final[Mapping[int, str]] = {2: "e", 4: "f", 8: "d"}
 def _complex_canonical(
     configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2ComplexFillValue
 ) -> ZarrV2ComplexFillValue:
-    """Return each component in the canonical spelling of its float type."""
+    """Return each component in the canonical spelling of its float type.
+
+    The two components are compared as NumPy stores a complex number.
+    zarr-python 2 computes a complex fill value as `real + 1j * imag`.
+    That sum turns a negative zero in the imaginary part into zero, and
+    gives a NaN real part when the imaginary part is not finite. The
+    package does not copy that arithmetic, so it tells `[0.0, -0.0]`
+    from `[0.0, 0.0]`, which zarr-python 2 reads as one value.
+    """
     if value is None:
         return None
     real, imag = value

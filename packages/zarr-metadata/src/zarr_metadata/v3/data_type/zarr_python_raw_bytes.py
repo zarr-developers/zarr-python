@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from typing import Final
 
 from zarr_metadata._json import ValidationProblem
+from zarr_metadata._numpy import base64_decoded, base64_problems, base64_spelling
 from zarr_metadata.definition._definition import Nested
 from zarr_metadata.v3._definition import DataTypeDefinition, single_byte
 from zarr_metadata.v3._types.data_type import (
@@ -26,7 +27,6 @@ from zarr_metadata.v3._types.data_type import (
     ZarrPythonRawBytesDataTypeName,
     ZarrPythonRawBytesFillValue,
 )
-from zarr_metadata.v3.data_type._byte import base64_decoded, base64_problems, base64_spelling
 
 
 def _fill_value_rules(
