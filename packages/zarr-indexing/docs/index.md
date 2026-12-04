@@ -47,6 +47,8 @@ the chain stays one description, and where the materialization boundary is.
   scheduler owns, and what the plan owns.
 - [Lazy indexing a NumPy array](examples/lazy_indexing_numpy.md) and
   [with Dask](examples/lazy_indexing_dask.md) — runnable examples.
+- [Training on patches](examples/training_on_patches.md) — read many selections of
+  several arrays, loading each chunk they share once.
 - [The ndsel wire format](ndsel.md) — the JSON form of a selection.
 - [Design notes](design-notes.md) — TensorStore lineage, box vs query, and
   deliberate limits.
