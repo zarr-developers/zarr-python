@@ -27,6 +27,7 @@ from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
     read_array_metadata_v3,
 )
+from zarr_metadata.v3._definition import unchanged_for_chunk
 from zarr_metadata.v3._pipeline import (
     read_pipeline,
 )
@@ -706,29 +707,51 @@ REFUSED_GZIP: JSONValue = {"name": "gzip", "configuration": {"level": 99}, "must
 """A codec with problems of its own: no such level, and a codec may not waive `must_understand`. A configuration that holds it keeps it as written."""
 
 
+def test_a_chunk_canonical_that_simplifies_its_own_members_is_taken_at_its_word() -> None:
+    """A result that drops the codec's own `level` and keeps each nested declaration as it was given passes every check, though it spells an array as a list."""
+    stage = _leveled(
+        lambda configuration, nested, chunk: {"codecs": list(configuration["codecs"])},
+        LITTLE,
+        GZIP,
+    )
+    assert codec_for_chunk(stage) == {
+        "name": "acme.leveled",
+        "configuration": {"codecs": (LITTLE, GZIP)},
+    }
+
+
 @pytest.mark.parametrize(
-    ("codecs", "chunk_canonical", "simplest"),
+    "held",
     [
-        # An array of the result may be a list.
-        (
-            [LITTLE, GZIP],
-            lambda configuration, nested, chunk: {"codecs": list(configuration["codecs"])},
-            {"name": "acme.leveled", "configuration": {"codecs": (LITTLE, GZIP)}},
-        ),
-        # A codec that holds a refused one has no simplest spelling, so nothing is asked.
-        (
-            [LITTLE, REFUSED_GZIP],
-            lambda configuration, nested, chunk: {"codecs": configuration["codecs"]},
-            None,
-        ),
+        REFUSED_GZIP,
+        # A declaration refused inside one the codec holds.
+        {
+            "name": "sharding_indexed",
+            "configuration": {
+                "chunk_shape": [2, 1],
+                "codecs": [LITTLE, REFUSED_GZIP],
+                "index_codecs": [LITTLE],
+            },
+        },
     ],
-    ids=["an-array-as-a-list", "a-nested-declaration-with-a-problem"],
+    ids=["held", "held-inside"],
 )
-def test_a_chunk_canonical_that_simplifies_its_own_members_is_taken_at_its_word(
-    codecs: list[JSONValue], chunk_canonical: object, simplest: JSONValue
+def test_a_codec_that_holds_a_refused_declaration_has_no_simplest_spelling(
+    held: JSONValue,
 ) -> None:
-    """A result that drops the codec's own `level` and keeps each nested declaration as it was given passes every check, however it spells its arrays. A codec that holds a declaration its definition refused is not written at all."""
-    assert codec_for_chunk(_leveled(chunk_canonical, *codecs)) == simplest
+    """A codec that holds a declaration its definition refused, at any depth, has no simplest spelling, and its `chunk_canonical` is not asked."""
+    asked: list[object] = []
+    stage = _leveled(lambda configuration, nested, chunk: asked.append(configuration), LITTLE, held)
+    assert codec_for_chunk(stage) is None
+    assert asked == []
+
+
+def test_a_codec_with_the_default_chunk_canonical_is_written_as_canonical_of_writes_it() -> None:
+    """A codec whose definition keeps the default `chunk_canonical` is simplified for no chunk: it is written as `canonical_of` writes it, though a `bytes` codec drops its `endian` for the same chunk."""
+    plain = dataclasses.replace(BYTES_CODEC, name="acme.bytes", chunk_canonical=unchanged_for_chunk)
+    declaration = {"name": "acme.bytes", "configuration": {"endian": "little"}}
+    codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[plain])))[0]
+    assert codec_for_chunk(_stage(codec, CHUNK)) == declaration == canonical_of(codec, ())
 
 
 def _bytes_with(chunk_canonical: object) -> ResolvedDeclaration[CodecDefinition[Any]]:
