@@ -5,8 +5,8 @@ No specification registers this name. zarr-python writes it for arrays of
 Python `bytes` objects, and warns that its spelling may change
 (https://github.com/zarr-developers/zarr-python/blob/a2f2415c86f7d35212ae8c0d5dc5e4a22a6c6191/src/zarr/core/dtype/npy/bytes.py#L1141-L1143).
 zarr-extensions registers the same values as `bytes`. This module describes
-what zarr-python writes. Its definition is in the `ZARR_PYTHON_CONTEXT` scope, not
-in `CORE_AND_EXTENSIONS_CONTEXT`.
+what zarr-python writes and reads. Its definition is in the
+`ZARR_PYTHON_CONTEXT` scope, not in `CORE_AND_EXTENSIONS_CONTEXT`.
 """
 
 import base64
@@ -30,8 +30,9 @@ from zarr_metadata.v3.data_type._byte import (
 def _fill_value_canonical(
     configuration: EmptyConfiguration, nested: Nested, value: VariableLengthBytesFillValue
 ) -> str:
-    """Return the bytes encoded in base64 again, so `"QR=="` becomes `"QQ=="`."""
-    return base64_spelling(base64.b64decode(value))
+    """Return the bytes as the base64 string that encodes them, however they were written, so `"QR=="` and `[65]` both become `"QQ=="`."""
+    data = base64.b64decode(value) if isinstance(value, str) else bytes(value)
+    return base64_spelling(data)
 
 
 VARIABLE_LENGTH_BYTES_DATA_TYPE: Final = DataTypeDefinition(
