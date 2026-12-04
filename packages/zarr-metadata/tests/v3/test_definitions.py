@@ -1896,18 +1896,35 @@ def test_without_defaults_drops_each_member_written_with_its_default(
         (with_defaults(level=1), {}, {"level": 1}),
         (with_defaults(level=1), {"level": 5}, {"level": 5}),
         (with_defaults(level=0, preset=None), {"level": 2}, {"level": 2, "preset": None}),
+        (with_defaults(level=0, preset=None), {"level": 2, "preset": 1, "x": 0}, None),
+        (
+            with_defaults(level=0, preset=None),
+            {"x": 0, "preset": 1, "level": 2},
+            {"level": 2, "preset": 1, "x": 0},
+        ),
     ],
-    ids=["writes-the-default", "keeps-a-written-value", "writes-each-absent-default"],
+    ids=[
+        "writes-the-default",
+        "keeps-a-written-value",
+        "writes-each-absent-default",
+        "returns-what-is-already-canonical",
+        "orders-the-members",
+    ],
 )
 def test_with_defaults_writes_each_absent_member_with_its_default(
     canonical: Callable[[Mapping[str, JSONValue]], Mapping[str, JSONValue]],
     configuration: dict[str, JSONValue],
-    expected: dict[str, JSONValue],
+    expected: dict[str, JSONValue] | None,
 ) -> None:
-    """`with_defaults` writes each absent member with the value its absence means, and leaves every written member as written. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither."""
+    """`with_defaults` writes each absent member with the value its absence means, and leaves every written member as written. The members with a default come first, in the order of the defaults. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither. `expected` is None where the configuration is already canonical: it is then returned as it is, which tells the caller that nothing was written."""
     before = copy.deepcopy(configuration)
     for given in (configuration, MappingProxyType(configuration)):
-        assert dict(canonical(given)) == expected
+        found = canonical(given)
+        if expected is None:
+            assert found is given
+        else:
+            assert dict(found) == expected
+            assert list(found) == list(expected)
         assert configuration == before
 
 

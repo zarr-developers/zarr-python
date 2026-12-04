@@ -209,8 +209,13 @@ class _WithDefaults(_Defaults):
     __slots__ = ()
 
     def __call__(self, configuration: T) -> T:
-        """Return `configuration` with each absent member written with its default."""
-        return cast("T", {**dict(self.defaults), **cast("Mapping[str, JSONValue]", configuration)})
+        """Return `configuration` with each absent member written with its default. A configuration that already starts with every such member, in the order of the defaults, is returned as it is, so the caller can tell that nothing was written."""
+        written = cast("Mapping[str, JSONValue]", configuration)
+        if len(written) >= len(self.defaults) and all(
+            key == default for key, (default, _) in zip(written, self.defaults, strict=False)
+        ):
+            return configuration
+        return cast("T", {**dict(self.defaults), **written})
 
 
 def without_defaults(**defaults: JSONValue) -> Callable[[T], T]:
@@ -234,7 +239,9 @@ def with_defaults(**defaults: JSONValue) -> Callable[[T], T]:
     writers write every member: `with_defaults(level=1)` reads `{}` as
     `{"level": 1}`. The members that have a default come first, in the
     order the defaults are given, and then every other member as written.
-    A default is a string, a number, a boolean or null.
+    A configuration that is already written that way is returned as it
+    is, and a `canonical` that returns what it received is not checked
+    again. A default is a string, a number, a boolean or null.
     """
     return _WithDefaults(_scalar_defaults("with_defaults", defaults))
 
