@@ -53,8 +53,8 @@ class _FloatFillValue:
         self, configuration: EmptyConfiguration, nested: Nested, value: float | str
     ) -> Iterator[ValidationProblem]:
         if not isinstance(value, str):
-            name = _named(value)
-            if name is not None:
+            name = float_fill_value_named(configuration, nested, value)
+            if name is not UNSET:
                 yield ValidationProblem(
                     (),
                     f"expected a non-finite value written by its name, {name!r}, "

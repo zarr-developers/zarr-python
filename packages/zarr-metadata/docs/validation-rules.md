@@ -8,10 +8,6 @@ context. For example:
   ([`zarr_format`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#zarr-format)
   and
   [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type)),
-- a non-finite value spelled as a float's fill value, written by its
-  name (`"NaN"`, `"Infinity"`, `"-Infinity"`); whether JSON text may
-  hold a non-finite number anywhere else is left to the JSON routines
-  that read and write it,
 - non-negative
   [dimensions](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#array-metadata-shape),
 - one
@@ -77,9 +73,9 @@ what the package does.
   accept them wherever a `float` may stand, unless a bound excludes
   them. `to_key_value` writes them back as bare tokens, which a strict
   JSON parser rejects.
-- One exception: a value spelled as a float data type's fill value is
-  refused when it is a non-finite number, because the spec writes such a
-  value by its name. That covers the fill value itself, each component
+- One exception, which each data type decides for itself: a float data
+  type refuses a non-finite number as its fill value, because its spec
+  writes such a value by its name. That covers the fill value itself, each component
   of a complex one, a struct's float field, and a codec's scalars spelled
   the same way, such as `scale_offset`'s `scale` and `offset`. A fill
   value of a data type that nothing in the context reads is not

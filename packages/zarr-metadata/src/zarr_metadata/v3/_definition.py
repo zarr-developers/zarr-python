@@ -204,6 +204,13 @@ class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
     type that does not declare it has one spelling per value: the value as
     written.
 
+    `fill_value_named` writes each non-finite number in a fill value of
+    that shape as the type writes it, such as a float's `NaN` as `"NaN"`,
+    and returns `UNSET` when there is none. It receives the same arguments
+    as the rules. The repair readers use it to undo a writer that wrote
+    such a number as a bare token. A data type that does not declare it
+    gives a non-finite number no other spelling.
+
     `storage` declares how the values are stored: in single bytes, in
     several bytes at a time, or each value in as many bytes as it needs.
     The `bytes` codec uses this to decide whether the data type it

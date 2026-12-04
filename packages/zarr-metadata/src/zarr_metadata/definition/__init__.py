@@ -215,15 +215,16 @@ the type has none, which is what a data type that does not declare it
 gets. `ConstantFillValue(0)` is a default that does not depend on the
 configuration. `default_fill_value(data_type)` calls it for a data type
 declaration the scope read.
-A type may write some numbers by name: a float writes a `NaN` read from
-a document as `"NaN"`, so a number that JSON may hold only as a bare
-token means the same to every reader. The rules refuse such a number,
-and `fill_value_named` writes each one in a fill value by its name,
-returning `UNSET` when there is none, which is what a data type that
-does not declare it gets. `named_fill_value(data_type, value)` calls it
-for a data type declaration the scope read; the
-`non_finite_fill_value` repair uses it, so a data type in the repair's
-scope decides what the repair writes.
+A type may give a non-finite number, which JSON text holds only as a
+bare token, a spelling of its own: a float writes `NaN` as `"NaN"`, so
+the value means the same to every reader. Such a type's rules refuse the
+bare number, and `fill_value_named` writes each one in a fill value as
+the type writes it, returning `UNSET` when there is none, which is what
+a data type that does not declare it gets. A struct writes each field
+as that field's type does. `named_fill_value(data_type, value)` calls it
+for a data type declaration the scope read. The `non_finite_fill_value`
+repair uses it and changes only the non-finite numbers, so a data type
+in the repair's scope decides what the repair writes.
 
 **The simplest spelling.** A declaration without problems has a simplest
 equivalent spelling, and declarations are compared by it. Each nested declaration is

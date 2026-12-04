@@ -17,6 +17,8 @@ is, and the strict read reports it.
 
 from __future__ import annotations
 
+import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias, TypedDict, cast
@@ -154,7 +156,9 @@ def repair_node_metadata_v3(
     new object, which shares its unchanged parts with `value`. A document
     with none of the bugs is returned as it is, with no repairs. A repair
     that depends on a data type reads it in `context`
-    (`CORE_AND_EXTENSIONS_CONTEXT` by default).
+    (`CORE_AND_EXTENSIONS_CONTEXT` by default), which runs that data
+    type's definition, so an error in an extension's code is raised here
+    as the strict read would raise it.
     """
     return _repaired(value, (), scoped(context, CORE_AND_EXTENSIONS_CONTEXT))
 
@@ -400,7 +404,9 @@ def repair_node_metadata_v2(
     component of a complex fill value the same way. Each repair is located
     in `files`, under the name of the file. Content that no repair applies
     to is left as it is, and `files` is not modified. Files with none of
-    the bugs are returned as they are, with no repairs.
+    the bugs are returned as they are, with no repairs. Reading the dtype
+    runs its definition, so an error in an extension's code is raised here
+    as the strict read would raise it.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     if ZARR_V2_ARRAY_METADATA_STORE_KEY not in files:
@@ -445,43 +451,50 @@ def _named(
     at: Loc,
     repairs: list[Repair],
 ) -> Mapping[str, object]:
-    """`document`, an array of either format whose data type is `data_type`, with each number in its fill value that the data type writes by name written by that name. Each name written is added to `repairs`, located under `at`."""
+    """`document`, an array of either format whose data type is `data_type`, with each non-finite number in its fill value written as the data type names it (`named_fill_value`). Only those numbers change. Each is added to `repairs`, located under `at`."""
     fill_value = document["fill_value"]
     named = named_fill_value(data_type, fill_value)
     if named is UNSET:
         return document
-    loc = (*at, "fill_value")
-    written = _names_written(fill_value, named, loc)
-    if len(written) == 0:
+    found: list[Repair] = []
+    written = _written_by_name(fill_value, named, (*at, "fill_value"), found)
+    if len(found) == 0:
         return document
-    repairs.extend(
-        _non_finite_repair(
-            where, name, "a fill value" if where == loc else "a fill value component"
+    repairs.extend(found)
+    return {**document, "fill_value": written}
+
+
+def _written_by_name(before: object, after: object, loc: Loc, found: list[Repair]) -> object:
+    """`before`, a fill value or part of one at `loc`, with each non-finite number that `after` writes as a string at the same place written as that string. Everything else is kept as `before` holds it. Each number written is added to `found`."""
+    if isinstance(before, float) and not math.isfinite(before):
+        if not isinstance(after, str):
+            return before
+        found.append(
+            Repair(
+                loc,
+                "non_finite_fill_value",
+                f'{json.dumps(before)} as a bare token in a fill value, written as "{after}"',
+            )
         )
-        for where, name in written
-    )
-    return {**document, "fill_value": named}
-
-
-def _names_written(before: object, after: object, loc: Loc) -> list[tuple[Loc, str]]:
-    """Each place under `loc` where `after` writes by name, as a string, what `before` holds as a number, with that name."""
-    if isinstance(after, str):
-        return [] if isinstance(before, str) else [(loc, after)]
-    if not (is_list_or_tuple(before) and is_list_or_tuple(after)) or len(before) != len(after):
-        return []
-    return [
-        found
-        for index, (old, new) in enumerate(zip(before, after, strict=True))
-        for found in _names_written(old, new, (*loc, index))
-    ]
-
-
-def _non_finite_repair(loc: Loc, name: str, what: str) -> Repair:
-    return Repair(
-        loc,
-        "non_finite_fill_value",
-        f'{what} of {name} as a bare token, as zarr-python 3.0.0 to 3.0.6 wrote it, written as "{name}"',
-    )
+        return after
+    count = len(found)
+    if is_list_or_tuple(before) and is_list_or_tuple(after) and len(before) == len(after):
+        items = tuple(
+            _written_by_name(old, new, (*loc, index), found)
+            for index, (old, new) in enumerate(zip(before, after, strict=True))
+        )
+        return before if len(found) == count else items
+    if is_object(before) and is_object(after):
+        fields = {
+            key: (
+                _written_by_name(old, after[key], (*loc, key), found)
+                if isinstance(key, str) and key in after
+                else old
+            )
+            for key, old in before.items()
+        }
+        return before if len(found) == count else fields
+    return before
 
 
 @dataclass(frozen=True, slots=True)

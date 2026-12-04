@@ -135,7 +135,7 @@ def no_fill_value_default(*_: object) -> UNSET:
 
 
 def no_fill_value_named(*_: object) -> UNSET:
-    """The named spelling of a fill value for a data type that writes no number by name: `UNSET`, as there is nothing to write."""
+    """The named spelling of a fill value for a data type that gives a non-finite number no other spelling: `UNSET`, as there is nothing to write."""
     return UNSET
 
 
@@ -499,9 +499,10 @@ class WithFillValue(Definition[C]):
     fill value of an array whose document is built without one, as the
     models' `create_default` builds it. It receives the configuration and
     the nested declarations, and returns `UNSET` when the type has none.
-    `fill_value_named` writes each number in a fill value of that shape
-    that the type writes by name, such as a float's `NaN` as `"NaN"`, by
-    that name. It receives the same arguments as the rules, and returns
+    `fill_value_named` writes each non-finite number in a fill value of
+    that shape (`NaN`, `Infinity` or `-Infinity`, which JSON text holds
+    only as a bare token) as the type writes it, such as a float's `NaN`
+    as `"NaN"`. It receives the same arguments as the rules, and returns
     `UNSET` when the fill value holds no such number.
     """
 
@@ -514,7 +515,7 @@ class WithFillValue(Definition[C]):
     fill_value_default: Callable[[C, Nested], JSONValue | UNSET] = no_fill_value_default
     """The fill value of an array built without one, such as `0` for `int8`; `UNSET` when the type has none."""
     fill_value_named: Callable[[C, Nested, Any], JSONValue | UNSET] = no_fill_value_named
-    """A fill value of that shape with each number the type writes by name written by that name; `UNSET` when it holds none."""
+    """A fill value of that shape with each non-finite number written as the type writes it; `UNSET` when it holds none."""
 
     def _refusal(self) -> str | None:
         try:
@@ -1674,10 +1675,10 @@ def spelled_canonically(data_type: ResolvedDeclaration[F], value: JSONValue) -> 
 
 
 def named_fill_value(data_type: ResolvedDeclaration[F], value: object) -> JSONValue | UNSET:
-    """`value` (a fill value of `data_type`, a data type declaration a scope read) with each number the data type writes by name written by that name, such as a float's `NaN` as `"NaN"`.
+    """`value` (a fill value of `data_type`, a data type declaration a scope read) with each non-finite number written as the data type writes it, such as a float's `NaN` as `"NaN"`.
 
-    The names come from the data type's `fill_value_named`. The result is
-    `UNSET` when `value` holds no such number, when it is not JSON or not
+    The spelling comes from the data type's `fill_value_named`. The result
+    is `UNSET` when `value` holds no such number, when it is not JSON or not
     of the data type's fill value shape, and when the scope did not read
     the data type. The data type's function is the extension author's
     code: its result is checked to be JSON, and an error it raises gets a

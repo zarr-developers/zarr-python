@@ -57,8 +57,8 @@ def _float_fill_value_rules(
     configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2FloatFillValue
 ) -> Iterator[ValidationProblem]:
     """The rule for a float fill value: a number that is not finite is written by its name, as the v2 spec spells it."""
-    name = _named(value)
-    if name is not None:
+    name = _float_named(configuration, nested, value)
+    if name is not UNSET:
         yield ValidationProblem(
             (),
             f"expected a non-finite value written by its name, {name!r}, got the number {name}",
@@ -99,9 +99,11 @@ def _complex_named(
 
 
 def _named(value: ZarrV2FloatFillValue) -> ZarrV2FloatSpecial | None:
-    """The name the v2 spec gives `value` when it is a number that is not finite: `"NaN"`, `"Infinity"` or `"-Infinity"`
+    """The name the v2 spec gives `value` when it is a number that is not finite; None for any other value.
+
+    The names are `"NaN"`, `"Infinity"` and `"-Infinity"`
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L178-L190).
-    None for any other value. An integer is finite, and may be too large to convert to a float.
+    An integer is finite, and may be too large to convert to a float.
     """
     if not isinstance(value, float) or math.isfinite(value):
         return None

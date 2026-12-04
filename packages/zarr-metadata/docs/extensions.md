@@ -104,7 +104,9 @@ definitions that read it, so the model can be pickled only if they can.
 Other kinds declare more:
 
 - A data type declares its fill value (`fill_value`, `fill_value_rules`,
-  `fill_value_canonical`), and the fill value an array gets when
+  `fill_value_canonical`), how it writes a non-finite number in a fill
+  value (`fill_value_named`, such as `"NaN"` for a float, which the
+  repair readers use), and the fill value an array gets when
   `create_default` is given none (`fill_value_default`, such as
   `ConstantFillValue(0)`). It also declares how its values are stored
   (`storage`), and the array -> bytes codec an array gets when

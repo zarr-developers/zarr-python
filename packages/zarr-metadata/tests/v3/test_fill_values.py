@@ -517,6 +517,8 @@ def test_error_a_canonical_spelling_that_is_not_json_is_refused() -> None:
         ("float32", "NaN", UNSET),
         ("float64", "0x7ff8000000000000", UNSET),
         ("complex64", [1.0, "Infinity"], UNSET),
+        (STRUCT, {"a": 1, "b": math.nan}, {"a": 1, "b": "NaN"}),
+        (STRUCT, {"a": 1, "b": 1.5}, UNSET),
         # A type that writes no number by name, and one nothing in scope reads.
         ("int8", 1, UNSET),
         ("acme.decimal", math.nan, UNSET),
@@ -526,7 +528,7 @@ def test_error_a_canonical_spelling_that_is_not_json_is_refused() -> None:
     ],
 )
 def test_a_fill_value_s_named_spelling_writes_each_number_its_type_names(
-    data_type: str, value: object, named: object
+    data_type: JSONValue, value: object, named: object
 ) -> None:
     resolved, _ = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
     written = named_fill_value(resolved, value)
