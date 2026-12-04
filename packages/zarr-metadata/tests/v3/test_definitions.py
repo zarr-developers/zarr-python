@@ -1676,6 +1676,25 @@ def test_error_a_bad_name_is_a_problem_when_the_declaration_is_not_json_too() ->
     ]
 
 
+@pytest.mark.parametrize(
+    ("envelope", "name_problem"),
+    [({}, "missing_key"), ({"name": 3}, "invalid_type"), ({"name": None}, "invalid_type")],
+    ids=["no-name", "a-number", "null"],
+)
+def test_error_a_declaration_with_no_name_reports_a_configuration_that_is_not_json(
+    envelope: dict[str, object], name_problem: str
+) -> None:
+    """A declaration whose name is missing or not a string is refused for its name, and each value in its configuration that is not JSON is still reported, as for a name that is spelled badly. Otherwise one problem would hide the other."""
+    declaration = {**envelope, "configuration": {"x": b"x", "y": 1}}
+    resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert resolved.name is None
+    assert [(p.loc, p.kind) for p in problems] == [
+        (("name",), name_problem),
+        (("configuration", "x"), "invalid_type"),
+    ]
+
+
 @pytest.mark.parametrize("name", ["Acme", "acme/x", "", "x"])
 def test_error_a_definition_is_named_as_the_spec_names_an_extension(name: str) -> None:
     # No document could use this name, so the definition would never read anything.

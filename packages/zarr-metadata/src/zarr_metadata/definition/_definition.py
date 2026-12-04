@@ -315,8 +315,15 @@ class Definition(Generic[C]):
 
     @classmethod
     def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        """Every problem of `data`, a declaration of this kind at `loc` that no definition reads, beyond its envelope's: its configuration must be JSON, as `JSONValue` says. `json` is the declaration as `_refined` refined it."""
-        given = cls._named_configuration(data)[1]
+        """Every problem of `data`, a declaration of this kind at `loc` that no definition reads, beyond its envelope's: its configuration must be JSON, as `JSONValue` says. `json` is the declaration as `_refined` refined it. A declaration is also unread when it has no name a definition could claim, and its configuration is checked all the same."""
+        if json is not UNSET:
+            # The whole declaration is JSON, so its configuration is.
+            return ()
+        name, given, _ = cls._named_configuration(data)
+        if name is None and is_object(data) and isinstance(data.get("configuration"), Mapping):
+            # Without a name, the envelope is not split. Its configuration
+            # is still where the envelope says a configuration is.
+            given = cast("Mapping[str, object]", data["configuration"])
         if given is None:
             return ()
         return _in_document(cls, loc, True, refine_json(given, cls._in_configuration(loc, ()))[1])
@@ -1816,12 +1823,11 @@ def _read(
 ) -> tuple[ResolvedDeclaration[Definition[Any]], Problems]:
     """Read `data`, a declaration of `kind` at `loc` whose envelope its caller checks: its JSON, `json`, or as written when that is `UNSET`. A declaration that is not JSON is refused, with what its checks find."""
     name, given, malformed = kind._named_configuration(data)
-    if name is None:
-        return RefusedDeclaration(json=json, name=None, read_as=kind), ()
-    if not kind._well_named(name):
-        # The envelope check that every reader runs first reports this. No
-        # definition is looked up for the name, so its configuration is
-        # checked as an unread one.
+    if name is None or not kind._well_named(name):
+        # The envelope check that every reader runs first reports the name.
+        # No definition is looked up for it, so the configuration is
+        # checked as an unread one: a problem with the name does not hide
+        # a configuration that is not JSON.
         unread = kind._unread(data, json, loc)
         return RefusedDeclaration(json=json, name=name, read_as=kind), unread
     definition = context.claimant(kind, name)
@@ -1837,7 +1843,7 @@ def _read(
         return UnclaimedDeclaration(json=json, name=name, read_as=kind), ()
     _, carried = kind._filed_under(name)
     if carried is not None:
-        return _read_carried(data, json, name, kind, definition, given, carried, loc)
+        return _read_carried(json, name, kind, definition, given, carried, loc)
     at = kind._in_configuration(loc, ())
     if given is None and definition.requires_configuration:
         missing = problem(at, f"{name!r} requires a configuration", "missing_key")
@@ -1970,7 +1976,6 @@ def _given(
 
 
 def _read_carried(
-    data: object,
     json: JSONValue | UNSET,
     name: str,
     kind: type[Definition[Any]],
