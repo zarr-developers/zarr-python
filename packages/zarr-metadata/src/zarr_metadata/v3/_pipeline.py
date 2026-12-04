@@ -359,8 +359,9 @@ def codec_for_chunk(stage: Stage) -> ResolvedDeclaration[CodecDefinition[Any]]:
     A codec the scope did not read is returned as it is. A codec's own
     configuration is kept as it is when the codec receives bytes, when
     its chunk rules find a problem with it, and when it holds a
-    declaration that was refused, because a codec with a problem has no
-    simpler spelling. When nothing is simplified, the
+    declaration that was refused, at any depth, because such a codec has
+    no simpler spelling. Each codec of a pipeline it contains is still
+    simplified for the chunk that one receives. When nothing is simplified, the
     result is the codec itself. Otherwise it is a new declaration, read
     by the same definition. `canonical_of` writes it in its simplest
     spelling, and `==` compares it.

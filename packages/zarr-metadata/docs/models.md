@@ -226,8 +226,9 @@ These are each declaration, and the fill value read against its data type.
   So in a `uint8` array, a `bytes` codec is the same codec with either
   `endian`, or with none. The codec is compared for the chunk it
   receives: after a `cast_value` to `float32`, the two `endian` values
-  are two codecs. `canonical_of` writes the codec that `codec_for_chunk`
-  returns in the spelling that is compared. It cannot write that
+  are two codecs. For a codec with no problems, `canonical_of` writes
+  the codec that `codec_for_chunk` returns in the spelling that is
+  compared. It cannot write that
   spelling from the codec as declared, since it reads the codec alone.
 
 A v2 document's
