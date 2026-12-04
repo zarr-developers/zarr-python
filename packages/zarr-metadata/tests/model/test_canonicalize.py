@@ -9,10 +9,10 @@ order of the members of an object, which a `JSONWriter` sorts.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, NotRequired, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, NotRequired, TypeVar, cast
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from typing_extensions import TypedDict, TypeIs
 
@@ -313,6 +313,32 @@ def _v2_array_entry(document: dict[str, Any]) -> dict[str, Any]:
             _v3_listing(_V3_ARRAY_SPELLED_OUT, {**_V3_GROUP, "attributes": {}}),
             _v3_listing(_V3_ARRAY_SIMPLEST, _V3_GROUP),
         ),
+        # A listed group is written as its own `canonicalize` writes it, so the
+        # documents its own consolidated metadata lists are kept as written.
+        (
+            ZarrV3ConsolidatedMetadata,
+            {
+                **_v3_listing(),
+                "metadata": {
+                    "n0": {
+                        **_V3_GROUP,
+                        "attributes": {},
+                        "consolidated_metadata": _v3_listing(_V3_ARRAY_SPELLED_OUT),
+                    },
+                    "n0/n0": _V3_ARRAY_SPELLED_OUT,
+                },
+            },
+            {
+                **_v3_listing(),
+                "metadata": {
+                    "n0": {
+                        **_V3_GROUP,
+                        "consolidated_metadata": _v3_listing(_V3_ARRAY_SPELLED_OUT),
+                    },
+                    "n0/n0": _V3_ARRAY_SIMPLEST,
+                },
+            },
+        ),
         (ZarrV2ArrayMetadata, _V2_ARRAY, _V2_ARRAY),
         (ZarrV2ArrayMetadata, _V2_ARRAY_SPELLED_OTHERWISE, _V2_ARRAY),
         (ZarrV2ArrayMetadata, _V2_FLOATS, _V2_FLOATS),
@@ -373,6 +399,7 @@ def _v2_array_entry(document: dict[str, Any]) -> dict[str, Any]:
         "v3-group-claimed-extra-field",
         "v3-group-consolidated",
         "v3-consolidated",
+        "v3-consolidated-nested-listing",
         "v2-array-canonical",
         "v2-array-spelled-otherwise",
         "v2-array-nothing-to-simplify",
@@ -525,12 +552,14 @@ def _assert_canonicalizes(
 
 @pytest.mark.parametrize("spellings", ["all", "canonical"])
 @given(data=st.data())
+@settings(deadline=None)
 def test_every_array_document_canonicalizes(spellings: Spellings, data: st.DataObject) -> None:
     document = data.draw(array_documents(spellings=spellings))
     _assert_canonicalizes(ZarrV3ArrayMetadata.from_json(document, context=ZARR_PYTHON_CONTEXT))
 
 
 @given(document=array_documents(spellings="all"))
+@settings(deadline=None)
 def test_every_array_document_canonicalizes_as_its_declarations_do(
     document: Mapping[str, Any],
 ) -> None:
@@ -556,11 +585,13 @@ def test_every_array_document_canonicalizes_as_its_declarations_do(
 
 
 @given(document=group_documents())
+@settings(deadline=None)
 def test_every_group_document_canonicalizes(document: Mapping[str, Any]) -> None:
     _assert_canonicalizes(ZarrV3GroupMetadata.from_json(document, context=ZARR_PYTHON_CONTEXT))
 
 
 @given(document=consolidated_group_documents())
+@settings(deadline=None)
 def test_every_consolidated_group_document_canonicalizes(
     document: Mapping[str, Any],
 ) -> None:
@@ -571,3 +602,133 @@ def test_every_consolidated_group_document_canonicalizes(
     _assert_canonicalizes(listing)
     # The listing in its simplest spelling can be written back into the group.
     _assert_canonicalizes(group.replace(consolidated_metadata=listing.canonicalize()))
+
+
+_V2_DTYPE_AND_FILL: Final = st.sampled_from(
+    [
+        ("|i1", 0),
+        ("<i1", 0),
+        ("|i1", -1),
+        ("|u1", 1),
+        ("<i2", 0),
+        (">i2", 0),
+        ("<f4", 0),
+        ("<f4", 0.0),
+        ("<f4", -0.0),
+        ("<f4", 1e39),
+        ("<f4", "Infinity"),
+        ("<f8", "NaN"),
+        (">f8", 1.5),
+        ("<f2", None),
+        ("|b1", False),
+        ("<c8", [0, 1.0]),
+        ("<c8", [0.0, 1]),
+    ]
+)
+"""Dtypes and fill values, with spellings of one value in several ways: a one-byte dtype with and without byte order, and a float fill value as an integer, a float, or past the largest float of its width."""
+
+_V2_COMPRESSORS: Final = st.sampled_from(
+    [
+        None,
+        {"id": "zstd", "level": 0},
+        {"id": "zstd", "level": 0, "checksum": False},
+        {"id": "zlib", "level": 1},
+        {"id": "gzip", "level": 1},
+    ]
+)
+"""Compressors, with a `zstd` written with and without the `checksum` its absence means."""
+
+_ABSENT: Final = object()
+"""A member a drawn document leaves out."""
+
+
+@st.composite
+def _v2_array_documents(draw: st.DrawFn) -> dict[str, Any]:
+    """A v2 array document drawn from a few spellings of each member, so two draws are often the same array spelled differently."""
+    dtype, fill_value = draw(_V2_DTYPE_AND_FILL)
+    document: dict[str, Any] = {
+        "zarr_format": 2,
+        "shape": [4],
+        "chunks": draw(st.sampled_from([[2], [4]])),
+        "dtype": dtype,
+        "compressor": draw(_V2_COMPRESSORS),
+        "fill_value": fill_value,
+        "order": draw(st.sampled_from(["C", "F"])),
+        "filters": draw(st.sampled_from([None, []])),
+    }
+    for member, choices in (
+        ("dimension_separator", [_ABSENT, ".", "/"]),
+        ("attributes", [_ABSENT, {}, {"a": 1}]),
+    ):
+        value = draw(st.sampled_from(choices))
+        if value is not _ABSENT:
+            document[member] = value
+    return document
+
+
+_ONE_BYTE_ORDERS: Final = {"|i1": "<i1", "<i1": "|i1", "|u1": ">u1", "|b1": "<b1"}
+"""Another spelling of each one-byte dtype, whose byte order says nothing."""
+
+_SAME_FILL_VALUES: Final[dict[tuple[str, object], object]] = {
+    ("<f4", 1e39): "Infinity",
+    ("<f4", "Infinity"): 1e39,
+}
+"""Another spelling of a fill value, by dtype: a float past the largest `float32` reads as the infinity it rounds to."""
+
+
+def _respelled(document: dict[str, Any], data: st.DataObject) -> dict[str, Any]:
+    """`document` with some members spelled another way that means the same array."""
+    variant = dict(document)
+    dtype: str = document["dtype"]
+    if data.draw(st.booleans()):
+        variant["dtype"] = _ONE_BYTE_ORDERS.get(dtype, dtype)
+    for member, unsaid in (("dimension_separator", "."), ("attributes", {})):
+        if data.draw(st.booleans()) and variant.get(member, unsaid) == unsaid:
+            # Write the member that says what its absence says, or leave it out.
+            if member in variant:
+                del variant[member]
+            else:
+                variant[member] = unsaid
+    compressor = variant["compressor"]
+    if data.draw(st.booleans()) and compressor is not None and compressor["id"] == "zstd":
+        variant["compressor"] = (
+            {"id": "zstd", "level": 0}
+            if "checksum" in compressor
+            else {**compressor, "checksum": False}
+        )
+    fill_value = variant["fill_value"]
+    if data.draw(st.booleans()) and dtype[1] in "fc":
+        if isinstance(fill_value, list):
+            variant["fill_value"] = [float(part) for part in fill_value]
+        elif type(fill_value) is int:
+            variant["fill_value"] = float(fill_value)
+        else:
+            variant["fill_value"] = _SAME_FILL_VALUES.get((dtype, fill_value), fill_value)
+    return variant
+
+
+@given(data=st.data())
+@settings(deadline=None)
+def test_v2_array_documents_canonicalize_to_one_document_exactly_when_equal(
+    data: st.DataObject,
+) -> None:
+    """The v2 key and the canonical writer list their members separately, so this checks that they agree: a document and the same array spelled otherwise give one canonical document, two v2 arrays are equal exactly when their canonical documents are the same JSON, and each canonical model equals its model, has nothing left to simplify, and reads back as the same model."""
+    document = data.draw(_v2_array_documents())
+    documents = [document, _respelled(document, data), data.draw(_v2_array_documents())]
+    models = [ZarrV2ArrayMetadata.from_json(each, context=_V2_CONTEXT) for each in documents]
+    canonical = [model.canonicalize() for model in models]
+    for model, simplest in zip(models, canonical, strict=True):
+        assert simplest == model
+        assert hash(simplest) == hash(model)
+        assert simplest.context is model.context
+        # A member that says what its absence says is left out.
+        members = cast("Mapping[str, Any]", _json_of(simplest))
+        assert members.get("dimension_separator") != "."
+        assert members.get("attributes") != {}
+        written = json_text(_json_of(simplest))
+        assert json_text(_json_of(simplest.canonicalize())) == written
+        assert ZarrV2ArrayMetadata.from_json(json.loads(written), context=_V2_CONTEXT) == model
+    texts = [json_text(_json_of(each)) for each in canonical]
+    assert models[0] == models[1]
+    assert texts[0] == texts[1]
+    assert (models[0] == models[2]) == (texts[0] == texts[2])

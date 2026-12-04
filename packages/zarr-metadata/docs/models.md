@@ -318,8 +318,10 @@ The canonical document is written from the same parts that `==` compares:
 - Everything else is kept as written. This includes the attributes, and
   the configuration of a declaration that nothing in the context claims,
   because only its own definition could simplify it. Such a declaration
-  is still written in the shortest form every reader accepts, without an
-  empty `configuration` or a `must_understand` of `true`.
+  in `data_type`, `chunk_grid`, `chunk_key_encoding`, `codecs` or
+  `storage_transformers` is still written in the shortest form every
+  reader accepts, without an empty `configuration` or a `must_understand`
+  of `true`. An extra field keeps its `must_understand` as written.
 
 A v2 codec is written with each numcodecs default it leaves out, as its
 definition's `canonical` writes it. So a canonical v2 document can be
@@ -342,4 +344,11 @@ The other models work the same way. A v3 group does not read the documents
 its `consolidated_metadata` lists, so its `canonicalize` keeps them as
 written. `ZarrV3ConsolidatedMetadata.canonicalize` and
 `ZarrV2ConsolidatedMetadata.canonicalize` write each node they list in its
-simplest spelling.
+simplest spelling. A group they list is written as its own `canonicalize`
+writes it, so a listing inside that group is kept as written too.
+zarr-python lists every node of a hierarchy in the root group's listing,
+under its path, so the listing of a group inside it is empty or absent.
+
+Writing a canonical listing back into its group, with
+`replace(consolidated_metadata=...)`, gives a group that does not equal
+the original, because a group compares its listing as written.
