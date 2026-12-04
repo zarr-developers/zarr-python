@@ -773,8 +773,8 @@ class ZarrV2ArrayMetadata(Keyed):
         every claim identically.
         """
         context = scoped(context, CORE_V2_CONTEXT)
-        if disagreements(context, claims_of(self._reading.declarations())).agrees:
-            return self._of(self._document, context, self._reading, self._members)
+        if disagreements(context, self._model_claims).agrees:
+            return self._carried_to(self._of(self._document, context, self._reading, self._members))
         return type(self)(self._document, context=context)
 
     def refined_in(self, context: ZarrV2Context | None = None) -> ZarrV2ArrayMetadata:

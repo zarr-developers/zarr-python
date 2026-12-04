@@ -417,8 +417,8 @@ class ZarrV3GroupMetadata(Keyed):
     def with_context(self, context: ZarrV3Context | None = None) -> ZarrV3GroupMetadata:
         """Return this document read in `context`, whatever that changes. Raises `MetadataValidationError` when the document has a problem in `context`. The existing reading is reused when `context` reads every claim identically."""
         context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
-        if disagreements(context, claims_of(self._reading.declarations())).agrees:
-            return self._of(self._document, context, self._reading, self._members)
+        if disagreements(context, self._model_claims).agrees:
+            return self._carried_to(self._of(self._document, context, self._reading, self._members))
         return type(self)(self._document, context=context)
 
     def refined_in(self, context: ZarrV3Context | None = None) -> ZarrV3GroupMetadata:
@@ -628,12 +628,9 @@ class ZarrV3ConsolidatedMetadata(Keyed):
     def with_context(self, context: ZarrV3Context | None = None) -> ZarrV3ConsolidatedMetadata:
         """Return this member with every document read in `context`, whatever that changes. Raises `MetadataValidationError` when a document has a problem in `context`. The existing readings are reused when `context` reads every claim of every document identically."""
         context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
-        if all(
-            disagreements(context, claims_of(node.reading.declarations())).agrees
-            for node in self._metadata.values()
-        ):
+        if disagreements(context, self._model_claims).agrees:
             moved = {path: node.with_context(context) for path, node in self._metadata.items()}
-            return self._of(self._document, context, moved)
+            return self._carried_to(self._of(self._document, context, moved))
         return type(self)(self._document, context=context)
 
     def refined_in(self, context: ZarrV3Context | None = None) -> ZarrV3ConsolidatedMetadata:

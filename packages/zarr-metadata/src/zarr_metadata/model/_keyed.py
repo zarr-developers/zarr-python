@@ -11,7 +11,7 @@ compares the two normal forms.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from zarr_metadata._json import MetadataValidationError, json_text
 
@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
     from zarr_metadata._common import JSONValue
     from zarr_metadata.definition._scope import Claims
+
+K = TypeVar("K", bound="Keyed")
 
 
 def normal_key(claims: Claims, document: Mapping[str, JSONValue]) -> tuple[object, ...]:
@@ -37,15 +39,16 @@ class Keyed:
     """A model whose `==`, `hash`, `canonicalize` and `refines` are derived from one normal form.
 
     Each model writes its normal form in `_canonical_document`, and names
-    the claims its scope made in `_claims`. The normal form and the key
-    are computed the first time something asks for them, and cached. A
-    model that is only read never pays for either. Two models are equal
+    the claims its scope made in `_claims`. The normal form, the claims
+    and the key are computed the first time something asks for them, and
+    cached. A model that is only read never pays for them. Two models are equal
     when they have the same class and equal keys. A model of another
     class, or any other object, is never equal to a model.
     """
 
-    __slots__ = ("_key", "_normal")
+    __slots__ = ("_claimed", "_key", "_normal")
 
+    _claimed: Claims
     _key: tuple[object, ...]
     _normal: Mapping[str, JSONValue]
 
@@ -67,9 +70,19 @@ class Keyed:
             self._normal = normal
             return normal
 
+    @property
+    def _model_claims(self) -> Claims:
+        """The claims. They are computed on first access and cached."""
+        try:
+            return self._claimed
+        except AttributeError:
+            claims = self._claims()
+            self._claimed = claims
+            return claims
+
     def _key_of(self) -> tuple[object, ...]:
         """The key `==` and `hash` compare for this model, as `normal_key` computes it."""
-        return normal_key(self._claims(), self._normal_form)
+        return normal_key(self._model_claims, self._normal_form)
 
     @property
     def _model_key(self) -> tuple[object, ...]:
@@ -80,6 +93,13 @@ class Keyed:
             key = self._key_of()
             self._key = key
             return key
+
+    def _carried_to(self, moved: K) -> K:
+        """`moved`, holding what this model has cached. `moved` is this document with this reading, in a scope that reads every claim identically, so it has this model's normal form, claims and key."""
+        for slot in Keyed.__slots__:
+            if hasattr(self, slot):
+                setattr(moved, slot, getattr(self, slot))
+        return moved
 
     def __eq__(self, other: object) -> bool:
         if type(other) is not type(self):
@@ -103,8 +123,8 @@ class Keyed:
         """
         if type(other) is not type(self):
             return False
-        mine = self._claims()
-        for key, definition in other._claims().items():
+        mine = self._model_claims
+        for key, definition in other._model_claims.items():
             if definition is not None and mine.get(key) != definition:
                 return False
         try:

@@ -389,7 +389,7 @@ class ZarrV2GroupMetadata(Keyed):
     def with_context(self, context: ZarrV2Context | None = None) -> ZarrV2GroupMetadata:
         """Return this document read in `context`: the same group, holding that scope."""
         context = scoped(context, CORE_V2_CONTEXT)
-        return self._of(self._document, context)
+        return self._carried_to(self._of(self._document, context))
 
     def refined_in(self, context: ZarrV2Context | None = None) -> ZarrV2GroupMetadata:
         """Return this document read in `context`. A group has no declarations, so no scope conflicts with its reading, and this is the same as `with_context`."""
@@ -614,8 +614,11 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         return type(self)(self._normal_form, context=self._context)
 
     def with_context(self, context: ZarrV2Context | None = None) -> ZarrV2ConsolidatedMetadata:
-        """Return this document with every node read in `context`, whatever that changes. Raises `MetadataValidationError` when a node has a problem in `context`."""
+        """Return this document with every node read in `context`, whatever that changes. Raises `MetadataValidationError` when a node has a problem in `context`. The existing readings are reused when `context` reads every claim of every node identically."""
         context = scoped(context, CORE_V2_CONTEXT)
+        if disagreements(context, self._model_claims).agrees:
+            moved = {path: node.with_context(context) for path, node in self._metadata.items()}
+            return self._carried_to(self._of(self._document, context, moved, self._files))
         return type(self)(self._document, context=context)
 
     def refined_in(self, context: ZarrV2Context | None = None) -> ZarrV2ConsolidatedMetadata:
