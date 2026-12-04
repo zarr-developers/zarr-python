@@ -157,10 +157,12 @@ def repair_node_metadata_v3(
     new object, which shares its unchanged parts with `value`. A document
     with none of the bugs is returned as it is, with no repairs. A repair
     that depends on a data type reads it in `context`
-    (`CORE_AND_EXTENSIONS_CONTEXT` by default), which runs that data
-    type's definition, so an error in an extension's code is raised here
-    as the strict read would raise it. Its `fill_value_named`, which the
-    strict read does not run, runs only for a fill value its rules refuse.
+    (`CORE_AND_EXTENSIONS_CONTEXT` by default), and checks the fill
+    value against it, as reading the listed documents
+    (`read_consolidated_metadata_v3`) does, so an error in an extension's
+    code is raised here as that read would raise it. The data type's
+    `fill_value_named`, which no read runs, runs only for a fill value its
+    rules refuse.
     """
     return _repaired(value, (), scoped(context, CORE_AND_EXTENSIONS_CONTEXT))
 
@@ -407,9 +409,10 @@ def repair_node_metadata_v2(
     in `files`, under the name of the file. Content that no repair applies
     to is left as it is, and `files` is not modified. Files with none of
     the bugs are returned as they are, with no repairs. Reading the dtype
-    runs its definition, so an error in an extension's code is raised here
-    as the strict read would raise it. Its `fill_value_named`, which the
-    strict read does not run, runs only for a fill value its rules refuse.
+    and checking the fill value against it run its definition, as the
+    strict read does, so an error in an extension's code is raised here as
+    that read would raise it. Its `fill_value_named`, which no read runs,
+    runs only for a fill value its rules refuse.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     if ZARR_V2_ARRAY_METADATA_STORE_KEY not in files:
@@ -456,7 +459,7 @@ def _named(
 ) -> Mapping[str, object]:
     """`document`, an array of either format whose data type is `data_type`, with each non-finite number in its fill value written as the data type names it (`named_fill_value`), when the data type's rules refuse the fill value. Only those numbers change. Each is added to `repairs`, located under `at`."""
     fill_value = document["fill_value"]
-    if len(fill_value_problems(data_type, fill_value)) == 0:
+    if len(fill_value_problems(data_type, fill_value, (*at, "fill_value"))) == 0:
         # A fill value the strict read accepts is left alone, and the data
         # type's `fill_value_named`, which the strict read never runs, is not run.
         return document

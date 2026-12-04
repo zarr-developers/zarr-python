@@ -114,15 +114,20 @@ def _fill_value_named(
 ) -> dict[str, JSONValue] | UNSET:
     """Return the fill value with each field's fill value written as that field's type writes its non-finite numbers (`named_fill_value`). `UNSET` when no field's type writes any.
 
-    Entries keep their order, and an entry for no field, or for a field
-    whose type the reading of the struct does not hold, is kept as written.
+    Entries keep their order. An entry for no field, for a field whose
+    type the reading of the struct does not hold, or that its field's type
+    accepts as written, is kept as written.
     """
     written: dict[str, JSONValue] = dict(value)
     found = False
     for index, member in enumerate(configuration["fields"]):
         name = member["name"]
         field_type = nested.get(("fields", index, "data_type"))
-        if field_type is None or name not in value:
+        if (
+            field_type is None
+            or name not in value
+            or len(fill_value_problems(field_type, value[name])) == 0
+        ):
             continue
         named = named_fill_value(field_type, value[name])
         if named is not UNSET:

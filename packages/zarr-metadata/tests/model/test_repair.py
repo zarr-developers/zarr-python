@@ -360,6 +360,19 @@ ACME_PAIR = DataTypeDefinition(
 )
 """An extension data type whose fill value is an object."""
 
+ACME_LAX = dataclasses.replace(ACME_HALF, name="acme.lax", fill_value_rules=no_rules)
+"""An extension data type whose rules accept a bare `NaN`."""
+
+STRUCT_LAX: dict[str, Any] = {
+    "name": "struct",
+    "configuration": {
+        "fields": [
+            {"name": "h", "data_type": "acme.lax"},
+            {"name": "x", "data_type": "float64"},
+        ]
+    },
+}
+
 STRUCT_FLOAT: dict[str, Any] = {
     "name": "struct",
     "configuration": {
@@ -378,16 +391,20 @@ STRUCT_FLOAT: dict[str, Any] = {
         # Only a non-finite number changes, inside an object too.
         ("acme.pair", {"x": math.nan, "y": 1.0}, {"x": "NaN", "y": 1.0}, [("x",)]),
         (STRUCT_FLOAT, {"a": 1, "b": -math.inf}, {"a": 1, "b": "-Infinity"}, [("b",)]),
+        # A field whose own type accepts a bare `NaN` keeps it.
+        (STRUCT_LAX, {"h": math.nan, "x": math.nan}, {"h": math.nan, "x": "NaN"}, [("x",)]),
         # Nothing is written by name for a type nothing in scope reads.
         ("acme.unread", math.nan, math.nan, []),
     ],
-    ids=["extension", "object-shaped-extension", "struct-field", "unread"],
+    ids=["extension", "object-shaped-extension", "struct-field", "struct-lax-field", "unread"],
 )
 def test_repair_writes_what_the_data_type_in_its_scope_names(
     data_type: JSONValue, fill_value: object, written: object, at: list[tuple[str, ...]]
 ) -> None:
     """The `non_finite_fill_value` repair asks the data type, read in the repair's scope, how to write each non-finite number, so an extension data type and a struct's fields take part."""
-    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[ACME_HALF, ACME_PAIR]))
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(
+        ZarrV3Context(data_types=[ACME_HALF, ACME_PAIR, ACME_LAX])
+    )
     value = _consolidated(a={**ARRAY, "data_type": data_type, "fill_value": fill_value})
     document, made = repair_node_metadata_v3(value, context=acme)
     expected = _consolidated(a={**ARRAY, "data_type": data_type, "fill_value": written})
