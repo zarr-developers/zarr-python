@@ -78,7 +78,7 @@ def _array(**members: object) -> dict[str, object]:
             CORE_CONTEXT,
             {
                 (("codecs", 0, "configuration", "endian"), "invalid_value"),
-                (("codecs", 1, "configuration", ...), "invalid_value"),
+                (("codecs", 1, "configuration", "level", ...), "invalid_value"),
             },
         ),
         (
@@ -92,7 +92,7 @@ def _array(**members: object) -> dict[str, object]:
             CORE_CONTEXT,
             {
                 (("codecs", 1, "configuration", "level"), "invalid_value"),
-                (("codecs", 2, "configuration", ...), "invalid_value"),
+                (("codecs", 2, "configuration", "level", ...), "invalid_value"),
             },
         ),
         # A claimed extension field is refined by the definition that claims
@@ -103,7 +103,7 @@ def _array(**members: object) -> dict[str, object]:
                 **{"acme.note": {"note": [float("nan"), _PAST_THE_LEVELS], "must_understand": True}}
             ),
             _NOTE_CONTEXT,
-            {(("acme.note", "note", 1, ...), "invalid_value")},
+            {(("acme.note", "note", 1, 0, ...), "invalid_value")},
         ),
         (
             _array(**{"acme.note": {"note": [float("nan")], "must_understand": True}}),
@@ -127,7 +127,7 @@ def test_every_problem_in_a_document_is_reported(
     # too many levels, deep inside the member: it is compared by where it
     # starts.
     found = {
-        (problem.loc if len(problem.loc) <= 4 else (*problem.loc[:3], ...), problem.kind)
+        (problem.loc if len(problem.loc) <= 5 else (*problem.loc[:4], ...), problem.kind)
         for problem in reading.problems
     }
     assert found == expected
