@@ -1070,29 +1070,33 @@ def _spec_for(data: np.ndarray[Any, np.dtype[Any]]) -> ArraySpec:
     )
 
 
-def test_bulk_decode_declines_structured_dtype() -> None:
-    """The bulk path has no structured-dtype byte-order handling (the `Struct`
-    branch of `BytesCodec._decode_sync`), so it must decline structured specs.
-    The plain-dtype control on an identically constructed blob proves the
-    decline comes from the dtype gate, not from a malformed blob."""
-    codec = ShardingCodec(chunk_shape=(2,), codecs=[BytesCodec(endian="little")])
+@pytest.mark.parametrize("endian", ["little", "big"])
+@pytest.mark.parametrize(
+    "dtype",
+    [np.dtype("<i4"), np.dtype([("a", "<i4"), ("b", "<f8")])],
+    ids=["int32", "structured"],
+)
+def test_bulk_decode_reads_stored_byte_order(
+    endian: Literal["little", "big"], dtype: np.dtype[Any]
+) -> None:
+    """The bulk path views each payload with `BytesCodec._stored_dtype`, the same
+    data type the per-chunk path uses, so plain and structured shards decode
+    correctly whichever byte order the codec stored them in."""
+    codec = ShardingCodec(chunk_shape=(2,), codecs=[BytesCodec(endian=endian)])
+    data = np.zeros(4, dtype=dtype)
+    if dtype.names is None:
+        data[:] = np.arange(4)
+    else:
+        data["a"] = np.arange(4)
+        data["b"] = np.arange(4) * 0.5
+    stored = data.astype(dtype.newbyteorder(endian))
 
-    # control: same construction with a plain dtype engages the bulk path
-    plain = np.arange(4, dtype="<i4")
-    bulk = codec._decode_full_shard_bulk_if_uncompressed(
-        _dense_shard_blob(codec, plain, 2), _spec_for(plain), _identity_indexer((4,), (2,))
-    )
-    assert bulk is not None
-    np.testing.assert_array_equal(bulk.as_numpy_array(), plain)
-
-    struct_data = np.zeros(4, dtype=np.dtype([("a", "<i4"), ("b", "<f8")]))
-    struct_data["a"] = np.arange(4)
     result = codec._decode_full_shard_bulk_if_uncompressed(
-        _dense_shard_blob(codec, struct_data, 2),
-        _spec_for(struct_data),
-        _identity_indexer((4,), (2,)),
+        _dense_shard_blob(codec, stored, 2), _spec_for(data), _identity_indexer((4,), (2,))
     )
-    assert result is None
+
+    assert result is not None
+    np.testing.assert_array_equal(result.as_numpy_array(), data)
 
 
 # ============================================================================

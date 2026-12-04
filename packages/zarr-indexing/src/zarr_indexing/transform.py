@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 
 from zarr_indexing._affine import checked_affine
+from zarr_indexing._labels import carried_labels, flattened_dimension
 from zarr_indexing._selector import as_scalar_index, require_index
 from zarr_indexing.boundary import validate_advanced_selection
 from zarr_indexing.domain import IndexDomain
@@ -811,7 +812,6 @@ class IndexTransform:
             full_rank_index_array,
             lower_bound,
             lower_index_array,
-            lower_labels,
         )
         from zarr_indexing.messages import NdselError, normalize_ndsel
 
@@ -836,7 +836,7 @@ class IndexTransform:
                 lower_bound(b, f"input_exclusive_max[{i}]")
                 for i, b in enumerate(body["input_exclusive_max"])
             ),
-            labels=lower_labels(body["input_labels"]),
+            labels=tuple(body["input_labels"]),
         )
 
         output: list[OutputIndexMap] = []
@@ -1037,6 +1037,7 @@ def _intersect_orthogonal(
     new_domain = IndexDomain(
         inclusive_min=tuple(new_min),
         exclusive_max=tuple(new_max),
+        labels=transform.domain.labels,
     )
     result = IndexTransform(domain=new_domain, output=tuple(new_output))
 
@@ -1204,6 +1205,7 @@ def _intersect_general(
     # the domain, of every index array, and of `out_indices` is present only when
     # there was a block to collapse.
     points_shape = (n_points,) if len(broadcast_shape) > 0 else ()
+    block_dims = [flattened_dimension(broadcast_axes)] if len(broadcast_shape) > 0 else []
 
     # New domain: the collapsed broadcast axis if there is one, then one axis per
     # residual slice.
@@ -1214,7 +1216,11 @@ def _intersect_general(
         new_min.append(nlo)
         new_max.append(nhi)
         new_input_dim_of[d] = new_axis
-    new_domain = IndexDomain(inclusive_min=tuple(new_min), exclusive_max=tuple(new_max))
+    new_domain = IndexDomain(
+        inclusive_min=tuple(new_min),
+        exclusive_max=tuple(new_max),
+        labels=carried_labels(transform.domain.labels, [*block_dims, *(d for d, *_ in slice_dims)]),
+    )
 
     corr_shape = points_shape + (1,) * n_slice
     new_output: list[OutputIndexMap] = []
@@ -1427,6 +1433,7 @@ def _apply_basic_indexing(transform: IndexTransform, selection: Any) -> IndexTra
     new_dim_idx = 0
     old_to_new_dim: dict[int, int] = {}
     dropped_dims: set[int] = set()
+    kept_dims: list[int | None] = []  # per new dim: the old dim it keeps, or None for newaxis
 
     # Per old-dim: the slice parameters (for computing new output maps)
     dim_slice_params: dict[int, tuple[int, int, int]] = {}  # old_dim -> (start, stop, step)
@@ -1437,6 +1444,7 @@ def _apply_basic_indexing(transform: IndexTransform, selection: Any) -> IndexTra
             # newaxis: add a size-1 dimension
             new_inclusive_min.append(0)
             new_exclusive_max.append(1)
+            kept_dims.append(None)
             new_dim_idx += 1
         elif isinstance(sel, int):
             # Integer index: drop this input dimension.
@@ -1467,12 +1475,14 @@ def _apply_basic_indexing(transform: IndexTransform, selection: Any) -> IndexTra
             new_exclusive_max.append(origin + size)
             dim_slice_params[old_dim] = (start, step, origin)
             old_to_new_dim[old_dim] = new_dim_idx
+            kept_dims.append(old_dim)
             new_dim_idx += 1
             old_dim += 1
 
     new_domain = IndexDomain(
         inclusive_min=tuple(new_inclusive_min),
         exclusive_max=tuple(new_exclusive_max),
+        labels=carried_labels(transform.domain.labels, kept_dims),
     )
 
     # Now update output maps
@@ -1635,6 +1645,10 @@ def _apply_oindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     new_domain = IndexDomain(
         inclusive_min=tuple(new_inclusive_min),
         exclusive_max=tuple(new_exclusive_max),
+        labels=carried_labels(
+            transform.domain.labels,
+            [None if isinstance(sel, np.ndarray) else d for d, sel in enumerate(normalized)],
+        ),
     )
 
     new_output: list[OutputIndexMap] = []
@@ -1819,6 +1833,10 @@ def _apply_vindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     new_domain = IndexDomain(
         inclusive_min=tuple(new_inclusive_min),
         exclusive_max=tuple(new_exclusive_max),
+        labels=carried_labels(
+            transform.domain.labels,
+            [*slice_dims[:n_before], *[None] * len(broadcast_shape), *slice_dims[n_before:]],
+        ),
     )
 
     # Build output maps
