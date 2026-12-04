@@ -6,12 +6,14 @@ import copy
 import dataclasses
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from zarr_metadata import ValidationProblem
 from zarr_metadata.definition import EmptyConfiguration
+from zarr_metadata.definition._definition import no_rules
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
     ZarrV2ConsolidatedMetadata,
@@ -316,10 +318,22 @@ def test_repair_v2_node_writes_a_bare_non_finite_fill_value_by_name(
         assert document is files
 
 
+def _refuses_non_finite(
+    configuration: object, nested: object, value: object
+) -> Iterator[ValidationProblem]:
+    """Refuse each non-finite number in `value`, a number or an object of numbers, as the float types do."""
+    items = list(value.items()) if isinstance(value, Mapping) else [(None, value)]
+    for key, item in items:
+        if isinstance(item, float) and not math.isfinite(item):
+            loc = () if key is None else (key,)
+            yield ValidationProblem(loc, "expected the name", "invalid_value")
+
+
 ACME_HALF = DataTypeDefinition(
     name="acme.half",
     configuration=EmptyConfiguration,
     fill_value=float | str,
+    fill_value_rules=_refuses_non_finite,
     fill_value_named=float_fill_value_named,
 )
 """An extension data type that writes a non-finite fill value by name, as the float types do."""
@@ -341,6 +355,7 @@ ACME_PAIR = DataTypeDefinition(
     name="acme.pair",
     configuration=EmptyConfiguration,
     fill_value=Mapping[str, float | str],
+    fill_value_rules=_refuses_non_finite,
     fill_value_named=_pair_named,
 )
 """An extension data type whose fill value is an object."""
@@ -388,14 +403,16 @@ def _named_raising(configuration: object, nested: object, value: object) -> JSON
     raise ValueError("hook bug")
 
 
-def test_repair_runs_no_named_spelling_for_a_fill_value_without_a_non_finite_number() -> None:
-    """The strict read never runs `fill_value_named`, so the repaired read of a document with no non-finite number does not run it either, and reads that document as the strict read does."""
-    acme = CORE_AND_EXTENSIONS_CONTEXT.union(
-        ZarrV3Context(data_types=[dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)])
-    )
-    value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": 1.0})
-    assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
-    assert read_node_metadata_v3(value, context=acme).problems == ()
+def test_repair_runs_no_named_spelling_for_a_fill_value_the_strict_read_accepts() -> None:
+    """The strict read never runs `fill_value_named`, so the repair runs it only for a fill value the data type's rules refuse, and reads any other document as the strict read does. A data type whose rules allow a bare `NaN` keeps it."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)
+    allowing = dataclasses.replace(raising, fill_value_rules=no_rules)
+    for definition, fill_value in ((raising, 1.0), (allowing, math.nan)):
+        acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[definition]))
+        value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": fill_value})
+        assert read_node_metadata_v3(value, context=acme).problems == ()
+        assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
     named = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
     with pytest.raises(ValueError, match="hook bug"):
         repair_node_metadata_v3(named, context=acme)

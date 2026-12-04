@@ -40,7 +40,7 @@ Each one works in three steps:
   uses, such as `"NaN"`, also in a struct's float fields.
 
 The two fill value repairs ask the array's data type what to write, and
-only for a fill value that holds a non-finite number. The data type is
+only for a fill value the data type's rules refuse. The data type is
 read in the scope the repair is given (`context`; by default
 `CORE_AND_EXTENSIONS_CONTEXT` for v3 and `CORE_V2_CONTEXT` for v2), and
 its `fill_value_named` writes each non-finite number as the type writes
