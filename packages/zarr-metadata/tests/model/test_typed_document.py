@@ -12,7 +12,12 @@ from typing_extensions import TypedDict
 from zarr_metadata._common import UserJSONValue
 from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata.definition import AcceptedDeclaration, RefusedDeclaration, resolve
-from zarr_metadata.model import ZarrV3ArrayMetadata, read_array_metadata_v3
+from zarr_metadata.model import (
+    ZarrV3ArrayMetadata,
+    read_array_metadata_v3,
+    read_consolidated_metadata_v3,
+    read_group_metadata_v3,
+)
 from zarr_metadata.v3._common import ZarrV3CodecDeclaration
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
@@ -149,6 +154,14 @@ def _array(**members: object) -> dict[str, object]:
                 (("acme.mix", "scale"), "invalid_value"),
             },
         ),
+        # A key the configuration does not declare is reported, and what it
+        # holds is still refined: no annotation says it may hold a number
+        # that is not finite.
+        (
+            _array(**{"acme.note": {"note": 1, "must_understand": True, "x": math.nan}}),
+            _NOTE_CONTEXT,
+            {(("acme.note", "x"), "unknown_key"), (("acme.note", "x"), "invalid_value")},
+        ),
     ],
     ids=[
         "non-json-codec",
@@ -158,6 +171,7 @@ def _array(**members: object) -> dict[str, object]:
         "claimed-nan",
         "user-data-where-annotated",
         "not-finite-elsewhere",
+        "not-finite-under-unknown-key",
     ],
 )
 def test_every_problem_in_a_document_is_reported(
@@ -212,3 +226,27 @@ def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
     )
     assert problems == ()
     assert isinstance(resolved, AcceptedDeclaration)
+
+
+def test_error_a_consolidated_envelope_refines_a_member_it_leaves_out() -> None:
+    # Read alone or in its group, the envelope reports the same problems.
+    array = json.loads(json.dumps(ZarrV3ArrayMetadata.create_default(shape=(4,)).to_json()))
+    envelope = {
+        "kind": "inline",
+        "must_understand": False,
+        "metadata": {"x": array},
+        "foo": math.nan,
+    }
+    group = {
+        "zarr_format": 3,
+        "node_type": "group",
+        "attributes": {},
+        "consolidated_metadata": envelope,
+    }
+    expected = [(("foo",), "unknown_key"), (("foo",), "invalid_value")]
+    alone = read_consolidated_metadata_v3(envelope).problems
+    in_group = read_group_metadata_v3(group).problems
+    assert sorted((problem.loc, problem.kind) for problem in alone) == sorted(expected)
+    assert sorted((problem.loc, problem.kind) for problem in in_group) == sorted(
+        (("consolidated_metadata", *loc), kind) for loc, kind in expected
+    )

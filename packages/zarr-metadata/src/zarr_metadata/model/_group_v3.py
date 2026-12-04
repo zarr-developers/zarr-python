@@ -29,6 +29,7 @@ from zarr_metadata._json import (
     not_an_object,
     outside_of,
     prefixed,
+    refine_json,
     refine_user_data,
     said,
     shown,
@@ -987,7 +988,7 @@ _CONSOLIDATED_ENVELOPE: Final[dict[str, JSONValue]] = {"kind": "inline", "must_u
 
 
 def _envelope_problems(member: Mapping[object, object]) -> list[ValidationProblem]:
-    """Why `member`, a `consolidated_metadata` object, is not the envelope the core spec fixes: `kind` `"inline"`, `must_understand` false and an object at `metadata`, and nothing else. The entries of `metadata` are not checked. Each problem is located in the member."""
+    """Why `member`, a `consolidated_metadata` object, is not the envelope the core spec fixes: `kind` `"inline"`, `must_understand` false and an object at `metadata`, and nothing else, though what another member holds must still be JSON. The entries of `metadata` are not checked. Each problem is located in the member."""
     # Missing members are reported in the order the envelope declares them.
     problems: list[ValidationProblem] = [
         ValidationProblem((key,), "missing required key", "missing_key")
@@ -995,6 +996,11 @@ def _envelope_problems(member: Mapping[object, object]) -> list[ValidationProble
         if key not in member
     ]
     problems.extend(unexpected_keys(frozenset(_CONSOLIDATED_MEMBERS), member))
+    # A member left out is still refined, as a closed TypedDict's checker
+    # refines it: no annotation says it may hold a number that is not finite.
+    for key, entry in member.items():
+        if isinstance(key, str) and key not in _CONSOLIDATED_MEMBERS:
+            problems.extend(refine_json(entry, (key,))[1])
     problems.extend(check_literal(member, "kind", "inline"))
     problems.extend(check_literal(member, "must_understand", False))
     if "metadata" in member and not is_object(member["metadata"]):

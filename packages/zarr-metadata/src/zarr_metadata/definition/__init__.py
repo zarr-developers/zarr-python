@@ -88,8 +88,10 @@ Problems are values, not exceptions: `ValidationProblem(loc, message,
 kind)`, with `kind` one of `invalid_type`, `invalid_value`,
 `missing_key`, `unknown_key` and `invalid_json`. A declaration with an
 unknown key is still read: the key is reported, and the configuration
-is checked without it. So a consumer that tolerates unknown keys can
-filter problems by kind and use the result. The declaration is valid only
+is checked without it. What the key holds must still be JSON, with every
+number finite, since no annotation admits anything else there. So a
+consumer that tolerates unknown keys can filter problems by kind and use
+the result. The declaration is valid only
 when there are no problems at all. Each problem stores the content of
 its message as data, as pydantic's errors and zod's issues do: `input`
 is the value found at `loc` (the `12` above), and `ctx` is what was
