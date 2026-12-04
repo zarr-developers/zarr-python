@@ -72,7 +72,7 @@ docs = [
     # pyproject.toml so every site renders with the same toolchain, and the
     # shared packages/mkdocs-base.yml sees one set of plugin versions.
     # Bump them together with the root.
-    "mkdocs-material==9.8.1",
+    "mkdocs-material==9.8.2",
     "mkdocs==1.6.1",
     "mkdocstrings==1.0.8",
     # The version in the repo-root uv.lock. 12.3 changed the Highlight extension
@@ -81,7 +81,7 @@ docs = [
     "mkdocstrings-python==2.0.11",
     "griffe-inherited-docstrings==1.1.4",
     # mkdocstrings uses ruff to format rendered signatures
-    "ruff==0.17.5",
+    "ruff==0.17.6",
 ]
 
 [tool.hatch.version]
