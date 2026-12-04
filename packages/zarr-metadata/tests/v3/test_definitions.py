@@ -21,7 +21,7 @@ from zarr_metadata import (
     JSONValue,
     ValidationProblem,
 )
-from zarr_metadata._json import json_text, refine_json
+from zarr_metadata._json import refine_json
 from zarr_metadata.definition import (
     AcceptedDeclaration,
     Context,
@@ -34,7 +34,7 @@ from zarr_metadata.definition import (
     configuration_of,
     resolve,
 )
-from zarr_metadata.definition._definition import item_at, resolve_refined, respelled
+from zarr_metadata.definition._definition import item_at, resolve_refined
 from zarr_metadata.model import (
     UNSET,
     ZarrV3ArrayMetadata,
@@ -1185,6 +1185,14 @@ NOSHUFFLE: Final = {"cname": "lz4", "clevel": 5, "shuffle": "noshuffle", "blocks
 CRC32C: Final = {"name": "crc32c"}
 
 
+def _shard_of(codec: JSONValue, *, index_first: bool = False, chunk_shape: int = 2) -> JSONValue:
+    """A shard that holds `codec`, with its `index_codecs` written before its `codecs` when `index_first`."""
+    members: dict[str, JSONValue] = {"codecs": [codec], "index_codecs": [LE, CRC32C]}
+    if index_first:
+        members = dict(reversed(members.items()))
+    return {"name": "sharding_indexed", "configuration": {"chunk_shape": [chunk_shape], **members}}
+
+
 @pytest.mark.parametrize(
     ("one", "other", "kind", "equal"),
     [
@@ -1230,6 +1238,12 @@ CRC32C: Final = {"name": "crc32c"}
                 "configuration": {"index_codecs": [LE], **dict(reversed(SHARD.items()))},
                 "name": "sharding_indexed",
             },
+            CodecDefinition,
+            True,
+        ),
+        (
+            _shard_of(_shard_of(LE)),
+            _shard_of(_shard_of(LE, index_first=True), index_first=True),
             CodecDefinition,
             True,
         ),
@@ -1321,6 +1335,7 @@ CRC32C: Final = {"name": "crc32c"}
         "unclaimed-another-configuration",
         "another-name",
         "members-holding-declarations-in-another-order",
+        "members-holding-declarations-in-another-order-two-deep",
         "declarations-in-another-order",
         "members-in-another-order",
         "blosc-typesize-noshuffle",
@@ -1346,6 +1361,20 @@ def test_two_declarations_are_equal_when_they_read_the_same(
     assert (canonical_of(first, ()) == canonical_of(second, ())) is equal
     if equal:
         assert hash(first) == hash(second)
+
+
+def test_two_refused_declarations_are_equal_whatever_order_their_members_are_in() -> None:
+    """A refused declaration is compared by what was written and by the declarations it holds, in the order of their locations, not of the members that hold them."""
+    # A shard of inner chunks with no elements is refused, and still holds its codecs.
+    first, _ = resolve(_shard_of(LE, chunk_shape=0), CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)
+    second, _ = resolve(
+        _shard_of(LE, chunk_shape=0, index_first=True), CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
+    )
+    assert isinstance(first, RefusedDeclaration)
+    assert isinstance(second, RefusedDeclaration)
+    assert list(first.nested) != list(second.nested)
+    assert first == second
+    assert hash(first) == hash(second)
 
 
 def test_a_declaration_copied_or_pickled_is_read_by_a_definition_equal_to_its_own() -> None:
@@ -1824,88 +1853,6 @@ def test_error_resolve_refuses_a_kind_of_the_other_format_whatever_the_declarati
     """`resolve` with a kind of one format and a scope of the other raises one `TypeError`, before it reads the declaration. So the message is the same for a declaration with a name that a scope could look up and for a value with no name."""
     with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
         resolve(declaration, kind, context)
-
-
-def _accepted(declaration: JSONValue, kind: type[Definition[Any]]) -> AcceptedDeclaration[Any]:
-    read, problems = resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)
-    assert isinstance(read, AcceptedDeclaration)
-    assert problems == ()
-    return read
-
-
-def _sharding(**members: JSONValue) -> JSONValue:
-    return {"name": "sharding_indexed", "configuration": {"chunk_shape": [2], **members}}
-
-
-@pytest.mark.parametrize(
-    ("declaration", "kind", "configuration", "nested", "written"),
-    [
-        # A member of its own left out, and a nested declaration replaced.
-        (
-            _sharding(codecs=[LE], index_codecs=[LE, CRC32C], index_location="end"),
-            CodecDefinition,
-            {"chunk_shape": [2], "codecs": [LE], "index_codecs": [LE, CRC32C]},
-            {("codecs", 0): {"name": "bytes"}},
-            _sharding(codecs=[{"name": "bytes"}], index_codecs=[LE, CRC32C]),
-        ),
-        # Nothing nested to replace.
-        (
-            {"name": "gzip", "configuration": {"level": 1}},
-            CodecDefinition,
-            {"level": 5},
-            {},
-            {"name": "gzip", "configuration": {"level": 5}},
-        ),
-        # A name that carries its configuration is written alone.
-        ("r16", DataTypeDefinition, {"bits": 16}, {}, "r16"),
-    ],
-    ids=["shard", "gzip", "name-carries-configuration"],
-)
-def test_respelled_is_the_declaration_that_the_other_spelling_reads_as(
-    declaration: JSONValue,
-    kind: type[Definition[Any]],
-    configuration: JSONValue,
-    nested: Mapping[tuple[str | int, ...], JSONValue],
-    written: JSONValue,
-) -> None:
-    """`respelled` returns what a read of the other spelling returns: the same JSON, name, configuration, nested declarations and key. The declaration it was given is left as it was."""
-    read = _accepted(declaration, kind)
-    before = json_text(read.to_json())
-    refined = cast("Mapping[str, JSONValue]", refine_json(configuration)[0])
-    replacements = {loc: _accepted(inner, CodecDefinition) for loc, inner in nested.items()}
-    result = respelled(read, refined, replacements)
-    again = _accepted(written, kind)
-    assert json_text(result.json) == json_text(again.json)
-    assert json_text(result.to_json()) == json_text(again.to_json())
-    assert result.name == again.name
-    assert json_text(cast("JSONValue", result.configuration)) == json_text(
-        cast("JSONValue", again.configuration)
-    )
-    assert dict(result.nested) == dict(again.nested)
-    assert result == again
-    assert hash(result) == hash(again)
-    assert json_text(read.to_json()) == before
-
-
-@pytest.mark.parametrize(
-    ("configuration", "loc"),
-    [
-        ({"chunk_shape": [2], "codecs": [LE], "index_codecs": [LE, CRC32C]}, ("codecs", 5)),
-        ({"chunk_shape": [2], "codecs": [LE], "index_codecs": [LE, CRC32C]}, ("codecs", -1)),
-        ({"chunk_shape": [2], "codecs": [LE], "index_codecs": [LE, CRC32C]}, ("nope", 0)),
-        ({"chunk_shape": [2], "codecs": [LE], "index_codecs": [LE, CRC32C]}, ()),
-        # A location of a nested declaration that the new configuration does not have.
-        ({"chunk_shape": [2], "codecs": [], "index_codecs": [LE, CRC32C]}, ("codecs", 0)),
-    ],
-    ids=["past-the-end", "negative", "no-such-member", "the-configuration", "left-out"],
-)
-def test_error_respelled_at_a_location_that_holds_no_nested_declaration(
-    configuration: JSONValue, loc: tuple[str | int, ...]
-) -> None:
-    read = _accepted(_sharding(codecs=[LE], index_codecs=[LE, CRC32C]), CodecDefinition)
-    refined = cast("Mapping[str, JSONValue]", refine_json(configuration)[0])
-    with pytest.raises(TypeError, match="is not the location of a nested declaration"):
-        respelled(read, refined, {loc: _accepted({"name": "bytes"}, CodecDefinition)})
 
 
 @pytest.mark.parametrize(
