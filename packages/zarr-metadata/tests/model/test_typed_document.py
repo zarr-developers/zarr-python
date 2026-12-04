@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from typing_extensions import TypedDict
@@ -15,8 +15,11 @@ from zarr_metadata.definition import AcceptedDeclaration, RefusedDeclaration, re
 from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
     read_array_metadata_v3,
+    read_consolidated_metadata_v2,
     read_consolidated_metadata_v3,
     read_group_metadata_v3,
+    read_node_metadata_v2,
+    read_node_metadata_v3,
 )
 from zarr_metadata.v3._common import ZarrV3CodecDeclaration
 from zarr_metadata.v3.definition import (
@@ -28,6 +31,8 @@ from zarr_metadata.v3.definition import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from zarr_metadata._typed_json import Loc
 
 
@@ -127,18 +132,8 @@ def _array(**members: object) -> dict[str, object]:
             _NOTE_CONTEXT,
             {(("acme.note", "note", 1, 0, ...), "invalid_value")},
         ),
-        (
-            _array(**{"acme.note": {"note": [float("nan")], "must_understand": True}}),
-            _NOTE_CONTEXT,
-            set(),
-        ),
         # A declaration the configuration holds is reported where it is not
         # JSON. A number that is not finite is a number.
-        (
-            _array(**{"acme.mix": _mix({"name": "bytes"}, 1.5)}),
-            _NOTE_CONTEXT,
-            set(),
-        ),
         (
             _array(
                 **{
@@ -170,8 +165,6 @@ def _array(**members: object) -> dict[str, object]:
         "bytes-and-deep-codecs",
         "bad-level-and-deep",
         "claimed-deep",
-        "claimed-nan",
-        "a-nested-declaration",
         "not-json-in-a-nested-declaration",
         "not-json-under-unknown-key",
         "non-string-key-in-a-member",
@@ -199,6 +192,72 @@ def test_every_problem_in_a_document_is_reported(
         if key in doc:
             refused = any(loc[0] == key for loc, _ in expected)
             assert isinstance(reading.extra_fields[key], RefusedDeclaration) is refused
+
+
+@pytest.mark.parametrize(
+    ("read", "document"),
+    [
+        (read_node_metadata_v3, {}),
+        (read_node_metadata_v3, {"zarr_format": 3}),
+        (read_array_metadata_v3, {}),
+        (read_group_metadata_v3, {}),
+        (read_array_metadata_v3, _array(codecs=[{"configuration": {}}])),
+        (read_node_metadata_v2, {".zarray": {"zarr_format": 2}}),
+        (
+            read_node_metadata_v2,
+            {
+                ".zarray": {
+                    "zarr_format": 2,
+                    "shape": [4],
+                    "chunks": [2],
+                    "dtype": "|i1",
+                    "compressor": {"level": 1},
+                    "fill_value": 0,
+                    "order": "C",
+                    "filters": None,
+                }
+            },
+        ),
+        (read_node_metadata_v2, {".zgroup": {}}),
+        (read_consolidated_metadata_v2, {}),
+    ],
+    ids=[
+        "v3-node",
+        "v3-node-without-a-type",
+        "v3-array",
+        "v3-group",
+        "v3-declaration",
+        "v2-array",
+        "v2-codec",
+        "v2-group",
+        "v2-listing",
+    ],
+)
+def test_error_every_reader_names_the_key_that_is_missing(
+    read: Callable[[object], Any], document: object
+) -> None:
+    """A required key that a document lacks is reported the same way by every reader: at the key, with a message that names it. The readers that check a document by hand build the problem where the annotation checker does."""
+    missing = [found for found in read(document).problems if found.kind == "missing_key"]
+    assert len(missing) != 0
+    for found in missing:
+        assert found.message == f"missing required key {found.loc[-1]!r}"
+
+
+@pytest.mark.parametrize(
+    ("key", "member"),
+    [
+        ("acme.note", {"note": [float("nan")], "must_understand": True}),
+        ("acme.mix", _mix({"name": "bytes"}, 1.5)),
+    ],
+    ids=["a-non-finite-number", "a-nested-declaration"],
+)
+def test_a_claimed_extension_field_without_a_problem_is_accepted(
+    key: str, member: dict[str, object]
+) -> None:
+    """A claimed extension field is refined by the definition that claims it. A number of any value is JSON, and a declaration that the field holds is read where it sits, so neither is a problem and the field is accepted."""
+    reading = read_array_metadata_v3(_array(**{key: member}), context=_NOTE_CONTEXT)
+    assert reading.problems == ()
+    assert isinstance(reading.extra_fields[key], AcceptedDeclaration)
 
 
 def test_error_a_configuration_refuses_a_declaration_in_it_that_is_not_json() -> None:

@@ -19,6 +19,7 @@ from zarr_metadata._json import (
     frozen,
     is_json_object,
     is_object,
+    missing_key,
     not_an_object,
     object_at,
     prefixed,
@@ -743,9 +744,7 @@ def _read_consolidated_v2(
         return {}, {}, {}, not_an_object(data)
     doc = data
     problems: list[ValidationProblem] = [
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in ("zarr_consolidated_format", "metadata")
-        if key not in doc
+        missing_key((), key) for key in ("zarr_consolidated_format", "metadata") if key not in doc
     ]
     problems.extend(unexpected_keys(frozenset({"zarr_consolidated_format", "metadata"}), doc))
     problems.extend(check_literal(doc, "zarr_consolidated_format", 1))

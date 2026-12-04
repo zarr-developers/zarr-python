@@ -81,6 +81,7 @@ from zarr_metadata._json import (
     is_list_or_tuple,
     is_object,
     listed,
+    missing_key,
     nested_past_the_levels,
     non_string_key,
     outside_of,
@@ -809,7 +810,7 @@ def _by_tag(branches: Sequence[Branch], tag: Tag, value: object, loc: Loc) -> Pa
     """Parse `value` with the branch its tag selects. A missing tag, or a tag value no branch has, is reported at the tag's location."""
     key, picks = tag
     if not is_object(value) or key not in value:
-        return value, problem((*loc, key), f"missing required key {key!r}", "missing_key")
+        return value, (missing_key(loc, key),)
     said = value[key]
     if not _plain(said) and not _container(said):
         refined, found = refine_json(said, (*loc, key))
@@ -870,7 +871,7 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
                 parsed[key], problems = member(entries[key], (*loc, key))
                 found.extend(problems)
             elif required:
-                found.extend(problem((*loc, key), f"missing required key {key!r}", "missing_key"))
+                found.append(missing_key(loc, key))
         return {
             key: parsed[key] for key in entries if isinstance(key, str) and key in parsed
         }, tuple(found)

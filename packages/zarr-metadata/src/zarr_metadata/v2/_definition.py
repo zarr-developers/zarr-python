@@ -25,7 +25,14 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from typing_extensions import TypeAliasType
 
-from zarr_metadata._json import ValidationProblem, is_object, refine_json, said, shown
+from zarr_metadata._json import (
+    ValidationProblem,
+    is_object,
+    missing_key,
+    refine_json,
+    said,
+    shown,
+)
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import (
     C,
@@ -313,7 +320,7 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
             )
         entry = value
         if "id" not in entry:
-            return (ValidationProblem(("id",), "missing required key", "missing_key"),)
+            return (missing_key((), "id"),)
         if not isinstance(entry["id"], str):
             return (
                 ValidationProblem(

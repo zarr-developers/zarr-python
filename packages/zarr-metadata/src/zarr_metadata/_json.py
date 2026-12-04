@@ -325,6 +325,11 @@ def _holdable(value: object) -> bool:
     return is_canonical_json(value)
 
 
+def missing_key(loc: tuple[str | int, ...], key: str) -> ValidationProblem:
+    """The problem for `key`, a required key that the object at `loc` does not hold. Every reader builds the problem here, so a missing key is reported the same way whichever reader finds it."""
+    return ValidationProblem((*loc, key), f"missing required key {key!r}", "missing_key")
+
+
 def not_an_object(value: object) -> tuple[ValidationProblem, ...]:
     """The single problem, at the root, for a document that is not an object."""
     return with_input((ValidationProblem((), "expected an object", "invalid_type"),), value)
@@ -818,6 +823,7 @@ __all__ = [
     "is_json",
     "json_type",
     "listed",
+    "missing_key",
     "nested_past_the_levels",
     "not_an_object",
     "outside_of",

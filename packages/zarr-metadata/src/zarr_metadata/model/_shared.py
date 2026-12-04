@@ -12,6 +12,7 @@ from zarr_metadata._json import (
     ValidationProblem,
     is_array,
     is_object,
+    missing_key,
     non_string_key,
     outside_of,
     refine_json,
@@ -42,10 +43,7 @@ def missing_keys(
     required: frozenset[str], doc: Mapping[object, object]
 ) -> tuple[ValidationProblem, ...]:
     """One `missing_key` problem per required key absent from `doc`."""
-    return tuple(
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in sorted(required - doc.keys())
-    )
+    return tuple(missing_key((), key) for key in sorted(required - doc.keys()))
 
 
 def unexpected_keys(
@@ -307,8 +305,8 @@ def dimension_lengths(
 def validate_attributes(value: object) -> tuple[ValidationProblem, ...]:
     """Validate an `attributes` value: a mapping with string keys.
 
-    Returns a problem at `("attributes",)` if it is not, else `()`. Shared by the
-    v2 and v3 readers. The loc is relative to the document, not to the
+    Returns a problem at `("attributes",)` if it is not, else `()`. The v2
+    readers use it. The loc is relative to the document, not to the
     value, since this function is only called with a document's `attributes`
     value.
     """

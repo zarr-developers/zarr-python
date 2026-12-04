@@ -25,6 +25,7 @@ from zarr_metadata._json import (
     frozen,
     is_object,
     json_text,
+    missing_key,
     nested_past_the_levels,
     non_string_key,
     not_an_object,
@@ -909,7 +910,7 @@ def _node_type(value: object) -> tuple[ZarrV3NodeType | None, tuple[ValidationPr
         *check_literal(document, "zarr_format", 3),
     ]
     if "node_type" not in document:
-        problems.append(ValidationProblem(("node_type",), "missing required key", "missing_key"))
+        problems.append(missing_key((), "node_type"))
     else:
         problems.append(outside_of(("node_type",), node_type, ZARR_V3_NODE_TYPE))
     return None, with_input(problems, document)

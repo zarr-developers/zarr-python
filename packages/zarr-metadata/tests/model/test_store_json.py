@@ -1,10 +1,12 @@
-"""Tests for where a non-finite number is allowed: in a node's attributes, as user data.
+"""Tests for reading and writing store bytes that hold a non-finite number.
 
 zarr-python writes attributes with the defaults of Python's `json` module,
 so an attribute may hold `NaN`, `Infinity` or `-Infinity`. The model reads
-such a store, validates it, and writes it back the same way. Wherever the
-spec interprets a value, a non-finite number is refused when read. A
-document that the reader would refuse produces no model, so it is not written.
+such a store, validates it, and writes it back the same way. A non-finite
+number is JSON wherever a number may stand. Where the spec gives one a
+spelling, as for a float fill value, the data type refuses the bare
+number when it is read. A document that the reader would refuse produces
+no model, so it is not written.
 """
 
 from __future__ import annotations
