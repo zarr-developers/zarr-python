@@ -109,9 +109,8 @@ class JSONWriter:
         The separators are those of Python's `json` module: `", "` between
         items and `": "` after a key, with the item separator becoming
         `","` when `indent` is set. A non-finite number is written as a
-        bare token (`NaN`, `Infinity`, `-Infinity`), as zarr-python writes
-        attributes; the readers keep such numbers out of every other place
-        in a document. With `ensure_ascii` off, a lone surrogate (a string
+        bare token (`NaN`, `Infinity`, `-Infinity`), as Python's `json`
+        module writes it. With `ensure_ascii` off, a lone surrogate (a string
         a reader accepts from an escape such as `"\\ud800"`, but which
         UTF-8 cannot encode) is still written as that escape.
         """

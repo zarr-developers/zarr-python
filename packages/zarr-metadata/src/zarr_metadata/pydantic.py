@@ -48,9 +48,11 @@ contains a ctx placeholder, the message is passed in the ctx as
 `InScope`, not with a bare core class, because pydantic cannot build a
 schema for the core classes.
 
-A node's attributes may hold `NaN`, `Infinity` or `-Infinity`, which the
-models read and write as zarr-python does. Pydantic writes JSON by its own
-rules, and by default writes such a number as `null`. To keep these
+A number in a document may be `NaN`, `Infinity` or `-Infinity` (except
+as a float fill value), which the models read and write as zarr-python
+does. Pydantic writes JSON by its own rules, and by default writes such a
+number as `null`, which changes the document, and which a member typed as
+a number refuses when it is read back. To keep these
 numbers, a `BaseModel` with one of these fields needs
 `ser_json_inf_nan="constants"` in its `model_config`. A `TypeAdapter`
 over a field type takes no `config`, so write its value with the model's

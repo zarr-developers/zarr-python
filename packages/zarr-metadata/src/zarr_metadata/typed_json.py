@@ -74,7 +74,7 @@ bounds, or the values of a `Literal`).
 as a JSON Schema.
 
 `check` supports only annotations that describe JSON shapes: `int`,
-`float` for any number, `bool`, `str`, `None`, `JSONValue`, a `Literal`,
+`float` for any number (`NaN`, `Infinity` and `-Infinity` included), `bool`, `str`, `None`, `JSONValue`, a `Literal`,
 `tuple[T, ...]` and `tuple[T1, T2]`, a union, a TypedDict,
 `Mapping[str, V]`, a `NewType` and a type alias. A TypedDict that
 contains anything else raises `TypeError`, naming the member and the

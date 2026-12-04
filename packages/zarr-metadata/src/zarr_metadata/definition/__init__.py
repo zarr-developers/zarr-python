@@ -165,7 +165,9 @@ members must be JSON shapes: `int`, `float`, `bool`, `str`, `None`,
 a TypedDict, `Mapping[str, V]`, a `NewType` and a type alias. A number's
 type may carry bounds, written with annotated-types and read the way
 pydantic reads them: `Gt`, `Ge`, `Lt`, `Le` and `Interval`, at most one
-from each side, at any depth. For example,
+from each side, at any depth. A `float` without bounds may be `NaN`,
+`Infinity` or `-Infinity`, so a rule that converts one to an integer
+checks it first. For example,
 `tuple[Annotated[int, Ge(1)], ...]` bounds each element. An integer's
 type may carry a step, `MultipleOf`, at most one. An array's or a
 string's type may bound its length with `MinLen`, `MaxLen` and `Len`, so
