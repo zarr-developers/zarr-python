@@ -251,14 +251,24 @@ class FsspecStore(Store):
 
         opts = storage_options or {}
         opts = {"asynchronous": True, **opts}
-        if urlparse(url).scheme in ("", "file", "local"):
-            # The local filesystem does not create parent directories on
-            # write by default, so a new store path fails with
-            # FileNotFoundError (#2808). Default auto_mkdir to True for
-            # local URLs, unless the caller set it explicitly.
-            opts.setdefault("auto_mkdir", True)
 
         fs, path = url_to_fs(url, **opts)
+        if (
+            not read_only
+            and path
+            and urlparse(url).scheme in ("", "file", "local")
+            and not opts.get("auto_mkdir")
+            and not getattr(fs, "auto_mkdir", False)
+            and not fs.exists(path)
+        ):
+            # The local filesystem does not create directories on write
+            # unless auto_mkdir is set, so a store at a new path only fails
+            # on the first write (#2808). Raise here instead, where the
+            # cause is clear.
+            raise FileNotFoundError(
+                f"{path} does not exist. Create the directory first, or pass "
+                "storage_options={'auto_mkdir': True} so it is created on write."
+            )
         if not fs.async_impl:
             fs = _make_async(fs)
 

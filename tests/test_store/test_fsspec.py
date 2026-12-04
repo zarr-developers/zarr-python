@@ -512,12 +512,23 @@ def test_wrap_sync_filesystem(tmp_path: pathlib.Path) -> None:
 )
 def test_wrap_sync_filesystem_new_store_path(tmp_path: pathlib.Path) -> None:
     # Regression for #2808: the store root does not exist yet, and the
-    # wrapped local filesystem does not create parent directories on write.
+    # wrapped local filesystem does not create parent directories on write,
+    # so from_url raises at creation instead of failing on the first write.
     from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
 
-    store = FsspecStore.from_url(f"file://{tmp_path}/new.zarr")
+    with pytest.raises(FileNotFoundError, match="does not exist") as excinfo:
+        FsspecStore.from_url(f"file://{tmp_path}/new.zarr")
+    assert "auto_mkdir" in str(excinfo.value)
+
+    # With auto_mkdir set, the same path is created on write as before.
+    store = FsspecStore.from_url(
+        f"file://{tmp_path}/new.zarr", storage_options={"auto_mkdir": True}
+    )
     assert isinstance(store.fs, AsyncFileSystemWrapper)
     array_roundtrip(store)
+
+    # A read-only store never writes, so a missing path is not an error.
+    FsspecStore.from_url(f"file://{tmp_path}/missing.zarr", read_only=True)
 
 
 @pytest.mark.skipif(
