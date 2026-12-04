@@ -950,21 +950,33 @@ def test_error_a_nested_envelope_s_problem_is_its_own_and_the_rules_are_asked() 
     ]
 
 
-@pytest.mark.parametrize("level", [math.nan, b"5"], ids=["nan", "bytes"])
-def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_that_is_not_json(
-    level: object,
-) -> None:
+def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_that_is_not_json() -> None:
     # The stack's rule reads each nested declaration's name. A nested
     # declaration that holds a value of no JSON type is refused at its
     # location, and the rule does not run: it would read a declaration that
-    # is not there. A non-finite number is user data, so the rule reads the
-    # declaration, and only its kind refuses it.
-    unread = {"name": "gzip", "configuration": {"level": level}}
-    declaration = {"name": "acme.stack", "configuration": {"codecs": [unread]}}
+    # is not there. So the bytes codec beside it is not reported.
+    unread = {"name": "gzip", "configuration": {"level": b"5"}}
+    declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}
     resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
-    assert [problem.loc for problem in found] == [
-        ("configuration", "codecs", 0, "configuration", "level")
+    assert _locs(found) == [
+        (("configuration", "codecs", 0, "configuration", "level"), "invalid_type")
+    ]
+
+
+def test_error_a_container_rule_is_asked_of_a_nested_declaration_holding_a_non_finite_number() -> (
+    None
+):
+    # A non-finite number is user data, so the nested declaration is JSON and
+    # the stack's rule runs: it refuses the bytes codec beside it. The
+    # nested codec's kind refuses its level.
+    unread = {"name": "gzip", "configuration": {"level": math.nan}}
+    declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [
+        (("configuration", "codecs", 1), "invalid_value"),
+        (("configuration", "codecs", 0, "configuration", "level"), "invalid_value"),
     ]
 
 
