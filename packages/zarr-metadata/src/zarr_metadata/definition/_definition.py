@@ -1884,12 +1884,12 @@ def _read(
         inside.extend(found_inside)
         inside.extend(_sized(placed, inner))
     # The rules may look up a nested declaration by its name, so they run only
-    # when every nested declaration has a name. Any other problem with a nested
-    # declaration belongs to that declaration and is reported at its location, as with
-    # a document's declarations. The declaration is accepted only when what it
-    # holds is JSON, so that it writes JSON.
+    # when every nested declaration is JSON and has a name (`_named`). Any
+    # other problem with a nested declaration belongs to that declaration and
+    # is reported at its location, as with a document's declarations. A
+    # nested declaration that is not JSON leaves this one not JSON either
+    # (`json` is `UNSET`), so it is refused.
     sound = _usable(found) and all(_named(declaration) for declaration in nested)
-    pure = all(_pure(inner) for inner in within.values())
     configuration = (
         cast(
             "Mapping[str, JSONValue]",
@@ -1904,7 +1904,7 @@ def _read(
             ruled(definition, lambda: definition.rules(read_only(configuration), within), at)
         )
     placed = _in_document(kind, loc, given is not None, own)
-    if configuration is None or json is UNSET or not pure or not _usable(placed):
+    if configuration is None or json is UNSET or not _usable(placed):
         refused = RefusedDeclaration(
             json=json, name=name, read_as=kind, definition=definition, nested=within
         )
@@ -1958,17 +1958,9 @@ def _named(declaration: _NestedDeclaration) -> bool:
 
 
 def _held(inner: ResolvedDeclaration[Any]) -> JSONValue:
-    """A nested declaration as the configuration that holds it shows it to its rules: as a document writes it. A declaration that is not JSON is never shown to a rule (see `_named`), so it is held as None only to keep the configuration a JSON value."""
+    """A nested declaration as the configuration that holds it shows it to its rules: as a document writes it. The rules run only when every nested declaration is JSON (see `_named`), so the None for one that is not is never shown to a rule: it is there only for the type."""
     written = document_json(inner)
     return None if written is UNSET else written
-
-
-def _pure(inner: ResolvedDeclaration[Any]) -> bool:
-    """Whether a nested declaration, as a document writes it, is JSON with every number finite, so the declaration that holds it can be accepted and write JSON. A declaration that was read is; one that was refused is checked, since it is kept as written."""
-    if not isinstance(inner, RefusedDeclaration):
-        return True
-    written = inner.json
-    return written is not UNSET and len(refine_json(written, ())[1]) == 0
 
 
 def _given(

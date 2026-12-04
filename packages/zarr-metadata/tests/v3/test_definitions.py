@@ -980,6 +980,22 @@ def test_error_a_container_rule_is_asked_of_a_nested_declaration_holding_a_non_f
     ]
 
 
+def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_whose_configuration_is_not_an_object() -> (
+    None
+):
+    # The stack's rule reads each nested declaration's name and
+    # configuration, so a nested declaration whose configuration is not an
+    # object keeps the rule from running: the bytes codec beside it is not
+    # reported.
+    declaration = {
+        "name": "acme.stack",
+        "configuration": {"codecs": [{"name": "gzip", "configuration": 5}, "bytes"]},
+    }
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [(("configuration", "codecs", 0, "configuration"), "invalid_type")]
+
+
 def test_error_a_container_rule_is_not_asked_of_a_malformed_nested_declaration() -> None:
     # The stack's rule reads each nested declaration's name. A nested declaration with no
     # name is reported at its location, and the rule does not run, as it
