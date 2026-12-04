@@ -1933,17 +1933,25 @@ def test_error_check_locates_a_value_that_is_not_json(
 
 
 @pytest.mark.parametrize(
-    "junk", [object(), b"x", {1: 2}], ids=["object", "bytes", "non-string-key"]
+    ("junk", "kind"),
+    [
+        (object(), "invalid_type"),
+        (b"x", "invalid_type"),
+        ({1: 2}, "invalid_type"),
+        (math.nan, "invalid_value"),
+    ],
+    ids=["object", "bytes", "non-string-key", "nan"],
 )
 def test_error_check_refuses_a_value_that_is_not_json_under_an_undeclared_key(
-    junk: object,
+    junk: object, kind: str
 ) -> None:
-    # The key is reported and left out, and what it holds is still checked.
+    # The key is reported and left out, and what it holds is still checked:
+    # no annotation says it may hold a number that is not finite.
     typed, problems = check({"level": 1, "junk": junk}, Options)
     assert typed is None
     assert [(problem.loc, problem.kind) for problem in problems] == [
         (("junk",), "unknown_key"),
-        (("junk",), "invalid_type"),
+        (("junk",), kind),
     ]
 
 

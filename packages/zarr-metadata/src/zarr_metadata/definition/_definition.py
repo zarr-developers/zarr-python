@@ -594,7 +594,7 @@ class _NestedDeclaration:
     """A declaration that the check found in a configuration or a document: its location, its kind, and its JSON.
 
     The checker returns this in place of the JSON wherever a declaration alias
-    appears. `_checked` collects each one and puts its JSON back. It is
+    appears. `_typed` collects each one, and its caller puts its JSON back. It is
     carried in the value instead of being recorded separately, so a union
     branch that did not match leaves nothing behind.
     """
@@ -740,14 +740,6 @@ def _declaring(shape: type) -> frozenset[str]:
         if meeting.met:
             held.add(key)
     return frozenset(held)
-
-
-def _checked(
-    shape: type, value: object, loc: Loc
-) -> tuple[object, Problems, tuple[_NestedDeclaration, ...]]:
-    """Check `value` as `shape`. Return the typed value (with each nested declaration restored as written), every problem, and the nested declarations in order."""
-    typed, found, nested = _typed(shape, value, loc)
-    return _put_back(typed, _as_written, nested), found, nested
 
 
 def _typed(
@@ -1783,11 +1775,7 @@ def _read(
         return RefusedDeclaration(
             json=data, name=name, read_as=kind, definition=definition
         ), missing
-    # A declaration that writes no configuration has the empty one, which
-    # the check above found its definition accepts. It is not in the input,
-    # so no rule of the input (such as its depth) applies to it.
-    empty: tuple[object, Problems, tuple[_NestedDeclaration, ...]] = ({}, (), ())
-    typed, found, nested = empty if given is None else _typed(definition.configuration, given, at)
+    typed, found, nested = _given(definition.configuration, given, at)
     # Read the nested declarations first, each one stack frame deeper, so the
     # rules see them as the scope read them. Each is put back as a document
     # writes it, so the configuration shows what was read, however each was
@@ -1882,6 +1870,21 @@ def _named(declaration: _NestedDeclaration) -> bool:
     return name is not None and len(malformed) == 0
 
 
+def _given(
+    shape: type, given: Mapping[str, object] | None, at: Loc
+) -> tuple[object, Problems, tuple[_NestedDeclaration, ...]]:
+    """`given`, the configuration a declaration writes at `at`, checked as `shape`, as `_typed` checks it.
+
+    A declaration that writes no configuration has the empty one, which its
+    caller has found the definition accepts. It is not in the input, so no
+    rule of the input (such as its depth) applies to it, and it is not
+    checked.
+    """
+    if given is None:
+        return {}, (), ()
+    return _typed(shape, given, at)
+
+
 def _read_carried(
     data: JSONValue,
     name: str,
@@ -1898,11 +1901,7 @@ def _read_carried(
     problem of the declaration. A configuration written next to the name must be
     empty, so each member in it is an undeclared key.
     """
-    _, beside, _ = _checked(
-        EmptyConfiguration,
-        {} if given is None else given,
-        kind._in_configuration(loc, ()),
-    )
+    _, beside, _ = _given(EmptyConfiguration, given, kind._in_configuration(loc, ()))
     # A name is a single token, so a part the definition does not declare is
     # a wrong value of the name, not an unknown key a reader may leave out.
     # The parts it does not declare are reported in one problem, by how the

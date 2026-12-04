@@ -11,7 +11,7 @@ from typing_extensions import TypedDict
 
 from zarr_metadata._common import UserJSONValue
 from zarr_metadata._json import JSON_DEPTH
-from zarr_metadata.definition import AcceptedDeclaration, resolve
+from zarr_metadata.definition import AcceptedDeclaration, RefusedDeclaration, resolve
 from zarr_metadata.model import ZarrV3ArrayMetadata, read_array_metadata_v3
 from zarr_metadata.v3._common import ZarrV3CodecDeclaration
 from zarr_metadata.v3.definition import (
@@ -172,11 +172,36 @@ def test_every_problem_in_a_document_is_reported(
         for problem in reading.problems
     }
     assert found == expected
-    if "acme.note" in doc:
-        assert "acme.note" in reading.extra_fields
+    # Each problem is reported once.
+    assert len({(problem.loc, problem.kind) for problem in reading.problems}) == len(
+        reading.problems
+    )
+    # A claimed extension field is placed by its definition, refused when it
+    # has a problem.
+    for key in ("acme.note", "acme.mix"):
+        if key in doc:
+            refused = any(loc[0] == key for loc, _ in expected)
+            assert isinstance(reading.extra_fields[key], RefusedDeclaration) is refused
 
 
-@pytest.mark.parametrize("declaration", ["uint8", {"name": "uint8"}], ids=["name", "object"])
+def test_error_a_configuration_refuses_a_declaration_in_it_that_is_not_json() -> None:
+    # Without a scope, as with one: the declaration is not JSON, and that is
+    # reported where it is not.
+    definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix, finite=False)
+    configuration, problems = definition.read_configuration(
+        _mix({"name": "bytes", "configuration": {"endian": math.nan}}, 1.5)
+    )
+    assert configuration is None
+    assert [(problem.loc, problem.kind) for problem in problems] == [
+        (("codec", "configuration", "endian"), "invalid_value")
+    ]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ["uint8", {"name": "uint8"}, "r16", {"name": "r16"}],
+    ids=["name", "object", "carried-name", "carried-object"],
+)
 def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
     declaration: object,
 ) -> None:
