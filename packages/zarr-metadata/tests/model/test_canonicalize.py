@@ -722,8 +722,9 @@ def test_v2_array_documents_canonicalize_to_one_document_exactly_when_equal(
         assert hash(simplest) == hash(model)
         assert simplest.context is model.context
         # A member that says what its absence says is left out.
-        assert _json_of(simplest).get("dimension_separator") != "."
-        assert _json_of(simplest).get("attributes") != {}
+        members = cast("Mapping[str, Any]", _json_of(simplest))
+        assert members.get("dimension_separator") != "."
+        assert members.get("attributes") != {}
         written = json_text(_json_of(simplest))
         assert json_text(_json_of(simplest.canonicalize())) == written
         assert ZarrV2ArrayMetadata.from_json(json.loads(written), context=_V2_CONTEXT) == model
