@@ -523,7 +523,9 @@ class ExtraFieldDefinition(Definition[C]):
     `finite` says whether every number in the member must be finite, as
     RFC 8259 JSON requires. A member that holds user data sets it to
     False: consolidated metadata holds node documents, whose attributes
-    may hold `NaN`, `Infinity` and `-Infinity`. A member that nothing
+    may hold `NaN`, `Infinity` and `-Infinity`. Even then, such a number
+    may stand only where the configuration's annotation is
+    `UserJSONValue`, as a node's attributes are. A member that nothing
     claims is not read, so like attributes it may hold any number.
 
     The spec lets every extension field carry `"must_understand": false`,
@@ -535,7 +537,7 @@ class ExtraFieldDefinition(Definition[C]):
     """
 
     finite: bool = True
-    """Whether every number in the member must be finite."""
+    """Whether every number in the member must be finite, even where the configuration says `UserJSONValue`."""
 
     spec_members: ClassVar[frozenset[str]] = frozenset()
     """The members the spec defines in a document this kind reads extra fields of, which are never extra fields."""

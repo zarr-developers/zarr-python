@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,8 +11,15 @@ from typing_extensions import TypedDict
 
 from zarr_metadata._common import UserJSONValue
 from zarr_metadata._json import JSON_DEPTH
+from zarr_metadata.definition import AcceptedDeclaration, resolve
 from zarr_metadata.model import ZarrV3ArrayMetadata, read_array_metadata_v3
-from zarr_metadata.v3.definition import CORE_CONTEXT, ArrayExtraFieldDefinition, ZarrV3Context
+from zarr_metadata.v3._common import ZarrV3CodecDeclaration
+from zarr_metadata.v3.definition import (
+    CORE_CONTEXT,
+    ArrayExtraFieldDefinition,
+    DataTypeDefinition,
+    ZarrV3Context,
+)
 
 if TYPE_CHECKING:
     from zarr_metadata._typed_json import Loc
@@ -32,13 +40,25 @@ class _Note(TypedDict, closed=True):
     must_understand: bool
 
 
+class _Mix(TypedDict, closed=True):
+    codec: ZarrV3CodecDeclaration
+    scale: float
+    note: UserJSONValue
+    must_understand: bool
+
+
 _NOTE_CONTEXT = CORE_CONTEXT.union(
     ZarrV3Context(
         array_extra_fields=[
-            ArrayExtraFieldDefinition(name="acme.note", configuration=_Note, finite=False)
+            ArrayExtraFieldDefinition(name="acme.note", configuration=_Note, finite=False),
+            ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix, finite=False),
         ]
     )
 )
+
+
+def _mix(codec: object, scale: object) -> dict[str, object]:
+    return {"codec": codec, "scale": scale, "note": math.nan, "must_understand": True}
 
 
 def _array(**members: object) -> dict[str, object]:
@@ -106,6 +126,29 @@ def _array(**members: object) -> dict[str, object]:
             _NOTE_CONTEXT,
             set(),
         ),
+        # A definition that allows user data allows a number that is not
+        # finite only where its configuration says `UserJSONValue`: not in a
+        # number, and not in a declaration it holds, which is reported where
+        # it is not JSON.
+        (
+            _array(**{"acme.mix": _mix({"name": "bytes"}, 1.5)}),
+            _NOTE_CONTEXT,
+            set(),
+        ),
+        (
+            _array(
+                **{
+                    "acme.mix": _mix(
+                        {"name": "bytes", "configuration": {"endian": math.nan}}, math.inf
+                    )
+                }
+            ),
+            _NOTE_CONTEXT,
+            {
+                (("acme.mix", "codec", "configuration", "endian"), "invalid_value"),
+                (("acme.mix", "scale"), "invalid_value"),
+            },
+        ),
     ],
     ids=[
         "non-json-codec",
@@ -113,6 +156,8 @@ def _array(**members: object) -> dict[str, object]:
         "bad-level-and-deep",
         "claimed-deep",
         "claimed-nan",
+        "user-data-where-annotated",
+        "not-finite-elsewhere",
     ],
 )
 def test_every_problem_in_a_document_is_reported(
@@ -129,3 +174,16 @@ def test_every_problem_in_a_document_is_reported(
     assert found == expected
     if "acme.note" in doc:
         assert "acme.note" in reading.extra_fields
+
+
+@pytest.mark.parametrize("declaration", ["uint8", {"name": "uint8"}], ids=["name", "object"])
+def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
+    declaration: object,
+) -> None:
+    # The empty configuration such a declaration has is not in the input,
+    # so it is not counted as a level below it.
+    resolved, problems = resolve(
+        declaration, DataTypeDefinition, CORE_CONTEXT, ("x",) * (JSON_DEPTH - 1)
+    )
+    assert problems == ()
+    assert isinstance(resolved, AcceptedDeclaration)

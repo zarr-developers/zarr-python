@@ -1932,6 +1932,21 @@ def test_error_check_locates_a_value_that_is_not_json(
     assert [(problem.loc, problem.kind) for problem in problems] == [(loc, kind)]
 
 
+@pytest.mark.parametrize(
+    "junk", [object(), b"x", {1: 2}], ids=["object", "bytes", "non-string-key"]
+)
+def test_error_check_refuses_a_value_that_is_not_json_under_an_undeclared_key(
+    junk: object,
+) -> None:
+    # The key is reported and left out, and what it holds is still checked.
+    typed, problems = check({"level": 1, "junk": junk}, Options)
+    assert typed is None
+    assert [(problem.loc, problem.kind) for problem in problems] == [
+        (("junk",), "unknown_key"),
+        (("junk",), "invalid_type"),
+    ]
+
+
 def test_error_check_refuses_null() -> None:
     # JSON null is valid JSON but not an object. Refining it gives `None`
     # with no problem, which would not be a usable result.

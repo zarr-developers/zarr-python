@@ -879,8 +879,19 @@ def _located(prefix: Loc, problems: Iterable[ValidationProblem]) -> Problems:
 
 
 def _envelope(declaration: _NestedDeclaration) -> Problems:
-    """The problems with a nested declaration's envelope, located at the declaration."""
+    """The problems with a nested declaration's envelope, located at the declaration; for a declaration that is not JSON, every reason it is not."""
+    if len(declaration.problems) != 0:
+        return declaration.problems
     return _located(declaration.loc, declaration.kind._envelope_problems(declaration.json))
+
+
+def _moved(declaration: _NestedDeclaration, loc: Loc) -> _NestedDeclaration:
+    """`declaration`, with it and the reasons it is not JSON located at `loc`."""
+    problems = tuple(
+        dataclasses.replace(each, loc=(*loc, *each.loc[len(declaration.loc) :]))
+        for each in declaration.problems
+    )
+    return dataclasses.replace(declaration, loc=loc, problems=problems)
 
 
 def _configuration_checked(
@@ -895,9 +906,8 @@ def _configuration_checked(
     member is an unknown key: it is reported and left out, and the value is
     still returned. This matches how the checker reports and leaves out a
     key that a closed TypedDict does not declare. A number that is not
-    finite is a problem unless `finite` is false, for a configuration that
-    holds user data; the TypedDict still decides where such a number may
-    be.
+    finite is a problem, except where the TypedDict says `UserJSONValue`
+    and `finite` is false, for a configuration that holds user data.
     """
     refined, problems = (refine_json if finite else refine_user_data)(value, loc)
     if len(problems) != 0:
@@ -1773,7 +1783,11 @@ def _read(
         return RefusedDeclaration(
             json=data, name=name, read_as=kind, definition=definition
         ), missing
-    typed, found, nested = _typed(definition.configuration, {} if given is None else given, at)
+    # A declaration that writes no configuration has the empty one, which
+    # the check above found its definition accepts. It is not in the input,
+    # so no rule of the input (such as its depth) applies to it.
+    empty: tuple[object, Problems, tuple[_NestedDeclaration, ...]] = ({}, (), ())
+    typed, found, nested = empty if given is None else _typed(definition.configuration, given, at)
     # Read the nested declarations first, each one stack frame deeper, so the
     # rules see them as the scope read them. Each is put back as a document
     # writes it, so the configuration shows what was read, however each was
@@ -1784,12 +1798,17 @@ def _read(
     inside: list[ValidationProblem] = []
     for declaration in nested:
         place = declaration.loc[len(at) :]
-        placed = dataclasses.replace(declaration, loc=kind._in_configuration(loc, place))
-        inside.extend(_envelope(placed))
-        inner, found_inside = _read(declaration.json, declaration.kind, context, placed.loc)
+        placed = _moved(declaration, kind._in_configuration(loc, place))
+        if len(placed.problems) != 0:
+            # Not JSON, so refused as a document's declarations are. It has
+            # no name `_named` reads, so no configuration is built from it.
+            inner, found_inside = resolve_refined(
+                placed.written, None, placed.problems, placed.kind, context, placed.loc
+            )
+        else:
+            inside.extend(_envelope(placed))
+            inner, found_inside = _read(placed.json, placed.kind, context, placed.loc)
         within[place] = inner
-        # The input was refined JSON, so the result is JSON, or a declaration
-        # refused for its contents, never for not being JSON.
         written[declaration.loc] = cast("JSONValue", document_json(inner))
         inside.extend(found_inside)
         inside.extend(_sized(placed, inner))

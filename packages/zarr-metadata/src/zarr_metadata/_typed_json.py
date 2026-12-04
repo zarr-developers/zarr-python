@@ -869,6 +869,10 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
                 continue
             if extra is None:
                 found.extend(problem((*loc, key), f"unexpected key {key!r}", "unknown_key"))
+                # Left out, and not read, so like an unclaimed extension
+                # field it may hold any number; a value that is not JSON in
+                # any other way is still a problem, whatever key holds it.
+                found.extend(refine_user_data(entry, (*loc, key))[1])
                 continue
             parsed[key], problems = extra(entry, (*loc, key))
             found.extend(problems)
