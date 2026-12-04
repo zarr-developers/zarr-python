@@ -114,11 +114,11 @@ def concurrent_iter[T: tuple[Any, ...], V](
     Tasks are returned in input order; callers that want completion order
     should wrap the result in `asyncio.as_completed`.
 
-    Every task is scheduled (via `ensure_future`) before this function
-    returns, not on first iteration of the result. That matters for callers
-    that await the returned tasks one at a time — without eager scheduling,
-    each coroutine would only start when individually awaited, serializing
-    the work and defeating the semaphore. It also makes the return type
+    Every task is scheduled before this function returns, not on first
+    iteration of the result. That matters for callers that await the
+    returned tasks one at a time — without eager scheduling, each coroutine
+    would only start when individually awaited, serializing the work and
+    defeating the semaphore. It also makes the return type
     honest (real `Task`s support `.cancel()`, `.done()`, callbacks) rather
     than bare coroutines.
 
@@ -126,6 +126,7 @@ def concurrent_iter[T: tuple[Any, ...], V](
     "Note that simply calling a coroutine will not schedule it to be executed:"
     """
     if limit is None:
+        # `func` may return any awaitable, which `create_task` would reject.
         return [asyncio.ensure_future(func(*item)) for item in items]
 
     sem = asyncio.Semaphore(limit)
@@ -134,7 +135,7 @@ def concurrent_iter[T: tuple[Any, ...], V](
         async with sem:
             return await func(*item)
 
-    return [asyncio.ensure_future(run(item)) for item in items]
+    return [asyncio.create_task(run(item)) for item in items]
 
 
 async def concurrent_map[T: tuple[Any, ...], V](

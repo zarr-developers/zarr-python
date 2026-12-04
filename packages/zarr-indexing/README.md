@@ -19,9 +19,12 @@ Key types:
   absolute domain, which every view keeps.
   composes a transform and returns a new view without reading data, and
   `result()` materializes it into owned system memory. `LazyArray(source)` uses
-  the basic reader; `from_numpy` selects `numpy_reader`, which currently uses
+  the basic reader; `from_zarr` also names dimensions as a Zarr v3 array does;
+  `from_numpy` selects `numpy_reader`, which currently uses
   the same slab-and-gather implementation. Device sources that refuse NumPy
   conversion need a custom reader to transfer values into the output buffer.
+- `iter_values`, `iter_filled` and `read_stacked` — read many views, loading each chunk
+  they share once
 - `Reader` — the explicit backend execution boundary: transforms say which
   values belong in the result, while readers say how a backend obtains them
 - `IndexDomain` — a rectangular region of integer coordinates
@@ -52,6 +55,7 @@ pip install zarr-indexing
 
 - [Lazy indexing a NumPy array](examples/lazy_indexing_numpy/README.md)
 - [Lazy indexing with Dask](examples/lazy_indexing_dask/README.md)
+- [Training on patches](examples/training_on_patches/README.md)
 
 ## Contributing
 
