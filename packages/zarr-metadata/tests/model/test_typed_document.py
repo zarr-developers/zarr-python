@@ -55,8 +55,8 @@ class _Mix(TypedDict, closed=True):
 _NOTE_CONTEXT = CORE_CONTEXT.union(
     ZarrV3Context(
         array_extra_fields=[
-            ArrayExtraFieldDefinition(name="acme.note", configuration=_Note, finite=False),
-            ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix, finite=False),
+            ArrayExtraFieldDefinition(name="acme.note", configuration=_Note),
+            ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix),
         ]
     )
 )
@@ -131,10 +131,9 @@ def _array(**members: object) -> dict[str, object]:
             _NOTE_CONTEXT,
             set(),
         ),
-        # A definition that allows user data allows a number that is not
-        # finite only where its configuration says `UserJSONValue`: not in a
-        # number, and not in a declaration it holds, which is reported where
-        # it is not JSON.
+        # A number that is not finite may stand only where the configuration
+        # says `UserJSONValue`: not in a number, and not in a declaration it
+        # holds, which is reported where it is not JSON.
         (
             _array(**{"acme.mix": _mix({"name": "bytes"}, 1.5)}),
             _NOTE_CONTEXT,
@@ -162,6 +161,13 @@ def _array(**members: object) -> dict[str, object]:
             _NOTE_CONTEXT,
             {(("acme.note", "x"), "unknown_key"), (("acme.note", "x"), "invalid_value")},
         ),
+        # A key that is not a string is reported by the configuration's
+        # checker, and refuses the member.
+        (
+            _array(**{"acme.note": {"note": 1, "must_understand": True, 5: 1}}),
+            _NOTE_CONTEXT,
+            {(("acme.note",), "invalid_type")},
+        ),
     ],
     ids=[
         "non-json-codec",
@@ -172,6 +178,7 @@ def _array(**members: object) -> dict[str, object]:
         "user-data-where-annotated",
         "not-finite-elsewhere",
         "not-finite-under-unknown-key",
+        "non-string-key-in-a-member",
     ],
 )
 def test_every_problem_in_a_document_is_reported(
@@ -201,7 +208,7 @@ def test_every_problem_in_a_document_is_reported(
 def test_error_a_configuration_refuses_a_declaration_in_it_that_is_not_json() -> None:
     # Without a scope, as with one: the declaration is not JSON, and that is
     # reported where it is not.
-    definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix, finite=False)
+    definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix)
     configuration, problems = definition.read_configuration(
         _mix({"name": "bytes", "configuration": {"endian": math.nan}}, 1.5)
     )
@@ -243,14 +250,34 @@ def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
         ),
         ({"foo": _deep(JSON_DEPTH - 2)}, [(("foo",), "unknown_key")]),
         ({"kind": math.inf}, [(("kind",), "invalid_value")]),
+        # What is not JSON does not keep either reader from reporting every
+        # other problem.
+        (
+            {"kind": "x", "foo": b"a"},
+            [(("foo",), "unknown_key"), (("foo",), "invalid_type"), (("kind",), "invalid_value")],
+        ),
+        ({"foo": {1: 2}}, [(("foo",), "unknown_key"), (("foo",), "invalid_type")]),
+        (
+            {"foo": _deep(JSON_DEPTH - 1)},
+            [(("foo",), "unknown_key"), (("foo", 0), "invalid_value")],
+        ),
     ],
-    ids=["nan", "two-keys", "deepest", "kind-not-finite"],
+    ids=[
+        "nan",
+        "two-keys",
+        "deepest",
+        "kind-not-finite",
+        "not-json-beside-a-wrong-value",
+        "non-string-key",
+        "past-the-levels",
+    ],
 )
 def test_error_a_consolidated_envelope_refines_a_member_it_leaves_out(
     extra: dict[str, object], expected: list[tuple[Loc, str]]
 ) -> None:
     # Read alone or in its group, the envelope reports the same problems,
-    # in the same order, and counts depth from the root of the group.
+    # in the same order, and counts depth from the root of the group. A
+    # problem past the levels is compared by where it starts.
     array = json.loads(json.dumps(ZarrV3ArrayMetadata.create_default(shape=(4,)).to_json()))
     envelope = {"kind": "inline", "must_understand": False, "metadata": {"x": array}, **extra}
     group = {
@@ -261,8 +288,8 @@ def test_error_a_consolidated_envelope_refines_a_member_it_leaves_out(
     }
     alone = read_consolidated_metadata_v3(envelope).problems
     in_group = read_group_metadata_v3(group).problems
-    assert [(problem.loc, problem.kind) for problem in alone] == expected
-    assert [(problem.loc, problem.kind) for problem in in_group] == [
+    assert [(problem.loc[:2], problem.kind) for problem in alone] == expected
+    assert [(problem.loc[:3], problem.kind) for problem in in_group] == [
         (("consolidated_metadata", *loc), kind) for loc, kind in expected
     ]
 

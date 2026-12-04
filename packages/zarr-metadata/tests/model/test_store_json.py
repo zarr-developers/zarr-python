@@ -252,12 +252,10 @@ _REFUSED: dict[str, _Refused] = {
             "zarr.json",
             {
                 **_ARRAY,
-                "codecs": [
-                    {"name": "bytes", "configuration": {"endian": "little", "scale": math.inf}}
-                ],
+                "codecs": [{"name": "bytes", "configuration": {"endian": math.inf}}],
             },
         ),
-        ("codecs", 0, "configuration", "scale"),
+        ("codecs", 0, "configuration", "endian"),
     ),
     # A group does not read the documents its consolidated metadata lists;
     # reading them finds the number.

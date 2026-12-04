@@ -292,9 +292,26 @@ class Definition(Generic[C]):
     @classmethod
     def _refined(
         cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | None, Problems]:
-        """`data`, a declaration of this kind at `loc`, refined to JSON before it is read, with every reason it is not JSON. `definition` is the definition that claims the declaration, if any. By default every number must be finite, as RFC 8259 requires."""
-        return refine_json(data, loc)
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        """`data`, a declaration of this kind at `loc`, as the JSON a reading of it holds (`UNSET` when it is not JSON), and every problem that keeps a definition from reading it at all. `definition` is the definition that claims the declaration, if any.
+
+        By default nothing keeps a declaration from being read, and it is
+        refined as user data, so a number need not be finite. What it may
+        hold is decided by the checks that read it, each by its annotation:
+        its envelope's, then its definition's configuration, or `_unread`
+        when nothing claims it. Each runs on the declaration as written
+        when it is not JSON, so every problem is reported.
+        """
+        refined, found = refine_user_data(data, loc)
+        return (UNSET if len(found) != 0 else refined), ()
+
+    @classmethod
+    def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+        """Every problem of `data`, a declaration of this kind at `loc` that no definition reads, beyond its envelope's: its configuration must be JSON, every number finite, as `JSONValue` says. `json` is the declaration as `_refined` refined it."""
+        given = cls._named_configuration(data)[1]
+        if given is None:
+            return ()
+        return _in_document(cls, loc, True, refine_json(given, cls._in_configuration(loc, ()))[1])
 
     @classmethod
     def _undeclared_parts(cls, family: str, name: str, keys: Sequence[str]) -> str:
@@ -374,10 +391,6 @@ class Definition(Generic[C]):
         """A description of what is wrong with the attributes a kind adds; None if nothing is wrong, or if the kind adds no attributes."""
         return None
 
-    def _finite_numbers(self) -> bool:
-        """Whether every number in a configuration this definition reads must be finite, as RFC 8259 requires. A kind whose configuration may hold user data overrides this."""
-        return True
-
     @property
     def requires_configuration(self) -> bool:
         """Whether a document must include a configuration, meaning the TypedDict has a required key."""
@@ -390,9 +403,7 @@ class Definition(Generic[C]):
         method also checks the envelope of each declaration that a
         member holds.
         """
-        configuration, problems = _configuration_checked(
-            value, self.configuration, loc, finite=self._finite_numbers()
-        )
+        configuration, problems = _configuration_checked(value, self.configuration, loc)
         return configuration, with_input(problems, value, loc)
 
     def read_configuration(self, value: object, loc: Loc = ()) -> tuple[C | None, Problems]:
@@ -601,25 +612,25 @@ class _NestedDeclaration:
 
     loc: Loc
     kind: type[Definition[Any]]
-    json: JSONValue
-    """The declaration refined as JSON; None when it is not JSON."""
+    json: JSONValue | UNSET
+    """The declaration as JSON, as its kind refines it (`_refined`); `UNSET` when it is not JSON."""
     alias: TypeAliasType
     """Whether the member that holds it accepts only codecs of static size."""
     written: object
     """The declaration as written."""
     problems: Problems
-    """Every reason the declaration is not JSON, located in the input."""
+    """Every problem that keeps a definition from reading the declaration at all, as its kind finds them (`_refined`), located in the input."""
 
 
 class _DeclarationParser:
-    """The parser of a member that holds a declaration: it refines the declaration where it sits and passes it on, with every reason it is not JSON. The declaration itself is never a problem of the member's type: whoever reads it (`check` without a scope, `resolve` with one) checks the envelope and maps the name to a definition, and refuses one that is not JSON."""
+    """The parser of a member that holds a declaration: it refines the declaration where it sits, as its kind refines declarations, and passes it on. The declaration itself is never a problem of the member's type: whoever reads it (`check` without a scope, `resolve` with one) checks it and reports what it finds."""
 
     def __init__(self, kind: type[Definition[Any]], alias: TypeAliasType) -> None:
         self.kind = kind
         self.alias = alias
 
     def __call__(self, value: object, loc: Loc) -> Parsed:
-        refined, found = refine_json(value, loc)
+        refined, found = self.kind._refined(value, loc, None)
         return _NestedDeclaration(loc, self.kind, refined, self.alias, value, found), ()
 
 
@@ -768,14 +779,14 @@ def _collect(value: object, nested: list[_NestedDeclaration]) -> None:
 
 
 def _as_written(declaration: _NestedDeclaration) -> JSONValue:
-    """A nested declaration restored as it was written."""
-    return declaration.json
+    """A nested declaration restored as it was written: None when it is not JSON, which reading it reports."""
+    return None if declaration.json is UNSET else declaration.json
 
 
 def _envelope_keys_only(declaration: _NestedDeclaration) -> JSONValue:
     """A nested declaration restored as it was written, except for the members its envelope TypedDict does not declare. Those are reported and left out, in the same way the checker leaves out a key that a closed TypedDict does not declare."""
     if not isinstance(declaration.json, Mapping):
-        return declaration.json
+        return _as_written(declaration)
     envelope = cast("Mapping[str, JSONValue]", declaration.json)
     return {key: value for key, value in envelope.items() if key in ENVELOPE_KEYS}
 
@@ -870,11 +881,24 @@ def _located(prefix: Loc, problems: Iterable[ValidationProblem]) -> Problems:
     return tuple(dataclasses.replace(each, loc=(*prefix, *each.loc)) for each in found)
 
 
+def _as_read(declaration: _NestedDeclaration) -> object:
+    """A nested declaration as it is read: its JSON, or as written when it is not JSON."""
+    return declaration.written if declaration.json is UNSET else declaration.json
+
+
 def _envelope(declaration: _NestedDeclaration) -> Problems:
-    """The problems with a nested declaration's envelope, located at the declaration; for a declaration that is not JSON, every reason it is not."""
+    """The problems with a nested declaration's envelope, located at the declaration; for a declaration its kind does not read at all, the problems that keep it from being read."""
     if len(declaration.problems) != 0:
         return declaration.problems
-    return _located(declaration.loc, declaration.kind._envelope_problems(declaration.json))
+    return _located(declaration.loc, declaration.kind._envelope_problems(_as_read(declaration)))
+
+
+def _unread_problems(declaration: _NestedDeclaration) -> Problems:
+    """Every problem with a nested declaration that no scope reads: its envelope's, and its configuration's as its kind checks an unread one (`_unread`)."""
+    if len(declaration.problems) != 0:
+        return declaration.problems
+    unread = declaration.kind._unread(_as_read(declaration), declaration.json, declaration.loc)
+    return (*_envelope(declaration), *unread)
 
 
 def _moved(declaration: _NestedDeclaration, loc: Loc) -> _NestedDeclaration:
@@ -887,7 +911,7 @@ def _moved(declaration: _NestedDeclaration, loc: Loc) -> _NestedDeclaration:
 
 
 def _configuration_checked(
-    value: object, shape: type[T], loc: Loc = (), *, finite: bool = True
+    value: object, shape: type[T], loc: Loc = ()
 ) -> tuple[T | None, Problems]:
     """Check `value` as `shape`, as `typed_json.check` does, and check the envelope of each nested declaration.
 
@@ -897,15 +921,18 @@ def _configuration_checked(
     is a problem of the configuration, and no value is returned. An extra
     member is an unknown key: it is reported and left out, and the value is
     still returned. This matches how the checker reports and leaves out a
-    key that a closed TypedDict does not declare. A number that is not
-    finite is a problem, except where the TypedDict says `UserJSONValue`
-    and `finite` is false, for a configuration that holds user data.
+    key that a closed TypedDict does not declare. The check refines `value`
+    as it goes, so a part that is not JSON is reported where it sits,
+    beside every other problem, and a number that is not finite is a
+    problem except where the TypedDict says `UserJSONValue`. No scope reads
+    a nested declaration here, so its configuration is checked as an unread
+    one (`_unread`).
     """
-    refined, problems = (refine_json if finite else refine_user_data)(value, loc)
-    if len(problems) != 0:
-        return None, problems
-    typed, found, nested = _typed(shape, refined, loc)
-    problems = (*found, *(problem for declaration in nested for problem in _envelope(declaration)))
+    typed, found, nested = _typed(shape, value, loc)
+    problems = (
+        *found,
+        *(problem for declaration in nested for problem in _unread_problems(declaration)),
+    )
     if not _usable(problems):
         return None, problems
     return cast("T", _put_back(typed, _envelope_keys_only, nested)), problems
@@ -981,8 +1008,8 @@ def read_found(
 ) -> tuple[ResolvedDeclaration[Any], Problems]:
     """Read `declaration`, which `typed_document` found in a document at `at`, in `context`, as `resolve` reads it, and check that the member's alias admits the definition that read it. The problems are located in the document.
 
-    `typed_document` refined the declaration as JSON, which is how its
-    kind refines declarations, so it is read without being refined again.
+    `typed_document` refined the declaration as its kind refines
+    declarations, so it is read without being refined again.
     """
     resolved, found = resolve_refined(
         declaration.written,
@@ -1193,7 +1220,7 @@ class RefusedDeclaration(Generic[D]):
     """A declaration that could not be read: it is not a declaration at all, not JSON, or rejected by the definition that claims its name. Its problems explain why."""
 
     json: JSONValue | UNSET
-    """The declaration as written, refined (arrays as tuples). `UNSET` when it is not JSON, which no document can contain."""
+    """The declaration as written, refined as user data (arrays as tuples, any number). `UNSET` when it is not JSON even so, which no document can contain."""
     name: str | None
     """The name the declaration is written with; None when it has no name."""
     read_as: type[Definition[Any]]
@@ -1703,18 +1730,20 @@ def described(context: object) -> str:
 
 def resolve_refined(
     data: object,
-    refined: JSONValue | None,
+    refined: JSONValue | UNSET,
     problems: Problems,
     kind: type[D],
     context: Context,
     loc: Loc = (),
 ) -> tuple[ResolvedDeclaration[D], Problems]:
-    """`resolve` for `data` that the caller has already refined. `refined` and `problems` are the result of `refine_json(data, loc)`.
+    """`resolve` for `data` that the caller has already refined, as the kind's `_refined` does: `refined` is its JSON (`UNSET` when it is not JSON), and `problems` every problem that keeps a definition from reading it at all.
 
     This is for a reader that refines a document's members once and keeps
     the result (the document a model holds is built from it), instead of
-    refining each declaration again here. `problems` shows whether `data` is
-    JSON. If it contains any problems, `refined` is not used.
+    refining each declaration again here. When `problems` holds any, the
+    declaration is refused with them and `refined` is not used. Otherwise it
+    is read: as JSON when `refined` holds it, else as written, so that each
+    check reports what it finds and the declaration is refused.
     """
     asked = as_kind(kind)
     _check_format(asked, context)
@@ -1729,51 +1758,58 @@ def resolve_refined(
         refused = RefusedDeclaration(json=UNSET, name=name, read_as=asked, definition=claimant)
         found = problems if bad is None else (bad, *problems)
         return cast("ResolvedDeclaration[D]", refused), with_input(found, data, loc)
-    resolved, found = _resolve_declaration(refined, asked, context, loc)
+    resolved, found = _resolve_declaration(data, refined, asked, context, loc)
     return cast("ResolvedDeclaration[D]", resolved), with_input(found, data, loc)
 
 
 def _resolve_declaration(
-    data: JSONValue, kind: type[Definition[Any]], context: Context, loc: Loc
+    data: object, json: JSONValue | UNSET, kind: type[Definition[Any]], context: Context, loc: Loc
 ) -> tuple[ResolvedDeclaration[Definition[Any]], Problems]:
-    """Check the envelope of a refined declaration, then read the declaration.
+    """Check the envelope of a declaration, then read the declaration: `json` is its JSON, or `UNSET` when it is not JSON, and it is then checked as written, `data`.
 
     The result of the reading depends only on the configuration. An extra
     member or a `must_understand` of `false` does not affect the
     configuration, so it is reported alongside the declaration that was read,
     and later layers can still check that declaration.
     """
-    envelope = _located(loc, kind._envelope_problems(data))
-    resolved, found = _read(data, kind, context, loc)
+    read = data if json is UNSET else json
+    envelope = _located(loc, kind._envelope_problems(read))
+    resolved, found = _read(read, json, kind, context, loc)
     return resolved, (*envelope, *found)
 
 
 def _read(
-    data: JSONValue, kind: type[Definition[Any]], context: Context, loc: Loc
+    data: object, json: JSONValue | UNSET, kind: type[Definition[Any]], context: Context, loc: Loc
 ) -> tuple[ResolvedDeclaration[Definition[Any]], Problems]:
+    """Read `data`, a declaration of `kind` at `loc` whose envelope its caller checks: its JSON, `json`, or as written when that is `UNSET`. A declaration that is not JSON is refused, with what its checks find."""
     name, given, malformed = kind._named_configuration(data)
     if name is None:
-        return RefusedDeclaration(json=data, name=None, read_as=kind), ()
+        return RefusedDeclaration(json=json, name=None, read_as=kind), ()
     if not kind._well_named(name):
         # The envelope check that every reader runs first reports this. No
-        # definition is looked up for the name.
-        return RefusedDeclaration(json=data, name=name, read_as=kind), ()
+        # definition is looked up for the name, so its configuration is
+        # checked as an unread one.
+        unread = kind._unread(data, json, loc)
+        return RefusedDeclaration(json=json, name=name, read_as=kind), unread
     definition = context.claimant(kind, name)
     if len(malformed) != 0:
         # The configuration is not an object, which the envelope problems
         # report. The name still determines which definition claims the
         # declaration.
-        return RefusedDeclaration(json=data, name=name, read_as=kind, definition=definition), ()
+        return RefusedDeclaration(json=json, name=name, read_as=kind, definition=definition), ()
     if definition is None:
-        return UnclaimedDeclaration(json=data, name=name, read_as=kind), ()
+        unread = kind._unread(data, json, loc)
+        if json is UNSET or len(unread) != 0:
+            return RefusedDeclaration(json=json, name=name, read_as=kind), unread
+        return UnclaimedDeclaration(json=json, name=name, read_as=kind), ()
     _, carried = kind._filed_under(name)
     if carried is not None:
-        return _read_carried(data, name, kind, definition, given, carried, loc)
+        return _read_carried(data, json, name, kind, definition, given, carried, loc)
     at = kind._in_configuration(loc, ())
     if given is None and definition.requires_configuration:
         missing = problem(at, f"{name!r} requires a configuration", "missing_key")
         return RefusedDeclaration(
-            json=data, name=name, read_as=kind, definition=definition
+            json=json, name=name, read_as=kind, definition=definition
         ), missing
     typed, found, nested = _given(definition.configuration, given, at)
     # Read the nested declarations first, each one stack frame deeper, so the
@@ -1795,7 +1831,9 @@ def _read(
             )
         else:
             inside.extend(_envelope(placed))
-            inner, found_inside = _read(placed.json, placed.kind, context, placed.loc)
+            inner, found_inside = _read(
+                _as_read(placed), placed.json, placed.kind, context, placed.loc
+            )
         within[place] = inner
         written[declaration.loc] = cast("JSONValue", document_json(inner))
         inside.extend(found_inside)
@@ -1819,13 +1857,13 @@ def _read(
             ruled(definition, lambda: definition.rules(read_only(configuration), within), at)
         )
     placed = _in_document(kind, loc, given is not None, own)
-    if configuration is None or not _usable(placed):
+    if configuration is None or json is UNSET or not _usable(placed):
         refused = RefusedDeclaration(
-            json=data, name=name, read_as=kind, definition=definition, nested=within
+            json=json, name=name, read_as=kind, definition=definition, nested=within
         )
         return refused, (*placed, *inside)
     read = AcceptedDeclaration(
-        json=data, name=name, definition=definition, configuration=configuration, nested=within
+        json=json, name=name, definition=definition, configuration=configuration, nested=within
     )
     return read, (*placed, *inside)
 
@@ -1886,7 +1924,8 @@ def _given(
 
 
 def _read_carried(
-    data: JSONValue,
+    data: object,
+    json: JSONValue | UNSET,
     name: str,
     kind: type[Definition[Any]],
     definition: Definition[Any],
@@ -1937,11 +1976,17 @@ def _read_carried(
         message = kind._undeclared_parts(definition.name, name, undeclared)
         problems = (*problems, ValidationProblem(loc, message, "invalid_value"))
     # Any problem with the encoded configuration refuses the declaration.
-    if configuration is None or not _usable(beside) or len(judged) != 0 or len(undeclared) != 0:
-        refused = RefusedDeclaration(json=data, name=name, read_as=kind, definition=definition)
+    if (
+        json is UNSET
+        or configuration is None
+        or not _usable(beside)
+        or len(judged) != 0
+        or len(undeclared) != 0
+    ):
+        refused = RefusedDeclaration(json=json, name=name, read_as=kind, definition=definition)
         return refused, problems
     return AcceptedDeclaration(
-        json=data, name=name, definition=definition, configuration=configuration
+        json=json, name=name, definition=definition, configuration=configuration
     ), problems
 
 

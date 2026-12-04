@@ -21,7 +21,7 @@ from zarr_metadata import (
     JSONValue,
     ValidationProblem,
 )
-from zarr_metadata._json import refine_json
+from zarr_metadata._json import is_object, refine_json
 from zarr_metadata.definition import (
     AcceptedDeclaration,
     Context,
@@ -860,16 +860,31 @@ def test_error_null_is_not_a_declaration() -> None:
     assert (configuration, _locs(found)) == (None, [((), "invalid_type")])
 
 
-def test_error_a_value_that_is_not_json() -> None:
-    # The JSON is stored as `UNSET`, because no document can hold a value
-    # that is not JSON. Its name still identifies the definition that claims it.
+@pytest.mark.parametrize("level", [math.nan, b"9"], ids=["not-finite", "bytes"])
+def test_error_a_value_that_is_not_json(level: object) -> None:
+    # Its name still identifies the definition that claims it, which
+    # reports where the value is not JSON. A number that is not finite is
+    # user data, so the refusal holds the declaration as written; anything
+    # else that is not JSON is stored as `UNSET`, because no document can
+    # hold it.
     resolved, found = resolve(
-        {"name": "gzip", "configuration": {"level": math.nan}}, CodecDefinition, CONTEXT
+        {"name": "gzip", "configuration": {"level": level}}, CodecDefinition, CONTEXT
     )
-    assert resolved == RefusedDeclaration(
-        json=UNSET, name="gzip", read_as=CodecDefinition, definition=GZIP_CODEC
-    )
-    assert _locs(found) == [(("configuration", "level"), "invalid_value")]
+    assert isinstance(resolved, RefusedDeclaration)
+    assert (resolved.name, resolved.definition) == ("gzip", GZIP_CODEC)
+    held = resolved.json
+    if isinstance(level, float):
+        assert is_object(held)
+        configuration = held["configuration"]
+        assert is_object(configuration)
+        assert (held["name"], set(held), math.isnan(cast("float", configuration["level"]))) == (
+            "gzip",
+            {"name", "configuration"},
+            True,
+        )
+    else:
+        assert held is UNSET
+    assert [loc for loc, _ in _locs(found)] == [("configuration", "level")]
 
 
 def test_error_a_value_that_is_not_a_declaration() -> None:

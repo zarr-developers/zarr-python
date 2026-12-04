@@ -2721,12 +2721,10 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
             "holds here, as sys.get_int_max_str_digits bounds it"
         ),
     )
-    (problem,) = resolve(
-        {"name": "gzip", 10**5000: 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
-    )[1]
-    assert problem.message == (
-        f"non-string key an integer of {(10**5000).bit_length()} bits in JSON object"
-    )
+    problem = resolve({"name": "gzip", 10**5000: 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)[
+        1
+    ][0]
+    assert problem.message == f"non-string key an integer of {(10**5000).bit_length()} bits"
     # When such an integer is inside a container (JSON or not) or a key, the
     # message says the interpreter will not write the value.
     for held in ([10**5000], [10**5000, object()]):
@@ -2735,12 +2733,10 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
         assert (
             problem.message == "expected 2, got a value of type list the interpreter will not write"
         )
-    (problem,) = resolve(
+    problem = resolve(
         {"name": "gzip", (10**5000,): 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
-    )[1]
-    assert problem.message == (
-        "non-string key a value of type tuple the interpreter will not write in JSON object"
-    )
+    )[1][0]
+    assert problem.message == "non-string key a value of type tuple the interpreter will not write"
     # The same applies to a value that `refine_json` reports as not JSON at
     # all: a set holding such an integer.
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "attributes": {"a": {10**5000}}}

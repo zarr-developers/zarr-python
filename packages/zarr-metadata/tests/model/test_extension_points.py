@@ -196,9 +196,9 @@ def test_error_an_envelope_is_judged_once() -> None:
     ] == [(("codecs", 1, "must_understand"), "invalid_value")]
 
 
-def test_error_a_declaration_that_is_not_json_is_not_read() -> None:
-    # The JSON check runs first. The NaN is reported, and the configuration
-    # next to it is not read.
+def test_error_a_declaration_that_is_not_json_is_still_read() -> None:
+    # The NaN is reported where it sits, and the configuration next to it is
+    # still read, so its problem is reported too.
     document = _document(
         codecs=[
             BYTES,
@@ -207,4 +207,7 @@ def test_error_a_declaration_that_is_not_json_is_not_read() -> None:
     )
     assert [
         (problem.loc, problem.kind) for problem in read_array_metadata_v3(document).problems
-    ] == [(("codecs", 1, "must_understand"), "invalid_value")]
+    ] == [
+        (("codecs", 1, "must_understand"), "invalid_value"),
+        (("codecs", 1, "configuration", "level"), "invalid_value"),
+    ]

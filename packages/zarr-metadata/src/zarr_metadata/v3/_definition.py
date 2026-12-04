@@ -520,13 +520,11 @@ class ExtraFieldDefinition(Definition[C]):
     lists it in `must_understand_fields` unless it says
     `"must_understand": false`.
 
-    `finite` says whether every number in the member must be finite, as
-    RFC 8259 JSON requires. A member that holds user data sets it to
-    False: consolidated metadata holds node documents, whose attributes
-    may hold `NaN`, `Infinity` and `-Infinity`. Even then, such a number
-    may stand only where the configuration's annotation is
-    `UserJSONValue`, as a node's attributes are. A member that nothing
-    claims is not read, so like attributes it may hold any number.
+    A number that is not finite may stand only where the configuration's
+    annotation is `UserJSONValue`, as a node's attributes are: consolidated
+    metadata holds node documents, whose attributes may hold `NaN`,
+    `Infinity` and `-Infinity`. A member that nothing claims is not read,
+    so like attributes it may hold any number.
 
     The spec lets every extension field carry `"must_understand": false`,
     which tells a reader that does not understand the member that it may
@@ -536,19 +534,10 @@ class ExtraFieldDefinition(Definition[C]):
     definition named after one is refused too.
     """
 
-    finite: bool = True
-    """Whether every number in the member must be finite, even where the configuration says `UserJSONValue`."""
-
     spec_members: ClassVar[frozenset[str]] = frozenset()
     """The members the spec defines in a document this kind reads extra fields of, which are never extra fields."""
 
-    def _finite_numbers(self) -> bool:
-        return self.finite
-
     def _refusal(self) -> str | None:
-        finite = cast("object", self.finite)
-        if not isinstance(finite, bool):
-            return f"{self.name!r}: finite is a boolean, got {finite!r}"
         if not is_typeddict(self.configuration):
             return None
         try:
@@ -582,7 +571,7 @@ class ExtraFieldDefinition(Definition[C]):
     ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
         # A member whose value is not an object has no configuration. Only
         # a definition that claims the member reads it, and `_refined`
-        # refuses such a value then.
+        # keeps it from being read then.
         if not is_object(value) or len(value) != 1:
             return None, None, ()
         ((name, configuration),) = value.items()
@@ -590,7 +579,9 @@ class ExtraFieldDefinition(Definition[C]):
             return None, None, ()
         if not is_object(configuration):
             return name, None, ()
-        return name, {key: item for key, item in configuration.items() if isinstance(key, str)}, ()
+        # Passed on as written, so the configuration's checker reports a key
+        # that is not a string, as for any declaration.
+        return name, cast("Mapping[str, object]", configuration), ()
 
     @classmethod
     def _envelope_problems(cls, value: object) -> Problems:
@@ -607,23 +598,31 @@ class ExtraFieldDefinition(Definition[C]):
     @classmethod
     def _refined(
         cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | None, Problems]:
-        # The member's value is at the member's location, `loc`. A member
-        # nothing claims is not read, so like attributes it is user data.
-        # A claimed member is user data when its definition says so, and
-        # its value must be an object.
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        # The member's value is at the member's location, `loc`, and is
+        # refined as user data: the checks that read it decide what it may
+        # hold. A claimed member's value must be an object, or no
+        # definition can read it.
         name = cls._named_configuration(data)[0]
         if name is None or not is_object(data):
-            return refine_json(data, loc)
+            refined, found = refine_user_data(data, loc)
+            return (UNSET if len(found) != 0 else refined), ()
         if definition is not None and not is_object(data[name]):
-            return None, (ValidationProblem(loc, "expected an object", "invalid_type"),)
-        refine = (
-            refine_json
-            if isinstance(definition, ExtraFieldDefinition) and definition.finite
-            else refine_user_data
-        )
-        value, problems = refine(data[name], loc)
-        return (None if len(problems) != 0 else {name: value}), problems
+            return UNSET, (ValidationProblem(loc, "expected an object", "invalid_type"),)
+        value, found = refine_user_data(data[name], loc)
+        return (UNSET if len(found) != 0 else {name: value}), ()
+
+    @classmethod
+    def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+        # A member nothing claims is user data, like attributes: it need
+        # only be JSON, with any number, which `_refined` found it is
+        # unless `json` is `UNSET`.
+        if json is not UNSET:
+            return ()
+        name = cls._named_configuration(data)[0]
+        if name is None or not is_object(data):
+            return ()
+        return refine_user_data(data[name], loc)[1]
 
     @classmethod
     def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:

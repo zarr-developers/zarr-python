@@ -6,11 +6,12 @@ kind of another format (the v2 kinds) overrides each method that uses it.
 
 import functools
 import re
+from collections.abc import Mapping
 from typing import Final
 
 from zarr_metadata._common import JSONValue, ZarrV3NamedConfigJSON
 from zarr_metadata._json import ValidationProblem, is_object, shown
-from zarr_metadata._typed_json import Loc, Parsed, Parser, parser
+from zarr_metadata._typed_json import Loc, Parsed, Parser, parser, problem
 
 ENVELOPE_KEYS: frozenset[str] = frozenset({"name", "configuration", "must_understand"})
 """The keys a declaration's envelope declares. Any other key is an unknown key."""
@@ -61,14 +62,16 @@ def name_problem(name: str, at: tuple[str | int, ...]) -> ValidationProblem | No
 
 
 def _opaque(annotation: object) -> Parser | None:
-    """The leaf the envelope's checker uses: a value annotated `JSONValue` inside the envelope (a configuration member) is passed on unread. The definition that reads the configuration checks it, so the envelope check walks only the envelope."""
-    if annotation is JSONValue:
-        return _passed_on
+    """The leaf the envelope's checker uses: the configuration, once found to be an object, is passed on unread. Whoever reads the configuration checks its keys and values (its definition, or the kind's check of an unread one), so the envelope check walks only the envelope and reports nothing twice."""
+    if annotation == Mapping[str, JSONValue]:
+        return _an_object
     return None
 
 
-def _passed_on(value: object, loc: Loc) -> Parsed:
-    return value, ()
+def _an_object(value: object, loc: Loc) -> Parsed:
+    if is_object(value):
+        return value, ()
+    return value, problem(loc, f"expected an object, got {shown(value)}")
 
 
 _ENVELOPE: Final[Parser] = parser(str | ZarrV3NamedConfigJSON, _opaque)
