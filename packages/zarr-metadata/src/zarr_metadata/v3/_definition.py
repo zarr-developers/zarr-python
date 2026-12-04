@@ -430,7 +430,8 @@ class ArrayCodecDefinition(CodecDefinition[C]):
     `chunk_canonical` can: it receives the configuration, the nested
     declarations as the scope read them, and the chunk, and returns the
     simplest configuration that means the same for that chunk. It is
-    called only for a codec that the chunk rules found no problem with.
+    called only for a codec that the chunk rules found no problem with,
+    and that holds no refused declaration at any depth.
     It simplifies only the codec's own members, and it must keep each
     nested declaration as it is, because each codec of a pipeline the
     codec contains is simplified for the chunk it receives in turn. What

@@ -390,7 +390,7 @@ def codec_for_chunk(stage: Stage) -> ResolvedDeclaration[CodecDefinition[Any]]:
 def _for_chunk(
     codec: AcceptedDeclaration[CodecDefinition[Any]], chunk: Chunk | None
 ) -> Mapping[str, JSONValue] | None:
-    """The configuration of `codec` as its definition's `chunk_canonical` simplifies it for `chunk`, checked; None when nothing is simplified, or when the codec holds a refused declaration.
+    """The configuration of `codec` as its definition's `chunk_canonical` simplifies it for `chunk`, checked; None when `chunk_canonical` is not asked or simplifies nothing.
 
     `chunk_canonical` receives the configuration as the definition's
     `canonical` spells it. So every spelling that `canonical` reduces to

@@ -730,7 +730,9 @@ def test_a_chunk_canonical_that_simplifies_its_own_members_is_taken_at_its_word(
     ],
     ids=["held", "held-inside"],
 )
-def test_a_codec_that_holds_a_refused_declaration_is_not_simplified(held: JSONValue) -> None:
+def test_a_codec_that_holds_a_refused_declaration_keeps_its_own_configuration(
+    held: JSONValue,
+) -> None:
     """A codec that holds a declaration its definition refused keeps its own configuration as written, and its `chunk_canonical` is not asked, because a codec with a problem has no simpler spelling."""
     asked: list[object] = []
     stage = _leveled(lambda configuration, nested, chunk: asked.append(configuration), LITTLE, held)
