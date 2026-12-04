@@ -636,6 +636,8 @@ _V2_COMPRESSORS: Final = st.sampled_from(
         {"id": "gzip", "level": 1},
     ]
 )
+"""Compressors, with a `zstd` written with and without the `checksum` its absence means."""
+
 _ABSENT: Final = object()
 """A member a drawn document leaves out."""
 
@@ -667,6 +669,12 @@ def _v2_array_documents(draw: st.DrawFn) -> dict[str, Any]:
 _ONE_BYTE_ORDERS: Final = {"|i1": "<i1", "<i1": "|i1", "|u1": ">u1", "|b1": "<b1"}
 """Another spelling of each one-byte dtype, whose byte order says nothing."""
 
+_SAME_FILL_VALUES: Final[dict[tuple[str, object], object]] = {
+    ("<f4", 1e39): "Infinity",
+    ("<f4", "Infinity"): 1e39,
+}
+"""Another spelling of a fill value, by dtype: a float past the largest `float32` reads as the infinity it rounds to."""
+
 
 def _respelled(document: dict[str, Any], data: st.DataObject) -> dict[str, Any]:
     """`document` with some members spelled another way that means the same array."""
@@ -690,15 +698,17 @@ def _respelled(document: dict[str, Any], data: st.DataObject) -> dict[str, Any]:
         )
     fill_value = variant["fill_value"]
     if data.draw(st.booleans()) and dtype[1] in "fc":
-        if type(fill_value) is int:
-            variant["fill_value"] = float(fill_value)
-        elif isinstance(fill_value, list):
+        if isinstance(fill_value, list):
             variant["fill_value"] = [float(part) for part in fill_value]
+        elif type(fill_value) is int:
+            variant["fill_value"] = float(fill_value)
+        else:
+            variant["fill_value"] = _SAME_FILL_VALUES.get((dtype, fill_value), fill_value)
     return variant
 
 
-@settings(deadline=None)
 @given(data=st.data())
+@settings(deadline=None)
 def test_v2_array_documents_canonicalize_to_one_document_exactly_when_equal(
     data: st.DataObject,
 ) -> None:
@@ -710,6 +720,10 @@ def test_v2_array_documents_canonicalize_to_one_document_exactly_when_equal(
     for model, simplest in zip(models, canonical, strict=True):
         assert simplest == model
         assert hash(simplest) == hash(model)
+        assert simplest.context is model.context
+        # A member that says what its absence says is left out.
+        assert _json_of(simplest).get("dimension_separator") != "."
+        assert _json_of(simplest).get("attributes") != {}
         written = json_text(_json_of(simplest))
         assert json_text(_json_of(simplest.canonicalize())) == written
         assert ZarrV2ArrayMetadata.from_json(json.loads(written), context=_V2_CONTEXT) == model

@@ -759,8 +759,8 @@ class ZarrV3ArrayMetadata(Keyed):
         `codecs` or `storage_transformers` is still written in the
         shortest form every reader accepts, without an empty
         `configuration` or a `must_understand` of `true`; an extra field
-        keeps its `must_understand` as written. A document that is already in this spelling is
-        returned as it is, in a new model.
+        keeps its `must_understand` as written. A document that is
+        already in this spelling is returned as it is, in a new model.
         """
         document = canonical_array_document_v3(self._reading, self._members)
         return type(self)(document, context=self._context)
