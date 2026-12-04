@@ -438,7 +438,8 @@ class ArrayCodecDefinition(CodecDefinition[C]):
     receives the configuration as `canonical` spells it, and `canonical`
     simplifies the result as it simplifies any configuration. The result
     must be the simplest spelling, so `chunk_canonical` must change
-    nothing when it is asked about its own result. A chunk rule checks
+    nothing when it is asked about its own result as `canonical` spells
+    it. A chunk rule checks
     only the parts of a chunk that are known, and `chunk_canonical`
     simplifies only by them: a chunk with nothing known about it,
     `Chunk()`, leaves every configuration as it is. `codec_for_chunk`

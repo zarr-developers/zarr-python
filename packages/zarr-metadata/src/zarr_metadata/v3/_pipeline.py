@@ -44,6 +44,7 @@ from zarr_metadata._json import (
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
+    RefusedDeclaration,
     ResolvedDeclaration,
     asked,
     declaration_locations,
@@ -356,9 +357,10 @@ def codec_for_chunk(stage: Stage) -> ResolvedDeclaration[CodecDefinition[Any]]:
     one are simplified for the chunk in the same way.
 
     A codec the scope did not read is returned as it is. A codec's own
-    configuration is kept as it is when the codec receives bytes, and
-    when its chunk rules find a problem with it, because a codec with a
-    problem has no simpler spelling. When nothing is simplified, the
+    configuration is kept as it is when the codec receives bytes, when
+    its chunk rules find a problem with it, and when it holds a
+    declaration that was refused, because a codec with a problem has no
+    simpler spelling. When nothing is simplified, the
     result is the codec itself. Otherwise it is a new declaration, read
     by the same definition. `canonical_of` writes it in its simplest
     spelling, and `==` compares it.
@@ -368,9 +370,7 @@ def codec_for_chunk(stage: Stage) -> ResolvedDeclaration[CodecDefinition[Any]]:
     problem with it, it must hold the nested declarations the codec
     holds, each as it was, and `chunk_canonical` must have nothing left
     to simplify in it. A result that fails a check raises `ValueError`,
-    which indicates a bug in the definition, not in the codec. A problem
-    inside a nested declaration is the document's, and is not held
-    against the result.
+    which indicates a bug in the definition, not in the codec.
     """
     codec = stage.codec
     if not isinstance(codec, AcceptedDeclaration):
@@ -390,7 +390,7 @@ def codec_for_chunk(stage: Stage) -> ResolvedDeclaration[CodecDefinition[Any]]:
 def _for_chunk(
     codec: AcceptedDeclaration[CodecDefinition[Any]], chunk: Chunk | None
 ) -> Mapping[str, JSONValue] | None:
-    """The configuration of `codec` as its definition's `chunk_canonical` simplifies it for `chunk`, checked; None when nothing is simplified.
+    """The configuration of `codec` as its definition's `chunk_canonical` simplifies it for `chunk`, checked; None when nothing is simplified, or when the codec holds a refused declaration.
 
     `chunk_canonical` receives the configuration as the definition's
     `canonical` spells it. So every spelling that `canonical` reduces to
@@ -406,6 +406,8 @@ def _for_chunk(
     if definition.chunk_canonical is unchanged_for_chunk:
         return None
     configuration, nested = codec.configuration, codec.nested
+    if _holds_refused(nested):
+        return None
     if len(_chunk_problems(definition, configuration, nested, chunk, ())) != 0:
         return None
     simplified = _asked_for_chunk(definition, configuration, nested, chunk)
@@ -414,9 +416,7 @@ def _for_chunk(
     _, refused = definition.read_configuration(simplified)
     held_at = frozenset(declaration_locations(definition, simplified))
     found = (
-        # A problem inside a nested declaration is the document's: the
-        # declaration is checked to be as it was written.
-        *(problem for problem in refused if not _inside(problem.loc, nested)),
+        *refused,
         *_chunk_problems(definition, simplified, nested, chunk, ()),
         *(
             ValidationProblem(
@@ -450,9 +450,13 @@ def _for_chunk(
     return simplified
 
 
-def _inside(loc: Loc, nested: Nested) -> bool:
-    """Whether `loc` is at or under the location of a declaration in `nested`."""
-    return any(loc[: len(held_at)] == held_at for held_at in nested)
+def _holds_refused(nested: Nested) -> bool:
+    """Whether a declaration in `nested`, or one it holds, was refused."""
+    return any(
+        isinstance(inner, RefusedDeclaration)
+        or (isinstance(inner, AcceptedDeclaration) and _holds_refused(inner.nested))
+        for inner in nested.values()
+    )
 
 
 def _asked_for_chunk(
