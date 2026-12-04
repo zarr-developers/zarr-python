@@ -316,8 +316,10 @@ The canonical document is written from the same parts that `==` compares:
 - Everything else is kept as written. This includes the attributes, and
   the configuration of a declaration that nothing in the context claims,
   because only its own definition could simplify it. Such a declaration
-  is still written in the shortest form every reader accepts, without an
-  empty `configuration` or a `must_understand` of `true`.
+  in `data_type`, `chunk_grid`, `chunk_key_encoding`, `codecs` or
+  `storage_transformers` is still written in the shortest form every
+  reader accepts, without an empty `configuration` or a `must_understand`
+  of `true`. An extra field keeps its `must_understand` as written.
 
 A v2 codec is written with each numcodecs default it leaves out, as its
 definition's `canonical` writes it. So a canonical v2 document can be

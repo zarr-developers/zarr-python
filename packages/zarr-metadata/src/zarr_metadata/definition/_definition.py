@@ -1869,7 +1869,7 @@ def canonicalize(
 def canonical_of(
     resolved: ResolvedDeclaration[Any], problems: Sequence[ValidationProblem]
 ) -> JSONValue | None:
-    """`resolved` (a declaration a scope read) in its simplest equivalent spelling, as `canonicalize` writes it; None when it has a problem.
+    """`resolved` (a declaration a scope read) in its simplest equivalent spelling, as `canonicalize(data, kind, context)` in this module writes it; None when it has a problem.
 
     `problems` are the declaration's problems, as returned by `resolve`, or as
     `with_problems` returns them for each declaration of a reading. Only a declaration
