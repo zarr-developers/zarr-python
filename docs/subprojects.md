@@ -32,6 +32,17 @@ without taking on `zarr` as a dependency.
     pip install zarr-indexing
     ```
 
+- [:material-database:{ .lg .middle } __zarr-storage__](https://zarr.readthedocs.io/projects/zarr-storage/)
+
+    ---
+
+    The stores of zarr-python and the interface they implement, as a package
+    that does not need `zarr`. The place where the next store API is developed.
+
+    ```bash
+    pip install zarr-storage
+    ```
+
 - [:material-server:{ .lg .middle } __zarr-http-server__](https://zarr.readthedocs.io/projects/zarr-http-server/)
 
     ---
