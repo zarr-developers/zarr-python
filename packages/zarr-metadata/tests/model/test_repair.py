@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import math
 from collections.abc import Mapping
@@ -381,6 +382,23 @@ def test_repair_writes_what_the_data_type_in_its_scope_names(
         ((*root, *loc), "non_finite_fill_value") for loc in at
     ]
     assert read_repaired_node_metadata_v3(value, context=acme).repairs == made
+
+
+def _named_raising(configuration: object, nested: object, value: object) -> JSONValue:
+    raise ValueError("hook bug")
+
+
+def test_repair_runs_no_named_spelling_for_a_fill_value_without_a_non_finite_number() -> None:
+    """The strict read never runs `fill_value_named`, so the repaired read of a document with no non-finite number does not run it either, and reads that document as the strict read does."""
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(
+        ZarrV3Context(data_types=[dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)])
+    )
+    value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": 1.0})
+    assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
+    assert read_node_metadata_v3(value, context=acme).problems == ()
+    named = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
+    with pytest.raises(ValueError, match="hook bug"):
+        repair_node_metadata_v3(named, context=acme)
 
 
 def test_repair_reads_the_dtype_in_the_scope_it_is_given() -> None:

@@ -158,7 +158,9 @@ def repair_node_metadata_v3(
     that depends on a data type reads it in `context`
     (`CORE_AND_EXTENSIONS_CONTEXT` by default), which runs that data
     type's definition, so an error in an extension's code is raised here
-    as the strict read would raise it.
+    as the strict read would raise it. Its `fill_value_named`, which the
+    strict read does not run, runs only for a fill value that holds a
+    non-finite number.
     """
     return _repaired(value, (), scoped(context, CORE_AND_EXTENSIONS_CONTEXT))
 
@@ -406,7 +408,9 @@ def repair_node_metadata_v2(
     to is left as it is, and `files` is not modified. Files with none of
     the bugs are returned as they are, with no repairs. Reading the dtype
     runs its definition, so an error in an extension's code is raised here
-    as the strict read would raise it.
+    as the strict read would raise it. Its `fill_value_named`, which the
+    strict read does not run, runs only for a fill value that holds a
+    non-finite number.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     if ZARR_V2_ARRAY_METADATA_STORE_KEY not in files:
@@ -453,6 +457,10 @@ def _named(
 ) -> Mapping[str, object]:
     """`document`, an array of either format whose data type is `data_type`, with each non-finite number in its fill value written as the data type names it (`named_fill_value`). Only those numbers change. Each is added to `repairs`, located under `at`."""
     fill_value = document["fill_value"]
+    if not _holds_non_finite(fill_value):
+        # The data type's code is not run on a fill value it has nothing to
+        # write for, so the repair reads such a document as the strict read does.
+        return document
     named = named_fill_value(data_type, fill_value)
     if named is UNSET:
         return document
@@ -462,6 +470,22 @@ def _named(
         return document
     repairs.extend(found)
     return {**document, "fill_value": written}
+
+
+def _holds_non_finite(value: object) -> bool:
+    """Whether `value` holds a non-finite number in an array or object at most `JSON_DEPTH` levels down. The walk keeps its own stack, so a deep or cyclic value does not exhaust the interpreter's."""
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while len(stack) != 0:
+        item, depth = stack.pop()
+        if isinstance(item, float) and not math.isfinite(item):
+            return True
+        if depth >= JSON_DEPTH:
+            continue
+        if is_list_or_tuple(item):
+            stack.extend((inner, depth + 1) for inner in item)
+        elif is_object(item):
+            stack.extend((inner, depth + 1) for inner in item.values())
+    return False
 
 
 def _written_by_name(before: object, after: object, loc: Loc, found: list[Repair]) -> object:
