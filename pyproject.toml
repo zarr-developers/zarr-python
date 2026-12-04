@@ -111,17 +111,17 @@ homepage = "https://github.com/zarr-developers/zarr-python"
 # pins deliberately, e.g. via dependabot or `uv lock --upgrade`.
 [dependency-groups]
 test = [
-    "coverage==7.17.3",
+    "coverage==7.17.5",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "numpydoc==1.11.0",
-    "hypothesis==6.170.15",
+    "hypothesis==6.170.17",
     "pytest-reportlog==1.0.0",
     "pytest-xdist==3.8.0",
     "pytest-benchmark==5.3.1",
     "pytest-codspeed==5.0.4",
-    "uv==0.13.9",
+    "uv==0.13.10",
 ]
 remote-tests = [
     {include-group = "test"},
@@ -129,7 +129,7 @@ remote-tests = [
     "obstore>=0.5.1",
     "botocore",
     "s3fs>=2023.10.0",
-    "moto[s3,server]==5.2.5",
+    "moto[s3,server]==5.2.6",
     "requests==2.34.2",
 ]
 release = [
@@ -137,15 +137,15 @@ release = [
 ]
 docs = [
     # Doc building
-    "mkdocs-material[imaging]==9.8.1",
+    "mkdocs-material[imaging]==9.8.2",
     "mkdocs==1.6.1",
     "mkdocstrings==1.0.8",
     "mkdocstrings-python==2.0.11",
     "mike==2.2.0",
     "mkdocs-redirects==1.2.3",
-    "markdown-exec[ansi]==1.13.0",
+    "markdown-exec[ansi]==1.14.0",
     "griffe-inherited-docstrings==1.1.4",
-    "ruff==0.17.5",
+    "ruff==0.17.6",
     # Changelog generation
     {include-group = "release"},
     # Optional dependencies to run examples
@@ -373,30 +373,9 @@ strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "truthy-iterable"]
 
+# TODO: fix the type errors in these modules and remove them from this list
 [[tool.mypy.overrides]]
 module = [
-    "tests.package_with_entrypoint.*",
-    "zarr.testing.stateful",
-    "tests.test_codecs.test_transpose",
-    "tests.test_config",
-    "tests.test_store.test_zip",
-    "tests.test_store.test_local",
-    "tests.test_store.test_memory",
-    "tests.test_codecs.test_codecs",
-    "tests.test_metadata.*",
-    "tests.test_store.test_core",
-    "tests.test_store.test_logging",
-    "tests.test_store.test_object",
-    "tests.test_store.test_stateful",
-    "tests.test_store.test_wrapper",
-]
-strict = false
-
-# TODO: Move the next modules up to the strict = false section
-# and fix the errors
-[[tool.mypy.overrides]]
-module = [
-    "tests.test_store.test_fsspec",
     "tests.test_group",
     "tests.test_indexing",
     "tests.test_properties",
@@ -441,10 +420,13 @@ filterwarnings = [
     "error",
     "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
     "ignore:Numcodecs codecs are not in the Zarr version 3 specification.*:UserWarning",
+    # "(in|while)" and "(in|on|while)" below: an error in a finalizer is reported as
+    # "Exception ignored in: ..." up to Python 3.13, and as "Exception ignored while ..." from 3.14.
+    # Weakref callbacks, which s3fs uses, can also say "Exception ignored on calling ..." from 3.14.
     # s3fs finalizers can fail during session cleanup when aiobotocore sessions are garbage
     # collected without being entered. This is a known issue in s3fs/aiobotocore, and pytest
     # per-test filterwarnings markers can't catch it (https://github.com/pytest-dev/pytest/issues/14096).
-    "ignore:Exception ignored ((on calling weakref callback)|(in[\\s\\S]*Session was never entered)):pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|on|while)[\\s\\S]*Session was never entered:pytest.PytestUnraisableExceptionWarning",
     # pytest-asyncio implicitly creates an event loop in _get_event_loop_no_warn during
     # fixture setup/teardown and never closes it (allocation site verified with
     # PYTHONTRACEMALLOC: pytest_asyncio/plugin.py). When the garbage collector reclaims
@@ -454,9 +436,10 @@ filterwarnings = [
     # pipeline suites. The message contains only the __del__ repr, so these patterns cannot
     # scope to pytest-asyncio specifically: a loop/socketpair leak in zarr's own sync
     # machinery would also be silenced. Accepted tradeoff — revisit if zarr.core.sync grows
-    # loop-lifecycle changes.
-    "ignore:Exception ignored in[\\s\\S]*<function BaseEventLoop.__del__:pytest.PytestUnraisableExceptionWarning",
-    "ignore:Exception ignored in[\\s\\S]*<socket.socket fd=\\d+, family=(1|2), type=1:pytest.PytestUnraisableExceptionWarning",
+    # loop-lifecycle changes. From Python 3.14, _get_event_loop_no_warn raises instead of creating
+    # a loop, so there the patterns only cover loops and sockets left open elsewhere.
+    "ignore:Exception ignored (in|while)[\\s\\S]*<function BaseEventLoop.__del__:pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|while)[\\s\\S]*<socket.socket fd=\\d+, family=(1|2), type=1:pytest.PytestUnraisableExceptionWarning",
 ]
 markers = [
     "gpu: mark a test as requiring CuPy and GPU",

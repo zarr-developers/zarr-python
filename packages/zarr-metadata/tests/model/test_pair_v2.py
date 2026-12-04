@@ -242,7 +242,7 @@ def test_with_context_and_refined_in_read_the_document_in_another_scope() -> Non
 
 
 def test_refines_orders_models_by_information() -> None:
-    """`refines` is true when each declaration refines its counterpart and every other member is the same, with the fill value compared as the more informed dtype spells it. A fill value that this dtype refuses is not a refinement. A value of another type refines nothing."""
+    """`refines` is true when this model's scope reads every name the other's scope read, with the same definition, and the other document, read in this scope, is this model, so the fill value is compared as this dtype spells it. A document this scope reads with a problem, such as a fill value this dtype refuses or a configuration key its codec does not declare, is not refined. A value of another type refines nothing."""
     core = ZarrV2ArrayMetadata(ARRAY)
     assert core.refines(ZarrV2ArrayMetadata({**ARRAY, "fill_value": 0.0}))
     filled = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}})
@@ -251,6 +251,9 @@ def test_refines_orders_models_by_information() -> None:
     assert not core.refines(ZarrV2ArrayMetadata({**ARRAY, "shape": [8], "chunks": [2]}))
     small = ZarrV2ArrayMetadata({**ARRAY, "dtype": "<e2", "fill_value": "garbage"}, SMALL)
     assert not ZarrV2ArrayMetadata({**ARRAY, "fill_value": 1}).refines(small)
+    leveled = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}})
+    stray = {**ARRAY, "compressor": {"id": "zlib", "level": 1, "zz": 1}}
+    assert not leveled.refines(ZarrV2ArrayMetadata(stray, SMALL))
     assert not core.refines(cast("ZarrV2ArrayMetadata", object()))
 
 
@@ -412,6 +415,30 @@ def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_scope_with_them()
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
     assert gained.with_context(SMALL) == small
+
+
+def test_with_context_moves_every_node_without_reading_again() -> None:
+    """`with_context` into a scope that reads every claim identically moves every node to the new scope without reading again. What the model has computed moves with it, and is what a read in the new scope computes."""
+    held = ZarrV2ConsolidatedMetadata(CONSOLIDATED)
+    hash(held)
+    for node in held.metadata.values():
+        hash(node)
+    context = CORE_V2_CONTEXT.union(ZarrV2Context())
+    moved = held.with_context(context)
+    assert moved.context is context
+    before, after = held.metadata["a"], moved.metadata["a"]
+    assert isinstance(before, ZarrV2ArrayMetadata)
+    assert isinstance(after, ZarrV2ArrayMetadata)
+    assert after.compressor is before.compressor  # not read again
+    assert all(node.context is context for node in moved.metadata.values())
+    fresh = ZarrV2ConsolidatedMetadata(CONSOLIDATED, context)
+    assert moved == fresh
+    assert hash(moved) == hash(fresh)
+    assert moved.canonicalize().to_json() == fresh.canonicalize().to_json()
+    for path, node in moved.metadata.items():
+        assert node == fresh.metadata[path]
+        assert hash(node) == hash(fresh.metadata[path])
+        assert node.canonicalize().to_json() == fresh.metadata[path].canonicalize().to_json()
 
 
 @pytest.mark.parametrize(
