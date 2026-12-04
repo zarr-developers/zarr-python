@@ -8,9 +8,10 @@ context. For example:
   ([`zarr_format`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#zarr-format)
   and
   [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type)),
-- finite JSON numbers, except in `attributes`, in members that nothing
-  in the context reads, and where a definition's configuration says
-  `UserJSONValue`,
+- a float's non-finite fill value written by its name (`"NaN"`,
+  `"Infinity"`, `"-Infinity"`); whether JSON text may hold a non-finite
+  number anywhere else is left to the JSON routines that read and write
+  it,
 - non-negative
   [dimensions](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#array-metadata-shape),
 - one

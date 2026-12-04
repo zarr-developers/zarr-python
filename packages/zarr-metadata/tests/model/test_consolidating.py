@@ -98,7 +98,7 @@ def test_a_model_is_accepted_as_a_consolidated_entry_when_it_refines_into_the_sc
     assert held == _consolidated(context, a=child.to_json(), **written)
     group = ZarrV3GroupMetadata.create_default(context=context, consolidated_metadata=held)
     document = group.to_json()
-    assert is_canonical_json(document, finite=False)
+    assert is_canonical_json(document)
     assert read_group_metadata_v3(document).problems == ()
 
 

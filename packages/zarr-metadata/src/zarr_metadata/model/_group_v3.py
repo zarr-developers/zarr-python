@@ -30,7 +30,7 @@ from zarr_metadata._json import (
     not_an_object,
     outside_of,
     prefixed,
-    refine_user_data,
+    refine_json,
     said,
     shown,
     with_input,
@@ -1029,7 +1029,7 @@ def _read_node_model(
         # Use the model's own reading, unless the document is nested too
         # deep at its listed location. In that case, a read from that
         # location reports the problem.
-        _, past = refine_user_data(document, at)
+        _, past = refine_json(document, at)
         if len(past) != 0:
             return _read_node_v3(document, context, at)
         moved = entry.with_context(context)

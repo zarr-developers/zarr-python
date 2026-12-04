@@ -8,7 +8,7 @@ from typing import Final, Literal, NotRequired
 
 from typing_extensions import TypedDict
 
-from zarr_metadata._common import UserJSONValue
+from zarr_metadata._common import JSONValue
 from zarr_metadata.v3._common import ZarrV3ExtensionField
 
 
@@ -25,7 +25,7 @@ class ZarrV3GroupMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
     """The Zarr format version, `3`."""
     node_type: Literal["group"]
     """The kind of node the document describes, `"group"`."""
-    attributes: NotRequired[Mapping[str, UserJSONValue]]
+    attributes: NotRequired[Mapping[str, JSONValue]]
     """User attributes: arbitrary JSON values by string key, whose numbers may also be `NaN`, `Infinity` or `-Infinity`, as zarr-python writes them."""
 
 

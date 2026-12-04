@@ -71,7 +71,7 @@ import annotated_types
 import typing_extensions
 from typing_extensions import NoExtraItems, TypeIs, is_typeddict
 
-from zarr_metadata._common import JSONValue, UserJSONValue
+from zarr_metadata._common import JSONValue
 from zarr_metadata._json import (
     JSON_DEPTH,
     ValidationProblem,
@@ -85,7 +85,6 @@ from zarr_metadata._json import (
     non_string_key,
     outside_of,
     refine_json,
-    refine_user_data,
     shown,
     with_input,
 )
@@ -612,7 +611,6 @@ def has_shape(shape: str | None, value: object) -> bool:
 # document holds it, not only canonical JSON: a scalar comes back as the
 # JSON value it stands for (a `StrEnum` member as its string), an array of
 # any kind of sequence comes back as a tuple, and any mapping as a dict. A
-# number must be finite, except in a value annotated `UserJSONValue`, and a
 # container must sit within `JSON_DEPTH` levels of the root of the
 # document, which `loc` locates it below. So a value that is not JSON is
 # reported where it sits, as `refine_json` reports it, and does not hide a
@@ -622,10 +620,8 @@ def has_shape(shape: str | None, value: object) -> bool:
 def _plain(value: object) -> bool:
     """Whether `value` is a JSON scalar of a type `json.loads` builds, which needs no refining. Nearly every value is one, so this is checked first, by type alone."""
     cls = type(value)
-    if cls is str or cls is bool or value is None:
+    if cls is str or cls is bool or cls is float or value is None:
         return True
-    if cls is float:
-        return math.isfinite(cast("float", value))
     return cls is int and cast("int", value).bit_length() <= 64
 
 
@@ -666,19 +662,12 @@ _NULL: Final = _scalar("null", lambda value: value is None)
 
 
 def _json(value: object, loc: Loc) -> Parsed:
-    """A member annotated `JSONValue`: JSON as RFC 8259 defines it, refined, or every reason it is not JSON, each where it sits."""
+    """A member annotated `JSONValue`: JSON, refined, or every reason it is not JSON, each where it sits."""
     refined, found = refine_json(value, loc)
     return (value if len(found) != 0 else refined), found
 
 
-def _user_json(value: object, loc: Loc) -> Parsed:
-    """A member annotated `UserJSONValue`: JSON in which a number need not be finite, refined, or every other reason it is not JSON."""
-    refined, found = refine_user_data(value, loc)
-    return (value if len(found) != 0 else refined), found
-
-
 _JSON: Final[Parser] = _json
-_USER_JSON: Final[Parser] = _user_json
 
 
 def one_of(allowed: tuple[object, ...]) -> Parser:
@@ -871,8 +860,7 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
             if extra is None:
                 found.extend(problem((*loc, key), f"unexpected key {key!r}", "unknown_key"))
                 # Left out, but still refined: a value that is not JSON is
-                # a problem whatever key holds it, and no annotation says
-                # this one may hold a number that is not finite.
+                # a problem whatever key holds it.
                 found.extend(refine_json(entry, (*loc, key))[1])
                 continue
             parsed[key], problems = extra(entry, (*loc, key))
@@ -1394,8 +1382,6 @@ def _compile_type(inner: object, leaf: Leaf, building: _Building) -> Parser | No
         return _NULL
     if inner is JSONValue:
         return _JSON
-    if inner is UserJSONValue:
-        return _USER_JSON
     origin = get_origin(inner)
     if origin is Literal:
         return _literal(inner)
@@ -1581,9 +1567,8 @@ def check(
 ) -> tuple[T | None, tuple[ValidationProblem, ...]]:
     """Type-check `value` as `shape`, a TypedDict. Returns the typed value or None, and every problem.
 
-    The check refines `value` as it goes (arrays as tuples, string keys,
-    a number finite except where the annotation is `UserJSONValue`), so a
-    part that is not JSON is reported where it sits, beside the problems
+    The check refines `value` as it goes (arrays as tuples, string keys),
+    so a part that is not JSON is reported where it sits, beside the problems
     of every other member. Each problem is located under `loc`. The returned value holds only what `shape` allows.
     A key that a closed TypedDict does not declare is reported as
     `unknown_key` and left out, and the value is still returned. Any other

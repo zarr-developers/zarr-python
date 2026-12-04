@@ -196,15 +196,6 @@ def test_error_a_claimed_extra_field_with_a_bad_configuration() -> None:
     ]
 
 
-def test_error_a_non_finite_number_in_an_extra_field_that_holds_no_user_data() -> None:
-    """A number in a claimed extra field must be finite unless its configuration says `UserJSONValue` there, as `CONSOLIDATED_METADATA_EXTRA_FIELD`'s does for the documents it lists."""
-    with pytest.raises(MetadataValidationError) as raised:
-        ZarrV3ArrayMetadata({**ARRAY, "acme.note": {"note": [math.nan]}}, context=CONTEXT)
-    assert [(p.loc, p.kind) for p in raised.value.problems] == [
-        (("acme.note", "note", 0), "invalid_value")
-    ]
-
-
 @pytest.mark.parametrize(
     ("kind", "name"),
     [

@@ -13,7 +13,7 @@ from typing import Final, TypeAlias
 
 from typing_extensions import TypeAliasType, TypeIs
 
-from zarr_metadata._common import UserJSONValue, ZarrV3NamedConfigJSON
+from zarr_metadata._common import JSONValue, ZarrV3NamedConfigJSON
 from zarr_metadata._hierarchy import NodeType
 
 ZarrV3NodeType = NodeType
@@ -34,11 +34,10 @@ def is_zarr_v3_node_type(value: object) -> TypeIs[ZarrV3NodeType]:
     return value in ZARR_V3_NODE_TYPE
 
 
-ZarrV3ExtensionField: TypeAlias = UserJSONValue
+ZarrV3ExtensionField: TypeAlias = JSONValue
 """The JSON value of an unknown top-level v3 metadata field.
 
-A field nothing in scope claims is not interpreted, so, like attributes,
-its numbers may also be `NaN`, `Infinity` or `-Infinity`. A definition that
+A field nothing in scope claims is not interpreted. A definition that
 claims the field decides what it holds.
 
 An object carrying the literal member `must_understand: false` may be ignored.

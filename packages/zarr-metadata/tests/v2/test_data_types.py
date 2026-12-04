@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import pytest
@@ -250,6 +251,10 @@ def test_every_family_has_a_default_fill_value_it_takes(dtype: object, default: 
         ("<f4", "0x7fc00000", ()),
         ("<c8", [1, 2, 3], ()),
         ("<c8", ["x", 1], (0,)),
+        # A non-finite value is written by its name, not as a number.
+        ("<f8", math.nan, ()),
+        ("<f2", -math.inf, ()),
+        ("<c16", [0.0, math.inf], (1,)),
         ("|S3", "not base64!", ()),
         ("|S3", [1, 2, 3], ()),
         ("<U3", 3, ()),

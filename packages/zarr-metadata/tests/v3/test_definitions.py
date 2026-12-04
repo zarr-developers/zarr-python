@@ -967,16 +967,16 @@ def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_that_is_not
 def test_error_a_container_rule_is_asked_of_a_nested_declaration_holding_a_non_finite_number() -> (
     None
 ):
-    # A non-finite number is user data, so the nested declaration is JSON and
-    # the stack's rule runs: it refuses the bytes codec beside it. The
-    # nested codec's kind refuses its level.
+    # A non-finite number is JSON, so the nested declaration is too, and the
+    # stack's rule runs: it refuses the bytes codec beside it. The nested
+    # codec's kind refuses its level, which is not an integer.
     unread = {"name": "gzip", "configuration": {"level": math.nan}}
     declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}
     resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert _locs(found) == [
         (("configuration", "codecs", 1), "invalid_value"),
-        (("configuration", "codecs", 0, "configuration", "level"), "invalid_value"),
+        (("configuration", "codecs", 0, "configuration", "level"), "invalid_type"),
     ]
 
 
@@ -1622,13 +1622,13 @@ def test_error_a_bad_name_is_a_problem_when_the_declaration_is_not_json_too() ->
     # On both paths the name is refused before any definition is consulted.
     # A declaration whose configuration is not JSON reports its name problem as
     # the JSON path does, and no definition is asked to claim it.
-    declaration = {"name": "Acme", "configuration": {"x": float("nan")}}
+    declaration = {"name": "Acme", "configuration": {"x": b"x"}}
     resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert resolved.definition is None
     assert [(p.loc, p.kind) for p in problems] == [
         (("name",), "invalid_value"),
-        (("configuration", "x"), "invalid_value"),
+        (("configuration", "x"), "invalid_type"),
     ]
 
 

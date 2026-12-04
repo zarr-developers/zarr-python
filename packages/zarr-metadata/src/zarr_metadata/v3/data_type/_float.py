@@ -20,7 +20,7 @@ from typing import Final, Literal
 
 from zarr_metadata._common import EmptyConfiguration, JSONValue
 from zarr_metadata._json import ValidationProblem, choices, shown
-from zarr_metadata.definition._definition import Nested
+from zarr_metadata.definition._definition import Nested, non_finite_fill_value
 from zarr_metadata.v3._types.data_type import FLOAT_SPECIAL_FILL_VALUES
 
 
@@ -29,7 +29,8 @@ def float_fill_value_rules(
 ) -> Callable[[EmptyConfiguration, Nested, float | str], Iterator[ValidationProblem]]:
     """Return the fill value rules of the floating-point type `name`. `hex_form` accepts its hex strings.
 
-    A number may have any value, because a reader rounds it. A string
+    A finite number may have any value, because a reader rounds it. A
+    number that is not finite is written by its name. A string
     must be one of the named values, or a hex string of the type's own
     width. The type-checked shape accepts any string here, so `hex_form`
     raises `ValueError` for a string that is not a valid hex string.
@@ -47,7 +48,10 @@ class _FloatFillValue:
     def __call__(
         self, configuration: EmptyConfiguration, nested: Nested, value: float | str
     ) -> Iterator[ValidationProblem]:
-        if not isinstance(value, str) or value in FLOAT_SPECIAL_FILL_VALUES:
+        if not isinstance(value, str):
+            yield from non_finite_fill_value(value)
+            return
+        if value in FLOAT_SPECIAL_FILL_VALUES:
             return
         try:
             self.hex_form(value)

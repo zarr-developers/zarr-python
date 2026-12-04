@@ -55,7 +55,6 @@ from typing_extensions import Doc, ReadOnly, TypeAliasType, TypedDict, is_typedd
 import zarr_metadata.definition
 import zarr_metadata.v2
 import zarr_metadata.v3
-from zarr_metadata._common import UserJSONValue
 from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata._typed_json import (
     Parsed,
@@ -228,8 +227,9 @@ def test_a_value_of_the_shape_reads_as_itself(
         (str | tuple[str, ...], UserList([Color.RED]), ("red",)),
         (Mapping[str, int], types.MappingProxyType({"a": Size.LARGE}), {"a": 3}),
         (JSONValue, {"a": UserList([Color.RED])}, {"a": ("red",)}),
-        (UserJSONValue, [math.inf], (math.inf,)),
-        (Mapping[str, UserJSONValue], {"a": math.nan}, {"a": math.nan}),
+        (JSONValue, [math.inf], (math.inf,)),
+        (Mapping[str, JSONValue], {"a": math.nan}, {"a": math.nan}),
+        (float, -math.inf, -math.inf),
     ],
     ids=[
         "str-enum",
@@ -241,36 +241,22 @@ def test_a_value_of_the_shape_reads_as_itself(
         "union",
         "mapping-proxy",
         "json",
-        "user-data",
-        "user-data-in-a-mapping",
+        "non-finite",
+        "non-finite-in-a-mapping",
+        "non-finite-number",
     ],
 )
 def test_a_value_as_a_document_holds_it_reads_as_its_json(
     annotation: object, value: object, parsed: object
 ) -> None:
     # A parser refines what it reads: a value that stands for JSON reads as
-    # that JSON, and a number need not be finite where the annotation is
-    # `UserJSONValue`.
+    # that JSON. A number need not be finite: whether JSON text may hold it
+    # is for the routines that write it.
     typed, found = _read(annotation, value)
     assert found == ()
     # Compared as JSON text, so that NaN equals itself and a type is checked.
     assert json.dumps(typed) == json.dumps(parsed)
     assert type(typed) is type(parsed)
-
-
-@pytest.mark.parametrize(
-    ("annotation", "value", "loc"),
-    [
-        (float, math.nan, ()),
-        (JSONValue, {"a": math.inf}, ("a",)),
-        (tuple[float, ...], [1.0, math.nan], (1,)),
-    ],
-    ids=["float", "json", "sequence"],
-)
-def test_error_a_number_that_is_not_finite_is_not_json_where_the_annotation_says_json(
-    annotation: object, value: object, loc: Loc
-) -> None:
-    assert _found(_read(annotation, value)) == [(loc, "invalid_value")]
 
 
 def test_error_an_array_past_the_levels_is_refused_where_it_sits() -> None:
@@ -1907,15 +1893,11 @@ def test_error_check_names_what_no_parser_reads() -> None:
 @pytest.mark.parametrize(
     ("value", "loc", "kind"),
     [
-        ({"level": math.nan}, ("level",), "invalid_value"),
-        ({"level": 1, "note": math.inf}, ("note",), "invalid_value"),
         ({"level": 1, 2: 3}, (), "invalid_type"),
         ({"level": 1, "note": {1}}, ("note",), "invalid_type"),
         ({"level": 1, "note": {"a": [{3: 1}]}}, ("note",), "invalid_type"),
     ],
     ids=[
-        "nan",
-        "infinity",
         "a-key-that-is-not-a-string",
         "a-set",
         "nested-key-that-is-not-a-string",
@@ -1938,15 +1920,13 @@ def test_error_check_locates_a_value_that_is_not_json(
         (object(), "invalid_type"),
         (b"x", "invalid_type"),
         ({1: 2}, "invalid_type"),
-        (math.nan, "invalid_value"),
     ],
-    ids=["object", "bytes", "non-string-key", "nan"],
+    ids=["object", "bytes", "non-string-key"],
 )
 def test_error_check_refuses_a_value_that_is_not_json_under_an_undeclared_key(
     junk: object, kind: str
 ) -> None:
-    # The key is reported and left out, and what it holds is still checked:
-    # no annotation says it may hold a number that is not finite.
+    # The key is reported and left out, and what it holds is still checked.
     typed, problems = check({"level": 1, "junk": junk}, Options)
     assert typed is None
     assert [(problem.loc, problem.kind) for problem in problems] == [

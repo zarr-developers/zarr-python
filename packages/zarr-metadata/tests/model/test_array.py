@@ -1395,9 +1395,10 @@ JSON_VALIDATE_CASES: list[Expect[object, frozenset[tuple[str | int, ...]]]] = [
     Expect(None, frozenset(), id="none"),
     Expect({"a": [1, {"b": None}], "c": "x"}, frozenset(), id="nested-containers"),
     Expect((1, 2, 3), frozenset(), id="tuple-array"),
-    Expect(float("nan"), frozenset({()}), id="nan"),
-    Expect(float("inf"), frozenset({()}), id="inf"),
-    Expect(float("-inf"), frozenset({()}), id="negative-inf"),
+    # Whether JSON text may hold a non-finite number is for the routines that
+    # read and write it. (NaN is left out: it does not equal itself.)
+    Expect(float("inf"), frozenset(), id="inf"),
+    Expect(float("-inf"), frozenset(), id="negative-inf"),
     Expect(object(), frozenset({()}), id="object"),
     Expect(b"abc", frozenset({()}), id="bytes"),
     Expect(bytearray(b"abc"), frozenset({()}), id="bytearray"),
@@ -2027,19 +2028,23 @@ def test_array_v3_from_json_materializes_abstract_containers() -> None:
 
 
 def test_from_key_value_rejects_non_standard_json_constant() -> None:
-    """A JavaScript NaN constant outside the attributes is located, not decoded as a fill value."""
-    doc = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    """A NaN constant, which `json.loads` reads, is not a float fill value: the spec writes it by its name."""
+    doc = dict(ZarrV3ArrayMetadata.create_default(data_type="float32").to_json())
     doc["fill_value"] = float("nan")
     raw = json.dumps(doc)
 
-    with pytest.raises(MetadataValidationError, match="fill_value: non-finite float nan"):
+    with pytest.raises(
+        MetadataValidationError,
+        match="fill_value: expected a non-finite fill value written by its name",
+    ):
         ZarrV3ArrayMetadata.from_key_value({"zarr.json": raw.encode()})
 
 
 @pytest.mark.parametrize(
     ("members", "problems"),
     [
-        ({"fill_value": math.nan}, [(("fill_value",), "invalid_value")]),
+        # A float's non-finite fill value is written by its name.
+        ({"data_type": "float32", "fill_value": math.nan}, [(("fill_value",), "invalid_value")]),
         # A fill value given, 0, is not a boolean. A data type requires a
         # fill value of that type.
         ({"data_type": "bool", "fill_value": 0}, [(("fill_value",), "invalid_type")]),
@@ -2147,10 +2152,10 @@ def test_a_codec_that_is_not_json_is_placed_by_the_definition_that_claims_its_na
     """A codec whose configuration is not JSON takes the kind of the definition that claims its name, as a codec refused for a JSON configuration does. `gzip` is a bytes -> bytes codec, so the pipeline still lacks an array -> bytes codec."""
     document = {
         **ZarrV3ArrayMetadata.create_default().to_json(),
-        "codecs": [{"name": "gzip", "configuration": {"level": math.nan}}],
+        "codecs": [{"name": "gzip", "configuration": {"level": b"5"}}],
     }
     assert [(p.loc, p.kind) for p in read_array_metadata_v3(document).problems] == [
-        (("codecs", 0, "configuration", "level"), "invalid_value"),
+        (("codecs", 0, "configuration", "level"), "invalid_type"),
         (("codecs",), "invalid_value"),
     ]
 

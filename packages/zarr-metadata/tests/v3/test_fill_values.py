@@ -167,8 +167,8 @@ def test_error_a_fill_value_of_the_wrong_json_type(
     assert _problems(data_type, fill_value) == [((), "invalid_type")]
 
 
-def test_error_a_fill_value_that_is_not_json() -> None:
-    # A float's NaN is written as the string "NaN"; the number NaN is not JSON.
+def test_error_a_non_finite_float_fill_value_written_as_a_number() -> None:
+    # A float's NaN is written as the string "NaN", not as the number.
     assert _problems("float32", math.nan) == [((), "invalid_value")]
 
 

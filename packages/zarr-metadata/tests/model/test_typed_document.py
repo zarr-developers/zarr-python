@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 from typing_extensions import TypedDict
 
-from zarr_metadata._common import UserJSONValue
+from zarr_metadata._common import JSONValue
 from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata.definition import AcceptedDeclaration, RefusedDeclaration, resolve
 from zarr_metadata.model import (
@@ -42,14 +42,14 @@ _PAST_THE_LEVELS = _deep(JSON_DEPTH + 10)
 
 
 class _Note(TypedDict, closed=True):
-    note: UserJSONValue
+    note: JSONValue
     must_understand: bool
 
 
 class _Mix(TypedDict, closed=True):
     codec: ZarrV3CodecDeclaration
     scale: float
-    note: UserJSONValue
+    note: JSONValue
     must_understand: bool
 
 
@@ -93,13 +93,13 @@ def _array(**members: object) -> dict[str, object]:
         (
             _array(
                 codecs=[
-                    {"name": "bytes", "configuration": {"endian": float("nan")}},
+                    {"name": "bytes", "configuration": {"endian": b"little"}},
                     {"name": "zstd", "configuration": {"level": _PAST_THE_LEVELS}},
                 ]
             ),
             CORE_CONTEXT,
             {
-                (("codecs", 0, "configuration", "endian"), "invalid_value"),
+                (("codecs", 0, "configuration", "endian"), "invalid_type"),
                 (("codecs", 1, "configuration", "level", ...), "invalid_value"),
             },
         ),
@@ -118,8 +118,8 @@ def _array(**members: object) -> dict[str, object]:
             },
         ),
         # A claimed extension field is refined by the definition that claims
-        # it: a number that is not finite is allowed where the definition
-        # allows one, and nesting past the levels is still a problem.
+        # it: nesting past the levels is a problem, and a number of any value
+        # is JSON.
         (
             _array(
                 **{"acme.note": {"note": [float("nan"), _PAST_THE_LEVELS], "must_understand": True}}
@@ -132,9 +132,8 @@ def _array(**members: object) -> dict[str, object]:
             _NOTE_CONTEXT,
             set(),
         ),
-        # A number that is not finite may stand only where the configuration
-        # says `UserJSONValue`: not in a number, and not in a declaration it
-        # holds, which is reported where it is not JSON.
+        # A declaration the configuration holds is reported where it is not
+        # JSON. A number that is not finite is a number.
         (
             _array(**{"acme.mix": _mix({"name": "bytes"}, 1.5)}),
             _NOTE_CONTEXT,
@@ -144,23 +143,19 @@ def _array(**members: object) -> dict[str, object]:
             _array(
                 **{
                     "acme.mix": _mix(
-                        {"name": "bytes", "configuration": {"endian": math.nan}}, math.inf
+                        {"name": "bytes", "configuration": {"endian": b"little"}}, math.inf
                     )
                 }
             ),
             _NOTE_CONTEXT,
-            {
-                (("acme.mix", "codec", "configuration", "endian"), "invalid_value"),
-                (("acme.mix", "scale"), "invalid_value"),
-            },
+            {(("acme.mix", "codec", "configuration", "endian"), "invalid_type")},
         ),
         # A key the configuration does not declare is reported, and what it
-        # holds is still refined: no annotation says it may hold a number
-        # that is not finite.
+        # holds is still refined.
         (
-            _array(**{"acme.note": {"note": 1, "must_understand": True, "x": math.nan}}),
+            _array(**{"acme.note": {"note": 1, "must_understand": True, "x": b"x"}}),
             _NOTE_CONTEXT,
-            {(("acme.note", "x"), "unknown_key"), (("acme.note", "x"), "invalid_value")},
+            {(("acme.note", "x"), "unknown_key"), (("acme.note", "x"), "invalid_type")},
         ),
         # A key that is not a string is reported by the configuration's
         # checker, and refuses the member.
@@ -172,13 +167,13 @@ def _array(**members: object) -> dict[str, object]:
     ],
     ids=[
         "non-json-codec",
-        "nan-and-deep-codecs",
+        "bytes-and-deep-codecs",
         "bad-level-and-deep",
         "claimed-deep",
         "claimed-nan",
-        "user-data-where-annotated",
-        "not-finite-elsewhere",
-        "not-finite-under-unknown-key",
+        "a-nested-declaration",
+        "not-json-in-a-nested-declaration",
+        "not-json-under-unknown-key",
         "non-string-key-in-a-member",
     ],
 )
@@ -211,11 +206,11 @@ def test_error_a_configuration_refuses_a_declaration_in_it_that_is_not_json() ->
     # reported where it is not.
     definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix)
     configuration, problems = definition.read_configuration(
-        _mix({"name": "bytes", "configuration": {"endian": math.nan}}, 1.5)
+        _mix({"name": "bytes", "configuration": {"endian": b"little"}}, 1.5)
     )
     assert configuration is None
     assert [(problem.loc, problem.kind) for problem in problems] == [
-        (("codec", "configuration", "endian"), "invalid_value")
+        (("codec", "configuration", "endian"), "invalid_type")
     ]
 
 
@@ -239,18 +234,18 @@ def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
 @pytest.mark.parametrize(
     ("extra", "expected"),
     [
-        ({"foo": math.nan}, [(("foo",), "unknown_key"), (("foo",), "invalid_value")]),
+        ({"foo": math.nan}, [(("foo",), "unknown_key")]),
         (
-            {"foo": math.nan, "bar": math.inf},
+            {"foo": b"a", "bar": {1}},
             [
                 (("foo",), "unknown_key"),
-                (("foo",), "invalid_value"),
+                (("foo",), "invalid_type"),
                 (("bar",), "unknown_key"),
-                (("bar",), "invalid_value"),
+                (("bar",), "invalid_type"),
             ],
         ),
         ({"foo": _deep(JSON_DEPTH - 2)}, [(("foo",), "unknown_key")]),
-        ({"kind": math.inf}, [(("kind",), "invalid_value")]),
+        ({"kind": math.inf}, [(("kind",), "invalid_type")]),
         # What is not JSON does not keep either reader from reporting every
         # other problem.
         (
@@ -264,10 +259,10 @@ def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
         ),
     ],
     ids=[
-        "nan",
+        "a-number-that-is-not-finite",
         "two-keys",
         "deepest",
-        "kind-not-finite",
+        "kind-a-number",
         "not-json-beside-a-wrong-value",
         "non-string-key",
         "past-the-levels",
@@ -349,12 +344,12 @@ def test_error_a_codec_holding_a_codec_that_is_not_json_is_refused() -> None:
         "name": "sharding_indexed",
         "configuration": {
             "chunk_shape": [2],
-            "codecs": [{"name": "bytes", "configuration": {"endian": math.nan}}],
-            "index_codecs": [{"name": "bytes"}],
+            "codecs": [{"name": "bytes", "configuration": {"endian": b"little"}}],
+            "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
         },
     }
     resolved, problems = resolve(sharding, CodecDefinition, CORE_CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert [(problem.loc, problem.kind) for problem in problems] == [
-        (("configuration", "codecs", 0, "configuration", "endian"), "invalid_value")
+        (("configuration", "codecs", 0, "configuration", "endian"), "invalid_type")
     ]

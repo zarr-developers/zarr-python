@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import math
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -74,7 +75,6 @@ from zarr_metadata._json import (
     is_tuple,
     json_text,
     refine_json,
-    refine_user_data,
     said,
     shown,
     with_input,
@@ -133,6 +133,29 @@ def fill_value_as_written(configuration: object, nested: object, value: T) -> T:
 def no_fill_value_default(*_: object) -> UNSET:
     """The default fill value of a data type that declares none: `UNSET`, so a document built without a fill value must be given one."""
     return UNSET
+
+
+def non_finite_name(value: object) -> str | None:
+    """The name both formats' specs give `value`, a number that is not finite, as a float fill value: `"NaN"`, `"Infinity"` or `"-Infinity"`. None for any other value."""
+    if not isinstance(value, float) or math.isfinite(value):
+        return None
+    if math.isnan(value):
+        return "NaN"
+    return "Infinity" if value > 0 else "-Infinity"
+
+
+def non_finite_fill_value(value: object) -> tuple[ValidationProblem, ...]:
+    """The problem with `value`, a float fill value or complex fill value component, if it is a number that is not finite. Each spec writes such a value by its name (`non_finite_name`), a string, so the value means the same to a reader whose JSON has no such number. Whether the document's JSON may hold the number at all is for the routines that read its text."""
+    name = non_finite_name(value)
+    if name is None:
+        return ()
+    return (
+        ValidationProblem(
+            (),
+            f"expected a non-finite fill value written by its name, {name!r}, got the number {name}",
+            "invalid_value",
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -295,24 +318,23 @@ class Definition(Generic[C]):
     ) -> tuple[JSONValue | UNSET, Problems]:
         """`data`, a declaration of this kind at `loc`, as the JSON a reading of it holds (`UNSET` when it is not JSON), and every problem that keeps a definition from reading it at all. `definition` is the definition that claims the declaration, if any.
 
-        By default nothing keeps a declaration from being read, and it is
-        refined as user data, so a number need not be finite. What it may
+        By default nothing keeps a declaration from being read. What it may
         hold is decided by the checks that read it, each by its annotation:
         its envelope's, then its definition's configuration, or `_unread`
         when nothing claims it. Each runs on the declaration as written
         when it is not JSON, so every problem is reported.
         """
-        refined, found = refine_user_data(data, loc)
+        refined, found = refine_json(data, loc)
         return (UNSET if len(found) != 0 else refined), ()
 
     @classmethod
     def _not_json(cls, data: object, loc: Loc) -> Problems:
-        """Every reason `data`, a declaration of this kind at `loc`, is not JSON even as user data, as `_refined` finds them."""
-        return refine_user_data(data, loc)[1]
+        """Every reason `data`, a declaration of this kind at `loc`, is not JSON, as `_refined` finds them."""
+        return refine_json(data, loc)[1]
 
     @classmethod
     def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        """Every problem of `data`, a declaration of this kind at `loc` that no definition reads, beyond its envelope's: its configuration must be JSON, every number finite, as `JSONValue` says. `json` is the declaration as `_refined` refined it."""
+        """Every problem of `data`, a declaration of this kind at `loc` that no definition reads, beyond its envelope's: its configuration must be JSON, as `JSONValue` says. `json` is the declaration as `_refined` refined it."""
         given = cls._named_configuration(data)[1]
         if given is None:
             return ()
@@ -935,8 +957,7 @@ def _configuration_checked(
     still returned. This matches how the checker reports and leaves out a
     key that a closed TypedDict does not declare. The check refines `value`
     as it goes, so a part that is not JSON is reported where it sits,
-    beside every other problem, and a number that is not finite is a
-    problem except where the TypedDict says `UserJSONValue`. No scope reads
+    beside every other problem. No scope reads
     a nested declaration here, so its configuration is checked as an unread
     one (`_unread`).
     """
@@ -970,9 +991,8 @@ def typed_document(doc: Mapping[object, object], shape: type, at: Loc = ()) -> T
     The document is checked as any configuration is, by the checker its
     TypedDict compiles to, which refines each value where it reads it. So
     each member is checked on its own, a problem in one does not hide a
-    problem in another, nesting depth counts from the root of the input,
-    and a number that is not finite may be only where the annotation is
-    `UserJSONValue` (a node's attributes). Each declaration is passed on
+    problem in another, and nesting depth counts from the root of the
+    input. Each declaration is passed on
     for a scope to read, as its kind refines it. A member an open
     TypedDict does not declare is an extension field: what it holds is for
     the definition in scope that claims its key, so it is passed on as
@@ -1086,7 +1106,7 @@ class AcceptedDeclaration(Generic[D]):
     """
 
     json: JSONValue
-    """The declaration as written, refined as user data (arrays as tuples). An envelope member it should not have is kept, and reported. It is not used for equality."""
+    """The declaration as written, refined (arrays as tuples). An envelope member it should not have is kept, and reported. It is not used for equality."""
     name: str
     """The name the declaration is written with, for example `"r16"`, even though its definition is filed under `r*`."""
     definition: D
@@ -1232,7 +1252,7 @@ class RefusedDeclaration(Generic[D]):
     """A declaration that could not be read: it is not a declaration at all, not JSON, or rejected by the definition that claims its name. Its problems explain why."""
 
     json: JSONValue | UNSET
-    """The declaration as written, refined as user data (arrays as tuples, any number). `UNSET` when it is not JSON even so, which no document can contain."""
+    """The declaration as written, refined (arrays as tuples). `UNSET` when it is not JSON, which no document can contain."""
     name: str | None
     """The name the declaration is written with; None when it has no name."""
     read_as: type[Definition[Any]]
@@ -2188,6 +2208,8 @@ __all__ = [
     "kind_of",
     "named_configuration",
     "no_rules",
+    "non_finite_fill_value",
+    "non_finite_name",
     "own_key",
     "read_found",
     "read_only",

@@ -15,7 +15,6 @@ from zarr_metadata._json import (
     non_string_key,
     outside_of,
     refine_json,
-    refine_user_data,
     with_input,
     within,
 )
@@ -79,12 +78,7 @@ def other_members(
     additional_reserved_keys: frozenset[str] = frozenset(),
     at: Loc = (),
 ) -> tuple[dict[str, JSONValue], tuple[ValidationProblem, ...]]:
-    """Each member outside `standard_keys`, refined as user data, and every problem found in them. A member that is not JSON is left out of the result.
-
-    The spec does not interpret such a member, so like attributes, and
-    like a v3 member that nothing claims, it may hold `NaN`, `Infinity`
-    and `-Infinity`.
-    """
+    """Each member outside `standard_keys`, refined, and every problem found in them. A member that is not JSON is left out of the result."""
     members: dict[str, JSONValue] = {}
     problems: list[ValidationProblem] = []
     reserved_keys = standard_keys | additional_reserved_keys
@@ -94,7 +88,7 @@ def other_members(
             continue
         if key in reserved_keys:
             continue
-        refined, found = refine_user_data(value, (*at, key))
+        refined, found = refine_json(value, (*at, key))
         problems.extend(within(found, at))
         if len(found) == 0:
             members[key] = refined
@@ -278,7 +272,7 @@ def validate_attributes(value: object) -> tuple[ValidationProblem, ...]:
 def attributes_of(
     value: object, at: Loc = ()
 ) -> tuple[dict[str, JSONValue] | None, tuple[ValidationProblem, ...]]:
-    """An `attributes` value refined as user data, and every problem `validate_attributes` finds. The value is None when it is not an object with string keys, or holds a value that is not JSON.
+    """An `attributes` value refined, and every problem `validate_attributes` finds. The value is None when it is not an object with string keys, or holds a value that is not JSON.
 
     `at` is the location, within the input document, of the document
     that holds the attributes. Nesting depth is counted from the root of
@@ -296,7 +290,7 @@ def attributes_of(
     for key, item in value.items():
         if not isinstance(key, str):
             continue
-        refined, found = refine_user_data(item, (*at, "attributes", key))
+        refined, found = refine_json(item, (*at, "attributes", key))
         problems.extend(found)
         attributes[key] = refined
     return (attributes if len(problems) == 0 else None), within(problems, at)

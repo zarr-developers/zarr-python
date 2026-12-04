@@ -291,11 +291,8 @@ def read_extra_fields_v3(
     Returns three values: each member that is JSON, refined; each member
     as the scope read it, by key; and every problem, located in the
     document. A member that a definition in `context` claims is read by that
-    definition: it must be an object, which may hold a number that is not
-    finite only where the definition's configuration says `UserJSONValue`.
-    Any other member is not read: it is an
-    `UnclaimedDeclaration`, and, like attributes, need only be JSON as Python's
-    `json` module reads it.
+    definition: it must be an object. Any other member is not read: it is
+    an `UnclaimedDeclaration`, and, like attributes, need only be JSON.
     """
     values: dict[str, JSONValue] = {}
     declarations: dict[str, ResolvedDeclaration[Any]] = {}

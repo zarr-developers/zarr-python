@@ -88,8 +88,7 @@ Problems are values, not exceptions: `ValidationProblem(loc, message,
 kind)`, with `kind` one of `invalid_type`, `invalid_value`,
 `missing_key`, `unknown_key` and `invalid_json`. A declaration with an
 unknown key is still read: the key is reported, and the configuration
-is checked without it. What the key holds must still be JSON, with every
-number finite, since no annotation admits anything else there. So a
+is checked without it. What the key holds must still be JSON. So a
 consumer that tolerates unknown keys can filter problems by kind and use
 the result. A problem with the envelope (an extra member, or a
 `must_understand` that is not a boolean) is reported and does not

@@ -36,7 +36,6 @@ from zarr_metadata._json import (
     is_object,
     is_tuple,
     refine_json,
-    refine_user_data,
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
@@ -520,12 +519,6 @@ class ExtraFieldDefinition(Definition[C]):
     lists it in `must_understand_fields` unless it says
     `"must_understand": false`.
 
-    A number that is not finite may stand only where the configuration's
-    annotation is `UserJSONValue`, as a node's attributes are: consolidated
-    metadata holds node documents, whose attributes may hold `NaN`,
-    `Infinity` and `-Infinity`. A member that nothing claims is not read,
-    so like attributes it may hold any number.
-
     The spec lets every extension field carry `"must_understand": false`,
     which tells a reader that does not understand the member that it may
     ignore it. So the configuration declares `must_understand`, and a
@@ -599,17 +592,16 @@ class ExtraFieldDefinition(Definition[C]):
     def _refined(
         cls, data: object, loc: Loc, definition: Definition[Any] | None
     ) -> tuple[JSONValue | UNSET, Problems]:
-        # The member's value is at the member's location, `loc`, and is
-        # refined as user data: the checks that read it decide what it may
-        # hold. A claimed member's value must be an object, or no
+        # The member's value is at the member's location, `loc`: the
+        # checks that read it decide what it may hold. A claimed member's value must be an object, or no
         # definition can read it.
         name = cls._named_configuration(data)[0]
         if name is None or not is_object(data):
-            refined, found = refine_user_data(data, loc)
+            refined, found = refine_json(data, loc)
             return (UNSET if len(found) != 0 else refined), ()
         if definition is not None and not is_object(data[name]):
             return UNSET, (ValidationProblem(loc, "expected an object", "invalid_type"),)
-        value, found = refine_user_data(data[name], loc)
+        value, found = refine_json(data[name], loc)
         return (UNSET if len(found) != 0 else {name: value}), ()
 
     @classmethod
@@ -618,14 +610,14 @@ class ExtraFieldDefinition(Definition[C]):
         # location.
         name = cls._named_configuration(data)[0]
         if name is None or not is_object(data):
-            return refine_user_data(data, loc)[1]
-        return refine_user_data(data[name], loc)[1]
+            return refine_json(data, loc)[1]
+        return refine_json(data[name], loc)[1]
 
     @classmethod
     def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        # A member nothing claims is user data, like attributes: it need
-        # only be JSON, with any number, which `_refined` found it is
-        # unless `json` is `UNSET`.
+        # A member nothing claims is not interpreted, like attributes: it
+        # need only be JSON, which `_refined` found it is unless `json` is
+        # `UNSET`.
         if json is not UNSET:
             return ()
         return cls._not_json(data, loc)

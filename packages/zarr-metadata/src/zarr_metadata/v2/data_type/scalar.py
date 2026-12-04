@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from zarr_metadata._json import ValidationProblem
-from zarr_metadata.definition._definition import ConstantFillValue
+from zarr_metadata.definition._definition import ConstantFillValue, non_finite_fill_value
 from zarr_metadata.v2._definition import ZarrV2DataTypeDefinition
 from zarr_metadata.v2._types.data_type import (
     ZarrV2ByteOrder,
@@ -49,6 +50,24 @@ class _InRange:
             yield ValidationProblem(
                 (), f"expected an integer in [{low}, {high}], got {value}", "invalid_value"
             )
+
+
+def _float_fill_value_rules(
+    configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2FloatFillValue
+) -> Iterator[ValidationProblem]:
+    """The rule for a float fill value: a number that is not finite is written by its name."""
+    yield from non_finite_fill_value(value)
+
+
+def _complex_fill_value_rules(
+    configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2ComplexFillValue
+) -> Iterator[ValidationProblem]:
+    """The rule for a complex fill value: a component that is a number that is not finite is written by its name, as a float fill value is."""
+    if value is None:
+        return
+    for index, part in enumerate(value):
+        for found in non_finite_fill_value(part):
+            yield dataclasses.replace(found, loc=(index, *found.loc))
 
 
 def _float_canonical(
@@ -132,6 +151,7 @@ FLOAT_DATA_TYPE_V2: Final = ZarrV2DataTypeDefinition(
     configuration=ZarrV2ScalarConfiguration,
     rules=sized((2, 4, 8), frozenset()),
     fill_value=ZarrV2FloatFillValue,
+    fill_value_rules=_float_fill_value_rules,
     fill_value_default=ConstantFillValue(0.0),
     fill_value_canonical=_float_canonical,
 )
@@ -142,6 +162,7 @@ COMPLEX_DATA_TYPE_V2: Final = ZarrV2DataTypeDefinition(
     configuration=ZarrV2ScalarConfiguration,
     rules=sized((8, 16), frozenset()),
     fill_value=ZarrV2ComplexFillValue,
+    fill_value_rules=_complex_fill_value_rules,
     fill_value_default=ConstantFillValue((0.0, 0.0)),
     fill_value_canonical=_complex_canonical,
 )

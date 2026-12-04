@@ -17,7 +17,6 @@ is, and the strict read reports it.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Literal, TypeAlias, TypedDict, cast
@@ -37,6 +36,7 @@ from zarr_metadata._typed_json import Loc, check
 from zarr_metadata.definition._context import (
     scoped,
 )
+from zarr_metadata.definition._definition import non_finite_name
 from zarr_metadata.model._group_v2 import (
     ZarrV2ConsolidatedMetadataReading,
     ZarrV2NodeMetadataReading,
@@ -423,14 +423,14 @@ def _non_finite_named(
     """`document`, an array of either format with a `fill_value` of a float data type when `is_float` and of a complex one otherwise, with a non-finite fill value, or complex fill value component, written by its name. Each name written is added to `repairs`, located under `at`."""
     fill_value = document["fill_value"]
     if is_float:
-        name = _non_finite_name(fill_value)
+        name = non_finite_name(fill_value)
         if name is None:
             return document
         repairs.append(_non_finite_repair((*at, "fill_value"), name, "a fill value"))
         return {**document, "fill_value": name}
     if not is_list_or_tuple(fill_value) or len(fill_value) != 2:
         return document
-    names = [_non_finite_name(component) for component in fill_value]
+    names = [non_finite_name(component) for component in fill_value]
     if all(name is None for name in names):
         return document
     repairs.extend(
@@ -443,15 +443,6 @@ def _non_finite_named(
         for component, name in zip(fill_value, names, strict=True)
     )
     return {**document, "fill_value": repaired}
-
-
-def _non_finite_name(value: object) -> str | None:
-    """The name the v2 spec gives `value`, a non-finite float: `"NaN"`, `"Infinity"` or `"-Infinity"`. None for any other value."""
-    if not isinstance(value, float) or math.isfinite(value):
-        return None
-    if math.isnan(value):
-        return "NaN"
-    return "Infinity" if value > 0 else "-Infinity"
 
 
 def _non_finite_repair(loc: Loc, name: str, what: str) -> Repair:
