@@ -111,7 +111,7 @@ def test_validation_error_carries_problems() -> None:
     assert (error["type"], error["loc"], error["msg"]) == (
         "missing_key",
         ("metadata", "chunk_key_encoding"),
-        "missing required key",
+        "missing required key 'chunk_key_encoding'",
     )
     # For a missing key, the input is the object that lacks the key, as in pydantic's own errors.
     assert error["input"] == doc

@@ -3,18 +3,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING
 
 import pytest
-from typing_extensions import TypeAliasType, TypedDict
+from typing_extensions import TypedDict
 
-from zarr_metadata._common import JSONValue, UserJSONValue
-from zarr_metadata._json import JSON_DEPTH, Problems, refine_user_data
-from zarr_metadata.definition import Definition
-from zarr_metadata.definition._definition import typed_document
+from zarr_metadata._common import UserJSONValue
+from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata.model import ZarrV3ArrayMetadata, read_array_metadata_v3
-from zarr_metadata.v3._common import ZarrV3CodecDeclaration, ZarrV3DeclarationJSON
 from zarr_metadata.v3.definition import CORE_CONTEXT, ArrayExtraFieldDefinition, ZarrV3Context
 
 if TYPE_CHECKING:
@@ -133,54 +129,3 @@ def test_every_problem_in_a_document_is_reported(
     assert found == expected
     if "acme.note" in doc:
         assert "acme.note" in reading.extra_fields
-
-
-class _PairDocument(TypedDict, closed=True):
-    pair: tuple[ZarrV3CodecDeclaration, float]
-
-
-class _NestedDocument(TypedDict, closed=True):
-    nested: tuple[tuple[ZarrV3CodecDeclaration, ...], ...]
-
-
-class _OpenDocument(TypedDict):
-    codec: ZarrV3CodecDeclaration
-
-
-_OwnWayDeclaration = TypeAliasType("_OwnWayDeclaration", ZarrV3DeclarationJSON)
-
-
-@dataclass(frozen=True, kw_only=True, slots=True, repr=False)
-class _OwnWayDefinition(Definition[Any], kind=True, format=3):
-    label: ClassVar[str] = "own-way declaration"
-    declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (_OwnWayDeclaration,)
-
-    @classmethod
-    def _refined(
-        cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | None, Problems]:
-        return refine_user_data(data, loc)
-
-
-class _OwnWayDocument(TypedDict, closed=True):
-    own: _OwnWayDeclaration
-
-
-def test_error_a_member_holding_a_declaration_and_a_scalar_is_not_compiled() -> None:
-    with pytest.raises(TypeError, match="may hold only declarations and JSON values"):
-        typed_document({}, _PairDocument)
-
-
-def test_error_a_member_holding_declarations_in_nested_arrays_is_not_compiled() -> None:
-    with pytest.raises(TypeError, match="may hold only declarations and JSON values"):
-        typed_document({}, _NestedDocument)
-
-
-def test_error_a_member_holding_a_kind_that_refines_its_own_way_is_not_compiled() -> None:
-    with pytest.raises(TypeError, match="which are not refined as JSON"):
-        typed_document({}, _OwnWayDocument)
-
-
-def test_error_a_document_whose_other_keys_are_not_user_data_is_not_compiled() -> None:
-    with pytest.raises(TypeError, match="must be closed, or have extra_items=UserJSONValue"):
-        typed_document({}, _OpenDocument)

@@ -73,16 +73,18 @@ from typing_extensions import NoExtraItems, TypeIs, is_typeddict
 
 from zarr_metadata._common import JSONValue, UserJSONValue
 from zarr_metadata._json import (
+    JSON_DEPTH,
     ValidationProblem,
     choices,
     copied,
-    is_canonical_json,
-    is_json,
+    is_array,
     is_list_or_tuple,
     is_object,
     listed,
+    nested_past_the_levels,
     outside_of,
     refine_json,
+    refine_user_data,
     shown,
     with_input,
 )
@@ -582,7 +584,7 @@ def fixed_length(annotation: object) -> int | None:
 
 def _has_length(length: int | None, value: object) -> bool:
     """Whether `value` has `length` elements, when a branch is an array of a fixed length. Any value passes a branch without one."""
-    return length is None or (is_list_or_tuple(value) and len(value) == length)
+    return length is None or (is_array(value) and len(value) == length)
 
 
 def has_shape(shape: str | None, value: object) -> bool:
@@ -599,15 +601,53 @@ def has_shape(shape: str | None, value: object) -> bool:
     if shape == "null":
         return value is None
     if shape == "tuple":
-        return isinstance(value, (list, tuple))
+        return is_array(value)
     return isinstance(value, Mapping)  # "mapping"
 
 
 # --- the parsers ---------------------------------------------------------
+#
+# A parser refines what it reads as it checks it, so it takes a value as a
+# document holds it, not only canonical JSON: a scalar comes back as the
+# JSON value it stands for (a `StrEnum` member as its string), an array of
+# any kind of sequence comes back as a tuple, and any mapping as a dict. A
+# number must be finite, except in a value annotated `UserJSONValue`, and a
+# container must sit within `JSON_DEPTH` levels of the root of the
+# document, which `loc` locates it below. So a value that is not JSON is
+# reported where it sits, as `refine_json` reports it, and does not hide a
+# problem anywhere else in the document.
+
+
+def _plain(value: object) -> bool:
+    """Whether `value` is a JSON scalar of a type `json.loads` builds, which needs no refining. Nearly every value is one, so this is checked first, by type alone."""
+    cls = type(value)
+    if cls is str or cls is bool or value is None:
+        return True
+    if cls is float:
+        return math.isfinite(cast("float", value))
+    return cls is int and cast("int", value).bit_length() <= 64
+
+
+def _container(value: object) -> bool:
+    """Whether `value` is a JSON container as Python represents one: a mapping or a sequence that is not text."""
+    return is_object(value) or is_array(value)
+
+
+def _too_deep(value: object, loc: Loc) -> tuple[ValidationProblem, ...]:
+    """The problem for `value`, a container at `loc`, if it sits deeper than `JSON_DEPTH` levels below the root of the document."""
+    if len(loc) < JSON_DEPTH:
+        return ()
+    past = nested_past_the_levels(value, loc)
+    return () if past is None else (past,)
 
 
 def _scalar(description: str, admits: Callable[[object], bool]) -> Parser:
     def parse(value: object, loc: Loc) -> Parsed:
+        if not _plain(value) and not _container(value):
+            refined, found = refine_json(value, loc)
+            if len(found) != 0:
+                return value, found
+            value = refined
         if admits(value):
             return value, ()
         return value, problem(loc, f"expected {description}, got {shown(value)}")
@@ -625,17 +665,19 @@ _NULL: Final = _scalar("null", lambda value: value is None)
 
 
 def _json(value: object, loc: Loc) -> Parsed:
-    """A member annotated `JSONValue`: JSON as RFC 8259 defines it. A value refined as user data may hold a number that is not finite, which is reported where it sits, as `refine_json` reports it."""
-    if is_json(value):
-        return value, ()
-    _, found = refine_json(value, loc)
-    if len(found) != 0:
-        return value, found
-    return value, problem(loc, f"expected a JSON value, got {shown(value)}")
+    """A member annotated `JSONValue`: JSON as RFC 8259 defines it, refined, or every reason it is not JSON, each where it sits."""
+    refined, found = refine_json(value, loc)
+    return (value if len(found) != 0 else refined), found
+
+
+def _user_json(value: object, loc: Loc) -> Parsed:
+    """A member annotated `UserJSONValue`: JSON in which a number need not be finite, refined, or every other reason it is not JSON."""
+    refined, found = refine_user_data(value, loc)
+    return (value if len(found) != 0 else refined), found
 
 
 _JSON: Final[Parser] = _json
-_USER_JSON: Final = _scalar("a JSON value", lambda value: is_canonical_json(value, finite=False))
+_USER_JSON: Final[Parser] = _user_json
 
 
 def one_of(allowed: tuple[object, ...]) -> Parser:
@@ -649,6 +691,11 @@ def one_of(allowed: tuple[object, ...]) -> Parser:
     """
 
     def parse(value: object, loc: Loc) -> Parsed:
+        if not _plain(value) and not _container(value):
+            refined, found = refine_json(value, loc)
+            if len(found) != 0:
+                return value, found
+            value = refined
         if not any(value == entry and type(value) is type(entry) for entry in allowed):
             return value, (outside_of(loc, value, allowed),)
         return value, ()
@@ -660,8 +707,11 @@ def sequence_of(element: Parser) -> Parser:
     """A member whose type is an array of one element type, parsed element by element."""
 
     def parse(value: object, loc: Loc) -> Parsed:
-        if not is_list_or_tuple(value):
+        if not is_list_or_tuple(value) and not is_array(value):
             return value, problem(loc, f"expected an array, got {shown(value)}")
+        deep = _too_deep(value, loc)
+        if len(deep) != 0:
+            return value, deep
         entries = value
         parsed: list[object] = []
         found: list[ValidationProblem] = []
@@ -678,8 +728,11 @@ def fixed_tuple(elements: Sequence[Parser], description: str) -> Parser:
     """A member whose type is an array of a fixed length, parsed position by position."""
 
     def parse(value: object, loc: Loc) -> Parsed:
-        if not is_list_or_tuple(value):
+        if not is_list_or_tuple(value) and not is_array(value):
             return value, problem(loc, f"expected {description}, got {shown(value)}")
+        deep = _too_deep(value, loc)
+        if len(deep) != 0:
+            return value, deep
         entries = tuple(value)
         if len(entries) != len(elements):
             return entries, problem(loc, f"expected {description}, got {shown(entries)}")
@@ -768,6 +821,9 @@ def _by_tag(branches: Sequence[Branch], tag: Tag, value: object, loc: Loc) -> Pa
     if not is_object(value) or key not in value:
         return value, problem((*loc, key), f"missing required key {key!r}", "missing_key")
     said = value[key]
+    if not _plain(said) and not _container(said):
+        refined, found = refine_json(said, (*loc, key))
+        said = said if len(found) != 0 else refined
     index = picks.get((type(said), said)) if _hashable(said) else None
     if index is None:
         return value, (outside_of((*loc, key), said, tuple(entry for _, entry in picks)),)
@@ -799,6 +855,9 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
     def parse(value: object, loc: Loc) -> Parsed:
         if not is_object(value):
             return value, problem(loc, f"expected an object, got {shown(value)}")
+        deep = _too_deep(value, loc)
+        if len(deep) != 0:
+            return value, deep
         entries = value
         parsed: dict[str, object] = {}
         found: list[ValidationProblem] = []
@@ -836,6 +895,9 @@ def mapping_of(value: Parser) -> Parser:
     def parse(candidate: object, loc: Loc) -> Parsed:
         if not is_object(candidate):
             return candidate, problem(loc, f"expected an object, got {shown(candidate)}")
+        deep = _too_deep(candidate, loc)
+        if len(deep) != 0:
+            return candidate, deep
         entries = candidate
         parsed: dict[str, object] = {}
         found: list[ValidationProblem] = []
@@ -1514,9 +1576,10 @@ def check(
 ) -> tuple[T | None, tuple[ValidationProblem, ...]]:
     """Type-check `value` as `shape`, a TypedDict. Returns the typed value or None, and every problem.
 
-    This function first refines `value` to JSON (arrays as tuples, string
-    keys, finite floats), then checks it member by member. Each problem is
-    located under `loc`. The returned value holds only what `shape` allows.
+    The check refines `value` as it goes (arrays as tuples, string keys,
+    a number finite except where the annotation is `UserJSONValue`), so a
+    part that is not JSON is reported where it sits, beside the problems
+    of every other member. Each problem is located under `loc`. The returned value holds only what `shape` allows.
     A key that a closed TypedDict does not declare is reported as
     `unknown_key` and left out, and the value is still returned. Any other
     problem means the value is not returned (None). The nesting-depth limit
@@ -1528,10 +1591,7 @@ def check(
     if not is_typeddict(shape):
         msg = f"{shape!r} is not a TypedDict"
         raise TypeError(msg)
-    refined, problems = refine_json(value, loc)
-    if len(problems) != 0:
-        return None, with_input(problems, value, loc)
-    typed, found = _checker(shape)(refined, loc)
+    typed, found = _checker(shape)(value, loc)
     readable = all(problem.kind == "unknown_key" for problem in found)
     return (cast("T", typed) if readable else None), with_input(found, value, loc)
 

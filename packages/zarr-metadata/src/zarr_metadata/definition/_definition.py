@@ -63,7 +63,6 @@ from typing_extensions import TypeAliasType, TypeVar, is_typeddict
 from zarr_metadata._common import (
     EmptyConfiguration,
     JSONValue,
-    UserJSONValue,
     ZarrV3NamedConfigJSON,
 )
 from zarr_metadata._json import (
@@ -71,17 +70,13 @@ from zarr_metadata._json import (
     ValidationProblem,
     copied,
     frozen,
-    is_array,
-    is_list_or_tuple,
     is_object,
     is_tuple,
     json_text,
-    nested_past_the_levels,
     refine_json,
     refine_user_data,
     said,
     shown,
-    shown_key,
     with_input,
     within,
 )
@@ -93,7 +88,6 @@ from zarr_metadata._typed_json import (
     is_alias,
     parser,
     problem,
-    strip_annotation,
     typeddict_keys,
     unread_in,
 )
@@ -113,9 +107,6 @@ a kind is written without a type argument:
 
 
 T = TypeVar("T")
-
-_Found = TypeVar("_Found")
-"""A declaration as a checker returns it in a typed value: a `_NestedDeclaration` or a `FoundDeclaration`."""
 
 
 D = TypeVar("D", bound="Definition[Any]")
@@ -600,7 +591,7 @@ class Context(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class _NestedDeclaration:
-    """A declaration that the check found inside a configuration: its location, its kind, and its JSON.
+    """A declaration that the check found in a configuration or a document: its location, its kind, and its JSON.
 
     The checker returns this in place of the JSON wherever a declaration alias
     appears. `_checked` collects each one and puts its JSON back. It is
@@ -611,29 +602,33 @@ class _NestedDeclaration:
     loc: Loc
     kind: type[Definition[Any]]
     json: JSONValue
+    """The declaration refined as JSON; None when it is not JSON."""
     alias: TypeAliasType
     """Whether the member that holds it accepts only codecs of static size."""
+    written: object
+    """The declaration as written."""
+    problems: Problems
+    """Every reason the declaration is not JSON, located in the input."""
+
+
+class _DeclarationParser:
+    """The parser of a member that holds a declaration: it refines the declaration where it sits and passes it on, with every reason it is not JSON. The declaration itself is never a problem of the member's type: whoever reads it (`check` without a scope, `resolve` with one) checks the envelope and maps the name to a definition, and refuses one that is not JSON."""
+
+    def __init__(self, kind: type[Definition[Any]], alias: TypeAliasType) -> None:
+        self.kind = kind
+        self.alias = alias
+
+    def __call__(self, value: object, loc: Loc) -> Parsed:
+        refined, found = refine_json(value, loc)
+        return _NestedDeclaration(loc, self.kind, refined, self.alias, value, found), ()
 
 
 def _declaration(annotation: object) -> Parser | None:
-    """The one checker shape that this module defines: a member that holds a declaration.
-
-    The value is checked only as a bare name or an object, and passed on.
-    Whoever reads the declaration (`check` without a scope, `resolve` with one)
-    checks the envelope and maps the name to a definition.
-    """
+    """The one checker shape that this module defines: a member that holds a declaration."""
     kind = declaration_kind(annotation)
     if kind is None or not is_alias(annotation):
         return None
-    alias = annotation
-
-    def parse(value: object, loc: Loc) -> Parsed:
-        # The value is refined JSON, which the checker types only as
-        # `object`. If it is not a declaration at all, the kind's envelope check
-        # reports that.
-        return _NestedDeclaration(loc, kind, cast("JSONValue", value), alias), ()
-
-    return parse
+    return _DeclarationParser(kind, annotation)
 
 
 def _vetting(annotation: object) -> Parser | None:
@@ -715,18 +710,36 @@ class _Checker:
     nests: bool
 
 
+class _Meeting:
+    """The leaf of a checker: `_declaration`, recording whether the annotation it compiles holds a declaration anywhere."""
+
+    def __init__(self) -> None:
+        self.met = False
+
+    def __call__(self, annotation: object) -> Parser | None:
+        found = _declaration(annotation)
+        self.met = self.met or found is not None
+        return found
+
+
 @functools.cache
 def _checker(shape: type) -> _Checker:
     """The checker for a TypedDict, compiled once. Raises `TypeError` naming any part that no checker reads."""
-    met: list[object] = []
+    meeting = _Meeting()
+    parse = parser(shape, meeting)
+    return _Checker(parse, meeting.met)
 
-    def leaf(annotation: object) -> Parser | None:
-        found = _declaration(annotation)
-        if found is not None:
-            met.append(annotation)
-        return found
 
-    return _Checker(parser(shape, leaf), len(met) != 0)
+@functools.cache
+def _declaring(shape: type) -> frozenset[str]:
+    """The members of `shape`, a TypedDict, whose values may hold a declaration, so a search for declarations walks only these."""
+    held: set[str] = set()
+    for key, (annotation, _) in typeddict_keys(shape).members.items():
+        meeting = _Meeting()
+        parser(annotation, meeting)
+        if meeting.met:
+            held.add(key)
+    return frozenset(held)
 
 
 def _checked(
@@ -746,20 +759,20 @@ def _typed(
     if not checker.nests:
         return typed, found, ()
     nested: list[_NestedDeclaration] = []
-    _collect(typed, _NestedDeclaration, nested)
+    _collect(typed, nested)
     return typed, found, tuple(nested)
 
 
-def _collect(value: object, kind: type[_Found], found: list[_Found]) -> None:
-    """Append to `found` each declaration of type `kind` (as a checker returns one: a `_NestedDeclaration` or a `FoundDeclaration`) inside `value`, in order."""
-    if isinstance(value, kind):
-        found.append(value)
+def _collect(value: object, nested: list[_NestedDeclaration]) -> None:
+    """Append to `nested` each nested declaration that the checker returned inside `value`, in order."""
+    if isinstance(value, _NestedDeclaration):
+        nested.append(value)
     elif is_tuple(value):
         for entry in value:
-            _collect(entry, kind, found)
+            _collect(entry, nested)
     elif is_object(value):
         for entry in value.values():
-            _collect(entry, kind, found)
+            _collect(entry, nested)
 
 
 def _as_written(declaration: _NestedDeclaration) -> JSONValue:
@@ -783,19 +796,17 @@ def _put_back(
     """Replace each of `nested` (the declarations the checker returned inside `value`) with the result of `put`. Return `value` unchanged when there are none."""
     if len(nested) == 0:
         return value
-    return _putting_back(value, _NestedDeclaration, put)
+    return _putting_back(value, put)
 
 
-def _putting_back(
-    value: object, kind: type[_Found], put: Callable[[_Found], JSONValue | None]
-) -> object:
-    """`value` with each declaration of type `kind` inside it replaced by the result of `put`: a recursive walk."""
-    if isinstance(value, kind):
+def _putting_back(value: object, put: Callable[[_NestedDeclaration], JSONValue]) -> object:
+    """`_put_back` for a value that contains nested declarations: a recursive walk."""
+    if isinstance(value, _NestedDeclaration):
         return put(value)
     if is_tuple(value):
-        return tuple(_putting_back(entry, kind, put) for entry in value)
+        return tuple(_putting_back(entry, put) for entry in value)
     if is_object(value):
-        return {key: _putting_back(entry, kind, put) for key, entry in value.items()}
+        return {key: _putting_back(entry, put) for key, entry in value.items()}
     return value
 
 
@@ -899,289 +910,87 @@ def _configuration_checked(
 
 
 @dataclass(frozen=True, slots=True)
-class FoundDeclaration:
-    """A declaration that `typed_document` found in a document: where the document holds it, the kind it is read as, and the declaration as written and as refined."""
-
-    loc: Loc
-    """The location of the declaration in the document."""
-    kind: type[Definition[Any]]
-    """The kind the member's annotation reads the declaration as."""
-    alias: TypeAliasType
-    """The declaration alias of the member that holds it, which may admit only some definitions of the kind."""
-    written: object
-    """The declaration as the document writes it."""
-    json: JSONValue | None
-    """The declaration refined as JSON; None when it is not JSON."""
-    problems: Problems
-    """Every reason the declaration is not JSON, located in the document."""
-
-
-@dataclass(frozen=True, slots=True)
 class TypedDocument:
     """A document's members as its TypedDict types them, before any scope reads its declarations and extension fields."""
 
     members: dict[str, JSONValue]
-    """Each member the TypedDict declares that has no problem of its type, by key, in the document's order, as refined and parsed; each declaration it holds is refined (None when it is not JSON, which `declarations` reports)."""
-    declarations: tuple[FoundDeclaration, ...]
-    """Each declaration the members hold, in the document's order."""
+    """Each member the TypedDict declares that has no problem of its type, by key, refined; each declaration in it as refined (None when it is not JSON, which reading it reports)."""
+    declarations: tuple[_NestedDeclaration, ...]
+    """Each declaration the members hold, in order, located in the input."""
     extension_fields: dict[str, object]
     """Each member the TypedDict does not declare, by key, as written, for the scope to read."""
     problems: Problems
     """Every reason a member is not what its annotation says, located in the document."""
 
 
-class _Refining:
-    """A leaf parser of a member parsed as written: it refines the value where the leaf sits, so nesting depth counts from the root of the input, and returns the refined value or the reasons it is not JSON."""
-
-    def __init__(self, refine: Callable[[object, Loc], tuple[JSONValue | None, Problems]]) -> None:
-        self.refine = refine
-
-    def __call__(self, value: object, loc: Loc) -> Parsed:
-        refined, found = self.refine(value, loc)
-        return (value if len(found) != 0 else refined), found
-
-
-class _FindingDeclaration:
-    """A leaf parser of a member parsed as written, for a member annotated with a declaration alias: it refines the declaration where it sits and passes it on, with any reason it is not JSON, for a scope to read. The declaration itself is never a problem of the member's type."""
-
-    def __init__(self, kind: type[Definition[Any]], alias: TypeAliasType) -> None:
-        self.kind = kind
-        self.alias = alias
-
-    def __call__(self, value: object, loc: Loc) -> Parsed:
-        refined, found = refine_json(value, loc)
-        json = refined if len(found) == 0 else None
-        return FoundDeclaration(loc, self.kind, self.alias, value, json, found), ()
-
-
-def _passed_on(value: object, loc: Loc) -> Parsed:
-    """A leaf parser for a value the refining of its member already checked: passed on as it is."""
-    return value, ()
-
-
-class _MemberLeaf:
-    """The leaf `typed_document` compiles a member's parser with, for one way of reading the member, recording whether the annotation holds user data or a declaration alias.
-
-    `refined` reads a member refined as JSON: every JSON value is passed on.
-    `user` reads a member refined as user data: user data is passed on,
-    and a JSON value is checked for numbers that are not finite. `written`
-    reads a member as the document writes it: each JSON value, user data
-    and declaration is refined where it sits, so one that is not JSON does
-    not hide a problem elsewhere in the member.
-
-    Only those leaves refine what they read, and only the member itself is
-    made a tuple when it is an array of another type, so a member read as
-    written may hold declarations, JSON values and user data, alone or in
-    one array. Anything else in it raises `TypeError` when the member is
-    compiled, rather than reading a value that was never refined. So does
-    a declaration of a kind that refines its declarations its own way,
-    since the leaf refines it as JSON.
-    """
-
-    def __init__(self, way: Literal["refined", "user", "written"]) -> None:
-        self.way = way
-        self.user = False
-        self.nests = False
-        self.top = True
-
-    def __call__(self, annotation: object) -> Parser | None:
-        top, self.top = self.top, False
-        if annotation is UserJSONValue:
-            self.user = True
-            return _Refining(refine_user_data) if self.way == "written" else _passed_on
-        if annotation is JSONValue:
-            if self.way == "written":
-                return _Refining(refine_json)
-            return _passed_on if self.way == "refined" else None
-        kind = declaration_kind(annotation)
-        if kind is not None and is_alias(annotation):
-            if not _refines_as_json(kind):
-                msg = f"{annotation!r} holds {kind.__name__} declarations, which are not refined as JSON, so a document member cannot hold them"
-                raise TypeError(msg)
-            self.nests = True
-            return _FindingDeclaration(kind, annotation)
-        if self.way != "written" or (top and get_origin(annotation) is tuple):
-            return None
-        msg = f"a document member that holds a declaration may hold only declarations and JSON values, alone or in one array, not {annotation!r}"
-        raise TypeError(msg)
-
-
-@dataclass(frozen=True, slots=True)
-class _Member:
-    """How `typed_document` reads one member of a document: the parser its annotation compiles to, and how the member is refined before it, if at all."""
-
-    parse: Parser
-    refine: Callable[[object, Loc], tuple[JSONValue | None, Problems]] | None
-    """`refine_json` or `refine_user_data` for a member refined whole before it is parsed; None for a member that holds a declaration, which is parsed as written, each leaf refined where it sits."""
-
-
-def _member(annotation: object) -> _Member:
-    """How `typed_document` reads a member annotated `annotation`.
-
-    A member that holds a declaration is parsed as written, so a
-    declaration that is not JSON is still passed on, and refused by the
-    scope, without hiding the other declarations of the member. A member
-    that holds user data is refined as user data, so the parser decides
-    where a number that is not finite may be. Any other member is refined
-    as JSON.
-    """
-    probe = _MemberLeaf("refined")
-    parse = parser(annotation, probe)
-    if probe.nests:
-        return _Member(parser(annotation, _MemberLeaf("written")), refine=None)
-    if probe.user:
-        return _Member(parser(annotation, _MemberLeaf("user")), refine_user_data)
-    return _Member(parse, refine_json)
-
-
-@dataclass(frozen=True, slots=True)
-class _MemberParsers:
-    """How `typed_document` reads each member a document's TypedDict declares."""
-
-    members: Mapping[str, _Member]
-    required: frozenset[str]
-    closed: bool
-    """Whether the TypedDict is closed, so a member it does not declare is an unknown key rather than an extension field."""
-
-
-@functools.cache
-def _member_parsers(shape: type) -> _MemberParsers:
-    """How `typed_document` reads each member of `shape`, a document's TypedDict, compiled once.
-
-    Raises `TypeError` for an open `shape` whose other keys may hold
-    anything but user data: `typed_document` passes those on as written,
-    for the definition that claims each one to read.
-    """
-    keys = typeddict_keys(shape)
-    if not keys.closed and strip_annotation(keys.extra_items)[0] is not UserJSONValue:
-        msg = f"{shape.__name__} must be closed, or have extra_items=UserJSONValue, to type a document"
-        raise TypeError(msg)
-    return _MemberParsers(
-        MappingProxyType(
-            {key: _member(annotation) for key, (annotation, _) in keys.members.items()}
-        ),
-        keys.required,
-        keys.closed,
-    )
-
-
-def _as_refined(declaration: FoundDeclaration) -> JSONValue | None:
-    """A declaration `typed_document` found, as refined: None when it is not JSON."""
-    return declaration.json
-
-
-def _typed_member(member: _Member, value: object, at: Loc, key: str) -> tuple[object, Problems]:
-    """`value`, the member `key` of a document at `at`, read as `member` says: the parsed value and every problem, located in the document."""
-    if member.refine is not None:
-        refined, found = member.refine(value, (*at, key))
-        if len(found) != 0:
-            return None, within(found, at)
-        return member.parse(refined, (key,))
-    # Parsed as written, from the root of the input. A container checks its
-    # own depth here; each leaf in it checks its own when it is refined.
-    past = nested_past_the_levels(value, (*at, key))
-    if past is not None:
-        return None, within((past,), at)
-    if is_array(value) and not is_list_or_tuple(value):
-        value = tuple(value)
-    typed, found = member.parse(value, (*at, key))
-    return typed, within(found, at)
-
-
 def typed_document(doc: Mapping[object, object], shape: type, at: Loc = ()) -> TypedDocument:
     """Type `doc`, a document at `at`, as `shape`, its TypedDict: the first step of reading a document, before any scope reads its declarations and extension fields.
 
-    Each member is checked on its own, so a problem in one does not hide a
-    problem in another, and is refined once, from the root of the input,
-    so nesting depth counts from there. The annotation decides where a
-    number that is not finite may be: in a value annotated
-    `UserJSONValue` (a node's attributes), and nowhere else. A member
-    annotated with a declaration alias holds a declaration, which is
-    refined where it sits and passed on for a scope to read: its envelope
-    is checked there, by the kind the alias names, and one that is not
-    JSON is refused there. A member the TypedDict does not declare is an
-    extension field: what it holds is for the definition in scope that
-    claims its key, so it is passed on as written. A required member
-    `doc` lacks, a key that is not a string, and a key a closed TypedDict
-    does not declare are problems.
+    The document is checked as any configuration is, by the checker its
+    TypedDict compiles to, which refines each value where it reads it. So
+    each member is checked on its own, a problem in one does not hide a
+    problem in another, nesting depth counts from the root of the input,
+    and a number that is not finite may be only where the annotation is
+    `UserJSONValue` (a node's attributes). Each declaration is passed on
+    for a scope to read, with every reason it is not JSON. A member an open
+    TypedDict does not declare is an extension field: what it holds is for
+    the definition in scope that claims its key, so it is passed on as
+    written.
     """
-    parsers = _member_parsers(shape)
-    problems: list[ValidationProblem] = [
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in sorted(parsers.required - doc.keys())
-    ]
-    members: dict[str, JSONValue] = {}
-    declarations: list[FoundDeclaration] = []
+    keys = typeddict_keys(shape)
     extension_fields: dict[str, object] = {}
-    for key, value in doc.items():
-        if not isinstance(key, str):
-            message = f"non-string top-level key {shown_key(key)}"
-            problems.append(ValidationProblem((), message, "invalid_type"))
-            continue
-        member = parsers.members.get(key)
-        if member is None:
-            if parsers.closed:
-                problems.append(ValidationProblem((key,), f"unexpected key {key!r}", "unknown_key"))
-            else:
+    declared: Mapping[object, object] = doc
+    if not keys.closed:
+        declared = {}
+        for key, value in doc.items():
+            if isinstance(key, str) and key not in keys.members:
                 extension_fields[key] = value
-            continue
-        typed, found = _typed_member(member, value, at, key)
-        problems.extend(found)
-        if len(found) != 0:
-            continue
-        if member.refine is not None:
-            members[key] = cast("JSONValue", typed)
-            continue
-        found_here: list[FoundDeclaration] = []
-        _collect(typed, FoundDeclaration, found_here)
-        members[key] = cast("JSONValue", _putting_back(typed, FoundDeclaration, _as_refined))
-        if len(at) == 0:
-            declarations.extend(found_here)
-        else:
-            # Built directly: `dataclasses.replace` costs more than the
-            # rest of the move, for every declaration in a listing.
-            declarations.extend(
-                FoundDeclaration(
-                    each.loc[len(at) :],
-                    each.kind,
-                    each.alias,
-                    each.written,
-                    each.json,
-                    within(each.problems, at),
-                )
-                for each in found_here
-            )
-    return TypedDocument(members, tuple(declarations), extension_fields, tuple(problems))
-
-
-@functools.cache
-def _refines_as_json(kind: type[Definition[Any]]) -> bool:
-    """Whether `kind` refines its declarations as JSON, as `Definition._refined` does, rather than its own way."""
-    return not any(
-        "_refined" in vars(base) for base in kind.__mro__[: kind.__mro__.index(Definition)]
+            else:
+                declared[key] = value
+    typed, found = _checker(shape).parse(declared, at)
+    problems = within(found, at)
+    # A member with a problem comes back as written, at any depth, so only
+    # the members that typed cleanly are kept and searched for declarations.
+    # The checker builds a new object unless the document is refused whole.
+    wrong = {problem.loc[0] for problem in problems if len(problem.loc) != 0}
+    kept = (
+        {}
+        if typed is declared
+        else {
+            key: value
+            for key, value in cast("dict[str, object]", typed).items()
+            if key not in wrong
+        }
     )
+    declaring = _declaring(shape)
+    nested: list[_NestedDeclaration] = []
+    members: dict[str, JSONValue] = {}
+    for key, value in kept.items():
+        if key in declaring:
+            start = len(nested)
+            _collect(value, nested)
+            value = _put_back(value, _as_written, nested[start:])
+        members[key] = cast("JSONValue", value)
+    return TypedDocument(members, tuple(nested), extension_fields, problems)
 
 
 def read_found(
-    declaration: FoundDeclaration, context: Context, at: Loc = ()
+    declaration: _NestedDeclaration, context: Context, at: Loc = ()
 ) -> tuple[ResolvedDeclaration[Any], Problems]:
     """Read `declaration`, which `typed_document` found in a document at `at`, in `context`, as `resolve` reads it, and check that the member's alias admits the definition that read it. The problems are located in the document.
 
     `typed_document` refined the declaration as JSON, which is how its
-    kind refines declarations (a member cannot hold a kind that refines
-    them otherwise), so it is read without being refined again.
+    kind refines declarations, so it is read without being refined again.
     """
-    loc = (*at, *declaration.loc)
     resolved, found = resolve_refined(
         declaration.written,
         declaration.json,
-        _located(at, declaration.problems),
+        declaration.problems,
         declaration.kind,
         context,
-        loc,
+        declaration.loc,
     )
-    placed = _NestedDeclaration(loc, declaration.kind, declaration.json, declaration.alias)
-    return resolved, within((*found, *_sized(placed, resolved)), at)
+    return resolved, within((*found, *_sized(declaration, resolved)), at)
 
 
 def named_configuration(
@@ -2245,7 +2054,6 @@ __all__ = [
     "C",
     "Context",
     "Definition",
-    "FoundDeclaration",
     "Nested",
     "Problems",
     "RefusedDeclaration",

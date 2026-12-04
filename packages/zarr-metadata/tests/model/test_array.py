@@ -2292,7 +2292,9 @@ def test_missing_key_kind_is_machine_readable() -> None:
     del doc["chunk_key_encoding"]
     problems = read_array_metadata_v3(doc).problems
     assert problems == (
-        ValidationProblem(("chunk_key_encoding",), "missing required key", "missing_key"),
+        ValidationProblem(
+            ("chunk_key_encoding",), "missing required key 'chunk_key_encoding'", "missing_key"
+        ),
     )
 
 
@@ -2767,13 +2769,10 @@ def test_a_problem_shows_a_value_nested_too_deep_to_write_by_saying_so() -> None
         (problem.loc, problem.kind, problem.message)
         for problem in read_array_metadata_v2(document).problems
     ] == [(("zarr_format",), "invalid_type", "expected 2, got a value nested too deep to show")]
-    # A v3 document's `zarr_format` is refined before its annotation checks
-    # it, so the depth rule reports the container past the cap.
-    (problem,) = read_array_metadata_v3(
-        {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": deep}
-    ).problems
-    assert (problem.loc[0], problem.kind, problem.message) == (
-        "zarr_format",
-        "invalid_value",
-        f"nested deeper than the {JSON_DEPTH} levels a reader walks",
-    )
+    # A v3 document's `zarr_format` is refused the same way.
+    assert [
+        (problem.loc, problem.kind, problem.message)
+        for problem in read_array_metadata_v3(
+            {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": deep}
+        ).problems
+    ] == [(("zarr_format",), "invalid_type", "expected 3, got a value nested too deep to show")]

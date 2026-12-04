@@ -216,8 +216,8 @@ def read_array_v3(
     for declaration in typed.declarations:
         resolved, found = read_found(declaration, context, at)
         problems.extend(found)
-        key = cast("str", declaration.loc[0])
-        if len(declaration.loc) == 1:
+        key = cast("str", declaration.loc[len(at)])
+        if len(declaration.loc) == len(at) + 1:
             read[key] = resolved
         else:
             listed.setdefault(key, []).append(resolved)

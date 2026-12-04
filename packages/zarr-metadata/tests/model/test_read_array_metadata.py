@@ -379,7 +379,8 @@ def test_error_a_document_without_a_declaration_reads_it_as_unset(member: str) -
     reading = read_array_metadata_v3(document)
     assert getattr(reading, member) is UNSET
     assert (member,) not in [loc for loc, _ in reading.declarations()]
-    assert ValidationProblem((member,), "missing required key", "missing_key") in reading.problems
+    missing = ValidationProblem((member,), f"missing required key {member!r}", "missing_key")
+    assert missing in reading.problems
 
 
 def test_error_a_document_without_a_shape_hands_its_codecs_chunks_of_no_known_rank() -> None:
