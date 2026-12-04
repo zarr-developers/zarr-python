@@ -802,12 +802,24 @@ _NOSHUFFLE = {"cname": "lz4", "clevel": 5, "shuffle": "noshuffle", "blocksize": 
                 _LITTLE,
             ],
         ),
+        (
+            "data_type",
+            {"name": "numpy.datetime64", "configuration": {"unit": "us", "scale_factor": 1}},
+            {"name": "numpy.datetime64", "configuration": {"unit": "μs", "scale_factor": 1}},
+        ),
+        (
+            "data_type",
+            {"name": "numpy.timedelta64", "configuration": {"unit": "us", "scale_factor": 10}},
+            {"name": "numpy.timedelta64", "configuration": {"unit": "μs", "scale_factor": 10}},
+        ),
     ],
     ids=[
         "blosc-typesize-noshuffle",
         "zstd-checksum-false",
         "default-separator",
         "cast-value-rounding",
+        "datetime64-microseconds",
+        "timedelta64-microseconds",
     ],
 )
 def test_two_models_are_one_array_when_their_declarations_read_the_same(

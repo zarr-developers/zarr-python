@@ -6,9 +6,7 @@ See https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902
 
 from typing import Final
 
-from zarr_metadata._numpy import (
-    numpy_time_fill_value_canonical,
-)
+from zarr_metadata._numpy import numpy_time_canonical, numpy_time_fill_value_canonical
 from zarr_metadata.definition._definition import ConstantFillValue
 from zarr_metadata.v3._definition import DataTypeDefinition
 from zarr_metadata.v3._types.data_type import (
@@ -27,6 +25,7 @@ NUMPY_DATETIME64_DATA_TYPE: Final = DataTypeDefinition(
     configuration=NumpyDatetime64Configuration,
     fill_value=NumpyDatetime64FillValue,
     fill_value_default=ConstantFillValue("NaT"),
+    canonical=numpy_time_canonical,
     fill_value_canonical=numpy_time_fill_value_canonical,
     storage=numpy_time_storage,
     number_class="non_numeric",
@@ -42,6 +41,11 @@ Its own spec says it "is compatible with any codec that supports arrays of
 signed 64-bit integers"
 (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.datetime64/README.md?plain=1#L120),
 which those two codecs' specs do not bear out.
+
+A unit of `μs` and a unit of `us` describe the same type: "as per NumPy,
+`"us"` and `"μs"` are equivalent and interchangeable representations of
+microseconds"
+(https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.datetime64/README.md?plain=1#L87-L88).
 """
 
 

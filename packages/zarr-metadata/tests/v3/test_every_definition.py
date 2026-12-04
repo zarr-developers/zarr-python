@@ -365,6 +365,15 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
                 "configuration": {"data_type": "uint8", "out_of_range": "clamp"},
             },
         ),
+        # NumPy's two spellings of microseconds are one unit.
+        (
+            {"name": "numpy.datetime64", "configuration": {"unit": "μs", "scale_factor": 10}},
+            {"name": "numpy.datetime64", "configuration": {"unit": "us", "scale_factor": 10}},
+        ),
+        (
+            {"name": "numpy.timedelta64", "configuration": {"unit": "μs", "scale_factor": 1}},
+            {"name": "numpy.timedelta64", "configuration": {"unit": "us", "scale_factor": 1}},
+        ),
     ],
     ids=[
         "blosc-noshuffle",
@@ -380,12 +389,16 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
         "cast-value-rounding",
         "cast-value-other-rounding",
         "cast-value-out-of-range",
+        "datetime64-microseconds",
+        "timedelta64-microseconds",
     ],
 )
 def test_the_simplest_spelling(declaration: dict[str, Any], simplest: object) -> None:
     kinds = {
         "rectilinear": ChunkGridDefinition,
         "int8": DataTypeDefinition,
+        "numpy.datetime64": DataTypeDefinition,
+        "numpy.timedelta64": DataTypeDefinition,
         "default": ChunkKeyEncodingDefinition,
         "v2": ChunkKeyEncodingDefinition,
     }
