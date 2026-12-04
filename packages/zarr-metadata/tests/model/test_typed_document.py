@@ -242,8 +242,9 @@ def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
             ],
         ),
         ({"foo": _deep(JSON_DEPTH - 2)}, [(("foo",), "unknown_key")]),
+        ({"kind": math.inf}, [(("kind",), "invalid_value")]),
     ],
-    ids=["nan", "two-keys", "deepest"],
+    ids=["nan", "two-keys", "deepest", "kind-not-finite"],
 )
 def test_error_a_consolidated_envelope_refines_a_member_it_leaves_out(
     extra: dict[str, object], expected: list[tuple[Loc, str]]
