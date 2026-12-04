@@ -160,9 +160,10 @@ def repair_node_metadata_v3(
     (`CORE_AND_EXTENSIONS_CONTEXT` by default), and checks the fill
     value against it, as reading the listed documents
     (`read_consolidated_metadata_v3`) does, so an error in an extension's
-    code is raised here as that read would raise it. The data type's
-    `fill_value_named`, which no read runs, runs only for a fill value its
-    rules refuse.
+    code is raised here as that read would raise it. That happens only
+    for a fill value that holds a non-finite number, because no other
+    fill value is repaired. The data type's `fill_value_named`, which no
+    read runs, runs only for such a fill value that its rules refuse.
     """
     return _repaired(value, (), scoped(context, CORE_AND_EXTENSIONS_CONTEXT))
 
@@ -413,8 +414,10 @@ def repair_node_metadata_v2(
     the bugs are returned as they are, with no repairs. Reading the dtype
     and checking the fill value against it run its definition, as the
     strict read does, so an error in an extension's code is raised here as
-    that read would raise it. Its `fill_value_named`, which no read runs,
-    runs only for a fill value its rules refuse.
+    that read would raise it. That happens only for a fill value that
+    holds a non-finite number, because no other fill value is repaired.
+    Its `fill_value_named`, which no read runs, runs only for such a fill
+    value that its rules refuse.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     if ZARR_V2_ARRAY_METADATA_STORE_KEY not in files:
@@ -456,17 +459,25 @@ def _non_finite_fill_value(
 
 
 def _holds_non_finite(value: object) -> bool:
-    """Whether `value`, a fill value as written, holds a non-finite number at any depth. Only such a number is ever written by name, so a fill value without one needs no data type resolved for it. The walk keeps its own stack, so a value nested past any limit does not exhaust the interpreter's."""
-    pending = [value]
+    """Whether `value`, a fill value as written, may hold a non-finite number. Only such a number is ever written by name, so a fill value without one needs no data type resolved for it.
+
+    The walk stops at `JSON_DEPTH` levels, as every walk of a document
+    does, and answers that the value may hold one: a value nested deeper,
+    such as one that contains itself, is then left to the checks that
+    report its nesting. The walk keeps its own stack, so it does not
+    exhaust the interpreter's.
+    """
+    pending: list[tuple[object, int]] = [(value, 0)]
     while len(pending) != 0:
-        item = pending.pop()
+        item, depth = pending.pop()
         if isinstance(item, float):
             if not math.isfinite(item):
                 return True
-        elif is_list_or_tuple(item):
-            pending.extend(item)
-        elif is_object(item):
-            pending.extend(item.values())
+            continue
+        inside = item if is_list_or_tuple(item) else item.values() if is_object(item) else ()
+        if depth >= JSON_DEPTH and len(inside) != 0:
+            return True
+        pending.extend((each, depth + 1) for each in inside)
     return False
 
 

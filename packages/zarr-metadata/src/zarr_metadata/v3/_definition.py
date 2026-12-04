@@ -631,8 +631,9 @@ class ExtraFieldDefinition(Definition[C]):
     def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
         # A member nothing claims is not interpreted, like attributes: it
         # need only be JSON, which `_refined` found it is unless `json` is
-        # `UNSET`.
-        if json is not UNSET:
+        # `UNSET`. A value that is not a member at all has one problem,
+        # which the envelope check reports.
+        if json is not UNSET or cls._named_configuration(data)[0] is None:
             return ()
         return cls._not_json(data, loc)
 

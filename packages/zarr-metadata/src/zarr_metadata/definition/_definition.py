@@ -322,7 +322,10 @@ class Definition(Generic[C]):
         name, given, _ = cls._named_configuration(data)
         if name is None and is_object(data) and isinstance(data.get("configuration"), Mapping):
             # Without a name, the envelope is not split. Its configuration
-            # is still where the envelope says a configuration is.
+            # is still where this envelope says a configuration is. A kind
+            # with another envelope (an extension field, a v2 dtype or
+            # codec) does not get here: it overrides this check, or refuses
+            # a declaration that is not JSON before any check of it runs.
             given = cast("Mapping[str, object]", data["configuration"])
         if given is None:
             return ()

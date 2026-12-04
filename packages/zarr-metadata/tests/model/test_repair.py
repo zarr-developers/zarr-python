@@ -431,6 +431,30 @@ def test_repair_runs_no_named_spelling_for_a_fill_value_the_strict_read_accepts(
         assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
 
 
+@pytest.mark.parametrize("fill_value", ["x", 1, [1.0]], ids=["a-string", "an-integer", "a-list"])
+def test_repair_reads_no_data_type_for_a_fill_value_without_a_non_finite_number(
+    fill_value: object,
+) -> None:
+    """A repair writes only a non-finite number by its name, so a fill value that holds none is left alone without its data type being asked anything: a `fill_value_named` that would raise is not run, also for a fill value that the data type's rules refuse."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
+    value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": fill_value})
+    assert repair_node_metadata_v3(value, context=acme) == (value, ())
+
+
+def test_repair_leaves_a_fill_value_that_contains_itself_to_the_read() -> None:
+    """A fill value built in memory may contain itself. The repair stops looking into it at the depth every walk of a document stops at, and writes nothing, so the read reports the nesting."""
+    cyclic: list[object] = []
+    cyclic.append(cyclic)
+    value = _consolidated(a={**ARRAY, "fill_value": cyclic})
+    assert repair_node_metadata_v3(value) == (value, ())
+    files = {".zarray": {**NAN_ZARRAY, "fill_value": cyclic}}
+    assert repair_node_metadata_v2(files) == (files, ())
+    repaired = read_repaired_node_metadata_v3({**ARRAY, "fill_value": cyclic})
+    assert repaired.repairs == ()
+    assert any("nested deeper" in problem.message for problem in repaired.reading.problems)
+
+
 def test_error_repair_passes_on_what_a_named_spelling_raises() -> None:
     """A data type's `fill_value_named` is the extension author's code. The repair runs it for a fill value that the data type's rules refuse and that holds a non-finite number, and an error it raises reaches the caller."""
     raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)

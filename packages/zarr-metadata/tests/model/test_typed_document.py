@@ -195,14 +195,49 @@ def test_every_problem_in_a_document_is_reported(
 
 
 @pytest.mark.parametrize(
-    ("read", "document"),
+    ("read", "document", "missing_at"),
     [
-        (read_node_metadata_v3, {}),
-        (read_node_metadata_v3, {"zarr_format": 3}),
-        (read_array_metadata_v3, {}),
-        (read_group_metadata_v3, {}),
-        (read_array_metadata_v3, _array(codecs=[{"configuration": {}}])),
-        (read_node_metadata_v2, {".zarray": {"zarr_format": 2}}),
+        (read_node_metadata_v3, {}, {("node_type",), ("zarr_format",)}),
+        (read_node_metadata_v3, {"zarr_format": 3}, {("node_type",)}),
+        (
+            read_array_metadata_v3,
+            {},
+            {
+                (key,)
+                for key in (
+                    "chunk_grid",
+                    "chunk_key_encoding",
+                    "codecs",
+                    "data_type",
+                    "fill_value",
+                    "node_type",
+                    "shape",
+                    "zarr_format",
+                )
+            },
+        ),
+        (read_group_metadata_v3, {}, {("node_type",), ("zarr_format",)}),
+        (
+            read_array_metadata_v3,
+            _array(codecs=[{"configuration": {}}]),
+            {("codecs", 0, "name")},
+        ),
+        (
+            read_node_metadata_v2,
+            {".zarray": {"zarr_format": 2}},
+            {
+                (".zarray", key)
+                for key in (
+                    "chunks",
+                    "compressor",
+                    "dtype",
+                    "fill_value",
+                    "filters",
+                    "order",
+                    "shape",
+                )
+            },
+        ),
         (
             read_node_metadata_v2,
             {
@@ -217,9 +252,10 @@ def test_every_problem_in_a_document_is_reported(
                     "filters": None,
                 }
             },
+            {(".zarray", "compressor", "id")},
         ),
-        (read_node_metadata_v2, {".zgroup": {}}),
-        (read_consolidated_metadata_v2, {}),
+        (read_node_metadata_v2, {".zgroup": {}}, {(".zgroup", "zarr_format")}),
+        (read_consolidated_metadata_v2, {}, {("metadata",), ("zarr_consolidated_format",)}),
     ],
     ids=[
         "v3-node",
@@ -234,11 +270,12 @@ def test_every_problem_in_a_document_is_reported(
     ],
 )
 def test_error_every_reader_names_the_key_that_is_missing(
-    read: Callable[[object], Any], document: object
+    read: Callable[[object], Any], document: object, missing_at: set[Loc]
 ) -> None:
     """A required key that a document lacks is reported the same way by every reader: at the key, with a message that names it. The readers that check a document by hand build the problem where the annotation checker does."""
     missing = [found for found in read(document).problems if found.kind == "missing_key"]
-    assert len(missing) != 0
+    assert {found.loc for found in missing} == missing_at
+    assert len(missing) == len(missing_at)
     for found in missing:
         assert found.message == f"missing required key {found.loc[-1]!r}"
 
