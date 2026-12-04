@@ -188,10 +188,12 @@ def _non_finite_fill_value_v3(
     document: Mapping[str, object], at: Loc, repairs: list[Repair], context: ZarrV3Context
 ) -> Mapping[str, object]:
     """`document` with each number in its fill value that its data type writes by name written by that name."""
+    if not _holds_non_finite(document.get("fill_value")):
+        return document
     array, problems = check(
         _members(document, ("node_type", "data_type")), ZarrV3NonFiniteFillValueArrayMetadataJSON
     )
-    if array is None or len(problems) != 0 or "fill_value" not in document:
+    if array is None or len(problems) != 0:
         return document
     data_type, _ = resolve(array["data_type"], DataTypeDefinition, context)
     return _named(document, data_type, at, repairs)
@@ -442,13 +444,30 @@ def _non_finite_fill_value(
     document: Mapping[str, object], at: Loc, repairs: list[Repair], context: ZarrV2Context
 ) -> Mapping[str, object]:
     """`document` with each number in its fill value that its dtype writes by name written by that name."""
+    if not _holds_non_finite(document.get("fill_value")):
+        return document
     array, problems = check(
         _members(document, ("zarr_format", "dtype")), ZarrV2NonFiniteFillValueArrayMetadataJSON
     )
-    if array is None or len(problems) != 0 or "fill_value" not in document:
+    if array is None or len(problems) != 0:
         return document
     data_type, _ = resolve(array["dtype"], ZarrV2DataTypeDefinition, context)
     return _named(document, data_type, at, repairs)
+
+
+def _holds_non_finite(value: object) -> bool:
+    """Whether `value`, a fill value as written, holds a non-finite number at any depth. Only such a number is ever written by name, so a fill value without one needs no data type resolved for it. The walk keeps its own stack, so a value nested past any limit does not exhaust the interpreter's."""
+    pending = [value]
+    while len(pending) != 0:
+        item = pending.pop()
+        if isinstance(item, float):
+            if not math.isfinite(item):
+                return True
+        elif is_list_or_tuple(item):
+            pending.extend(item)
+        elif is_object(item):
+            pending.extend(item.values())
+    return False
 
 
 def _named(

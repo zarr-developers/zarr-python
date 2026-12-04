@@ -429,6 +429,11 @@ def test_repair_runs_no_named_spelling_for_a_fill_value_the_strict_read_accepts(
         value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": fill_value})
         assert read_node_metadata_v3(value, context=acme).problems == ()
         assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
+
+
+def test_error_repair_passes_on_what_a_named_spelling_raises() -> None:
+    """A data type's `fill_value_named` is the extension author's code. The repair runs it for a fill value that the data type's rules refuse and that holds a non-finite number, and an error it raises reaches the caller."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
     named = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
     with pytest.raises(ValueError, match="hook bug"):
