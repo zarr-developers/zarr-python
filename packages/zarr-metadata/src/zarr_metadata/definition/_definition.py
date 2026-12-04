@@ -1930,13 +1930,15 @@ def _in_document(
 
 
 def _named(declaration: _NestedDeclaration) -> bool:
-    """Whether a nested declaration has a name, and its configuration (if any) is an object, as written when it is not JSON."""
-    name, _, malformed = declaration.kind._named_configuration(_as_read(declaration))
+    """Whether a nested declaration is JSON, has a name, and its configuration (if any) is an object. The rules of the declaration that holds it run only when each nested declaration is named, so a rule never sees a declaration that is not JSON."""
+    if declaration.json is UNSET:
+        return False
+    name, _, malformed = declaration.kind._named_configuration(declaration.json)
     return name is not None and len(malformed) == 0
 
 
 def _held(inner: ResolvedDeclaration[Any]) -> JSONValue:
-    """A nested declaration as the configuration that holds it shows it to its rules: as a document writes it, or None when it is not JSON, as `typed_document` puts one back."""
+    """A nested declaration as the configuration that holds it shows it to its rules: as a document writes it. A declaration that is not JSON is never shown to a rule (see `_named`), so it is held as None only to keep the configuration a JSON value."""
     written = document_json(inner)
     return None if written is UNSET else written
 

@@ -12,10 +12,10 @@ from zarr_metadata._json import (
     ValidationProblem,
     is_array,
     is_object,
+    non_string_key,
     outside_of,
     refine_json,
     refine_user_data,
-    shown_key,
     with_input,
     within,
 )
@@ -54,9 +54,7 @@ def unexpected_keys(
     problems: list[ValidationProblem] = []
     for key in doc:
         if not isinstance(key, str):
-            problems.append(
-                ValidationProblem((), f"non-string document key {shown_key(key)}", "invalid_type")
-            )
+            problems.append(non_string_key(key, ()))
         elif key not in allowed:
             problems.append(ValidationProblem((key,), f"unexpected key {key!r}", "unknown_key"))
     return tuple(problems)
@@ -92,9 +90,7 @@ def other_members(
     reserved_keys = standard_keys | additional_reserved_keys
     for key, value in doc.items():
         if not isinstance(key, str):
-            problems.append(
-                ValidationProblem((), f"non-string top-level key {shown_key(key)}", "invalid_type")
-            )
+            problems.append(non_string_key(key, ()))
             continue
         if key in reserved_keys:
             continue
