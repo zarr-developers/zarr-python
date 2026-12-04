@@ -365,8 +365,8 @@ class ZarrV2NonFiniteFillValueArrayMetadataJSON(TypedDict):
     `"Infinity"` and `"-Infinity"`
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L178-L190),
     and so does zarr-python since 3.0.7. Python's `json` module reads the
-    tokens as floats. The fill value is not a member here, since it is a
-    float, or a pair for a complex dtype, and the repair reads it itself.
+    tokens as floats. The fill value is not a member here, since its type
+    depends on the dtype, and the repair reads it itself.
     """
 
     zarr_format: Literal[2]

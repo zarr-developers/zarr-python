@@ -8,10 +8,10 @@ context. For example:
   ([`zarr_format`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#zarr-format)
   and
   [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type)),
-- a float's non-finite fill value written by its name (`"NaN"`,
-  `"Infinity"`, `"-Infinity"`); whether JSON text may hold a non-finite
-  number anywhere else is left to the JSON routines that read and write
-  it,
+- a non-finite value spelled as a float's fill value, written by its
+  name (`"NaN"`, `"Infinity"`, `"-Infinity"`); whether JSON text may
+  hold a non-finite number anywhere else is left to the JSON routines
+  that read and write it,
 - non-negative
   [dimensions](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#array-metadata-shape),
 - one
@@ -74,12 +74,16 @@ what the package does.
   Whether a document may hold them is left to the routines that read and
   write its text.
 - The readers, `check` from `zarr_metadata.typed_json`, and the models
-  accept them wherever a number may stand. `to_key_value` writes them
-  back as bare tokens, which a strict JSON parser rejects.
-- One exception: a float fill value, or a complex fill value component,
-  that is a non-finite number is refused, because both specs write those
-  values by name. A fill value of a data type that nothing in the context
-  reads is not interpreted, so it may hold any number.
+  accept them wherever a `float` may stand, unless a bound excludes
+  them. `to_key_value` writes them back as bare tokens, which a strict
+  JSON parser rejects.
+- One exception: a value spelled as a float data type's fill value is
+  refused when it is a non-finite number, because the spec writes such a
+  value by its name. That covers the fill value itself, each component
+  of a complex one, a struct's float field, and a codec's scalars spelled
+  the same way, such as `scale_offset`'s `scale` and `offset`. A fill
+  value of a data type that nothing in the context reads is not
+  interpreted, so it may hold any number.
 
 **A reader walks at most 256 levels of nesting.**
 

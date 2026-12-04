@@ -145,7 +145,17 @@ def non_finite_name(value: object) -> str | None:
 
 
 def non_finite_fill_value(value: object) -> tuple[ValidationProblem, ...]:
-    """The problem with `value`, a float fill value or complex fill value component, if it is a number that is not finite. Each spec writes such a value by its name (`non_finite_name`), a string, so the value means the same to a reader whose JSON has no such number. Whether the document's JSON may hold the number at all is for the routines that read its text."""
+    """The problem with `value`, a float data type's fill value, if it is a number that is not finite.
+
+    The spec writes such a value by its name (`non_finite_name`), a string,
+    so the value means the same to a reader whose JSON has no such number.
+    The rule holds wherever a value is spelled as a float's fill value: the
+    fill value itself, each component of a complex one, a struct's float
+    field, and a codec's scalars that are spelled the same way, such as
+    `scale_offset`'s `scale` and `offset` and `cast_value`'s fill value
+    and `scalar_map` entries. Whether the document's JSON may hold the
+    number anywhere else is for the routines that read its text.
+    """
     name = non_finite_name(value)
     if name is None:
         return ()
