@@ -124,7 +124,7 @@ class ZarrV3NonFiniteFillValueArrayMetadataJSON(TypedDict):
 
     zarr-python 3.0.0 to 3.0.6 wrote the fill value of a float64 array, in
     the documents a group's consolidated metadata lists, as a bare `NaN`,
-    `Infinity` or `-Infinity`, which is not JSON. The spec writes these as
+    `Infinity` or `-Infinity`. The spec writes these as
     the strings `"NaN"`, `"Infinity"` and `"-Infinity"`. The repair writes
     each such fill value, or complex fill value component, of a float or
     complex data type by its name.
@@ -360,13 +360,13 @@ class ZarrV2NonFiniteFillValueArrayMetadataJSON(TypedDict):
 
     zarr-python 3.0.0 to 3.0.6 wrote a non-finite fill value of a float
     array as a bare token, `"fill_value": NaN`, and each non-finite
-    component of a complex one the same way, `[NaN, Infinity]`. Neither
-    is JSON. The v2 spec spells these values as strings, `"NaN"`,
+    component of a complex one the same way, `[NaN, Infinity]`. The v2
+    spec spells these values as strings, `"NaN"`,
     `"Infinity"` and `"-Infinity"`
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L178-L190),
     and so does zarr-python since 3.0.7. Python's `json` module reads the
-    tokens as floats, which `check` refuses, so the fill value is not a
-    member here: the repair reads a float, or a pair for a complex dtype.
+    tokens as floats. The fill value is not a member here, since it is a
+    float, or a pair for a complex dtype, and the repair reads it itself.
     """
 
     zarr_format: Literal[2]

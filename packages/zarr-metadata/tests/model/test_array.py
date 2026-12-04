@@ -2035,7 +2035,7 @@ def test_from_key_value_rejects_non_standard_json_constant() -> None:
 
     with pytest.raises(
         MetadataValidationError,
-        match="fill_value: expected a non-finite fill value written by its name",
+        match="fill_value: expected a non-finite value written by its name",
     ):
         ZarrV3ArrayMetadata.from_key_value({"zarr.json": raw.encode()})
 

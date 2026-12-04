@@ -152,7 +152,7 @@ def non_finite_fill_value(value: object) -> tuple[ValidationProblem, ...]:
     return (
         ValidationProblem(
             (),
-            f"expected a non-finite fill value written by its name, {name!r}, got the number {name}",
+            f"expected a non-finite value written by its name, {name!r}, got the number {name}",
             "invalid_value",
         ),
     )

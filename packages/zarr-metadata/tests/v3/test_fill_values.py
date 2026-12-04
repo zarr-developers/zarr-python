@@ -167,9 +167,29 @@ def test_error_a_fill_value_of_the_wrong_json_type(
     assert _problems(data_type, fill_value) == [((), "invalid_type")]
 
 
-def test_error_a_non_finite_float_fill_value_written_as_a_number() -> None:
-    # A float's NaN is written as the string "NaN", not as the number.
-    assert _problems("float32", math.nan) == [((), "invalid_value")]
+@pytest.mark.parametrize(
+    ("data_type", "fill_value", "at"),
+    [
+        ("float16", -math.inf, ()),
+        ("float32", math.nan, ()),
+        ("float64", math.inf, ()),
+        ("complex64", [0.0, math.nan], (1,)),
+        ("complex128", [math.inf, 0.0], (0,)),
+        (STRUCT, {"a": 0, "b": math.nan}, ("b",)),
+    ],
+)
+def test_error_a_non_finite_float_fill_value_written_as_a_number(
+    data_type: JSONValue, fill_value: object, at: tuple[str | int, ...]
+) -> None:
+    # A float's NaN is written as the string "NaN", not as the number, and
+    # so is each component of a complex value and each float field.
+    assert _problems(data_type, fill_value) == [(at, "invalid_value")]
+
+
+def test_a_fill_value_of_a_data_type_nothing_reads_may_be_any_number() -> None:
+    # Nothing interprets it, so a non-finite number is as good as any JSON.
+    resolved, _ = resolve("acme.unread", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
+    assert fill_value_problems(resolved, [math.nan, math.inf]) == ()
 
 
 @pytest.mark.parametrize(

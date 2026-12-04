@@ -861,12 +861,11 @@ def test_error_null_is_not_a_declaration() -> None:
 
 
 @pytest.mark.parametrize("level", [math.nan, b"9"], ids=["not-finite", "bytes"])
-def test_error_a_value_that_is_not_json(level: object) -> None:
+def test_error_a_level_gzip_does_not_read(level: object) -> None:
     # Its name still identifies the definition that claims it, which
-    # reports where the value is not JSON. A number that is not finite is
-    # user data, so the refusal holds the declaration as written; anything
-    # else that is not JSON is stored as `UNSET`, because no document can
-    # hold it.
+    # reports the level. A number that is not finite is JSON, so the
+    # refusal holds the declaration as written; a value that is not JSON
+    # is stored as `UNSET`, because no document can hold it.
     resolved, found = resolve(
         {"name": "gzip", "configuration": {"level": level}}, CodecDefinition, CONTEXT
     )

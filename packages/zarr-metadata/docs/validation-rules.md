@@ -67,18 +67,19 @@ whether a fill value survives a `cast_value` round trip.
 The spec leaves some choices open, or answers them in two ways. Here is
 what the package does.
 
-**`attributes` may hold `NaN`, `Infinity` and `-Infinity`.**
+**A number may be `NaN`, `Infinity` or `-Infinity`.**
 
-- The spec
-  [does not interpret attributes](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#attributes).
-- zarr-python and xarray write these numbers there, for example as a CF
-  `_FillValue`.
-- The models read them. `to_key_value` writes them back as bare tokens,
-  which a strict JSON parser rejects.
-- The same goes for a member the spec does not define, when no definition
-  in the context claims it. Nothing reads it, so it is kept as written.
-- `check`, from `zarr_metadata.typed_json`, rejects a non-finite number
-  anywhere, including in attributes.
+- Python's `json` module reads and writes these numbers, and zarr-python
+  and xarray write them in attributes, for example as a CF `_FillValue`.
+  Whether a document may hold them is left to the routines that read and
+  write its text.
+- The readers, `check` from `zarr_metadata.typed_json`, and the models
+  accept them wherever a number may stand. `to_key_value` writes them
+  back as bare tokens, which a strict JSON parser rejects.
+- One exception: a float fill value, or a complex fill value component,
+  that is a non-finite number is refused, because both specs write those
+  values by name. A fill value of a data type that nothing in the context
+  reads is not interpreted, so it may hold any number.
 
 **A reader walks at most 256 levels of nesting.**
 

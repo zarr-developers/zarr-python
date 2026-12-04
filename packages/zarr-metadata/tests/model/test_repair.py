@@ -292,7 +292,7 @@ def _with_fill(zarray: dict[str, Any], fill_value: object) -> dict[str, object]:
 def test_repair_v2_node_writes_a_bare_non_finite_fill_value_by_name(
     files: dict[str, object], repaired: object, repairs: list[tuple[tuple[str | int, ...], str]]
 ) -> None:
-    """zarr-python 3.0.0 to 3.0.6 wrote a non-finite fill value of a float or complex `.zarray` as a bare token, `NaN`, which is not JSON. Python's `json` module reads it as a float. `repair_node_metadata_v2` writes each one as the string the v2 spec uses, and reports its location. Anything else is left unchanged, and the input files are not modified."""
+    """zarr-python 3.0.0 to 3.0.6 wrote a non-finite fill value of a float or complex `.zarray` as a bare token, `NaN`. Python's `json` module reads it as a float. `repair_node_metadata_v2` writes each one as the string the v2 spec uses, and reports its location. Anything else is left unchanged, and the input files are not modified."""
     before = copy.deepcopy(files)
     document, made = repair_node_metadata_v2(files)
     # `==` cannot compare NaN, which is never equal to itself, so compare the JSON text.
