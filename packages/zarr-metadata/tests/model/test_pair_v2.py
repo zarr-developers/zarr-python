@@ -421,6 +421,8 @@ def test_with_context_moves_every_node_without_reading_again() -> None:
     """`with_context` into a scope that reads every claim identically moves every node to the new scope without reading again. What the model has computed moves with it, and is what a read in the new scope computes."""
     held = ZarrV2ConsolidatedMetadata(CONSOLIDATED)
     hash(held)
+    for node in held.metadata.values():
+        hash(node)
     context = CORE_V2_CONTEXT.union(ZarrV2Context())
     moved = held.with_context(context)
     assert moved.context is context
@@ -433,6 +435,10 @@ def test_with_context_moves_every_node_without_reading_again() -> None:
     assert moved == fresh
     assert hash(moved) == hash(fresh)
     assert moved.canonicalize().to_json() == fresh.canonicalize().to_json()
+    for path, node in moved.metadata.items():
+        assert node == fresh.metadata[path]
+        assert hash(node) == hash(fresh.metadata[path])
+        assert node.canonicalize().to_json() == fresh.metadata[path].canonicalize().to_json()
 
 
 @pytest.mark.parametrize(
