@@ -779,7 +779,7 @@ class ZarrV3ArrayMetadata(Keyed):
         any scope.
         """
         context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
-        found = disagreements(context, claims_of(self._reading.declarations()))
+        found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
             raise ScopeConflictError(
                 located_conflicts(self._reading.declarations(), found.conflicts)

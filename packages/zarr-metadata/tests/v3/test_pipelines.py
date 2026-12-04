@@ -704,7 +704,7 @@ def _leveled(chunk_canonical: object, *codecs: JSONValue) -> Stage:
 
 
 REFUSED_GZIP: JSONValue = {"name": "gzip", "configuration": {"level": 99}, "must_understand": False}
-"""A codec with problems of its own: no such level, and a codec may not waive `must_understand`. A configuration that holds it keeps it as written."""
+"""A codec with problems of its own: no such level, and a codec may not waive `must_understand`. A codec that holds it has no simplest spelling."""
 
 
 def test_a_chunk_canonical_that_simplifies_its_own_members_is_taken_at_its_word() -> None:

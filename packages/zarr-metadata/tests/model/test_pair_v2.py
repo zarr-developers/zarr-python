@@ -417,6 +417,24 @@ def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_scope_with_them()
     assert gained.with_context(SMALL) == small
 
 
+def test_with_context_moves_every_node_without_reading_again() -> None:
+    """`with_context` into a scope that reads every claim identically moves every node to the new scope without reading again. What the model has computed moves with it, and is what a read in the new scope computes."""
+    held = ZarrV2ConsolidatedMetadata(CONSOLIDATED)
+    hash(held)
+    context = CORE_V2_CONTEXT.union(ZarrV2Context())
+    moved = held.with_context(context)
+    assert moved.context is context
+    before, after = held.metadata["a"], moved.metadata["a"]
+    assert isinstance(before, ZarrV2ArrayMetadata)
+    assert isinstance(after, ZarrV2ArrayMetadata)
+    assert after.compressor is before.compressor  # not read again
+    assert all(node.context is context for node in moved.metadata.values())
+    fresh = ZarrV2ConsolidatedMetadata(CONSOLIDATED, context)
+    assert moved == fresh
+    assert hash(moved) == hash(fresh)
+    assert moved.canonicalize().to_json() == fresh.canonicalize().to_json()
+
+
 @pytest.mark.parametrize(
     ("entries", "at"),
     [

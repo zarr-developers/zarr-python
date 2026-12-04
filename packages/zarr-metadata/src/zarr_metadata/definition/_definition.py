@@ -1944,13 +1944,16 @@ def _spelled_and_checked(
 def _spelled(
     definition: Definition[Any], view: Mapping[str, JSONValue]
 ) -> tuple[bool, dict[str, JSONValue]]:
-    """Whether `definition`'s `canonical` returned `view` itself, and what it returned, as a dict. This is the one place that calls `canonical`. Every function of a definition receives a read-only view."""
+    """Whether `definition`'s `canonical` returned `view` itself, and what it returned, as a dict. Every function of a definition receives a read-only view."""
+    return asked(definition, "canonical", functools.partial(_canonical_given, definition, view))
 
-    def spelled() -> tuple[bool, dict[str, JSONValue]]:
-        given = cast("Mapping[str, JSONValue]", definition.canonical(view))
-        return given is view, dict(given)
 
-    return asked(definition, "canonical", spelled)
+def _canonical_given(
+    definition: Definition[Any], view: Mapping[str, JSONValue]
+) -> tuple[bool, dict[str, JSONValue]]:
+    """What `_spelled` returns, asked of `definition`'s `canonical`. This is the one place that calls `canonical`."""
+    given = cast("Mapping[str, JSONValue]", definition.canonical(view))
+    return given is view, dict(given)
 
 
 def _replaced(value: JSONValue, path: Loc, new: JSONValue) -> JSONValue:

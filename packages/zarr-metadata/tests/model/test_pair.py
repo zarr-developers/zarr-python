@@ -708,6 +708,11 @@ def test_with_context_moves_every_listed_model_without_reading_again(
     for node in moved.metadata.values():
         assert node.context is context
         assert node.reading.metadata is node
+    # What the model computed moves with it, and is what a read in the new scope computes.
+    hash(held)
+    fresh = ZarrV3ConsolidatedMetadata(held.to_json(), context=context)
+    assert held.with_context(context) == fresh
+    assert hash(held.with_context(context)) == hash(fresh)
 
 
 def test_consolidated_metadata_refines_nothing_of_another_type() -> None:
