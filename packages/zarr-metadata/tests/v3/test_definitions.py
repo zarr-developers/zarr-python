@@ -58,6 +58,7 @@ from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
     ArrayArrayCodecDefinition,
+    ArrayExtraFieldDefinition,
     BytesBytesCodecDefinition,
     ChunkGridDefinition,
     ChunkKeyEncodingDefinition,
@@ -1693,6 +1694,19 @@ def test_error_a_declaration_with_no_name_reports_a_configuration_that_is_not_js
         (("name",), name_problem),
         (("configuration", "x"), "invalid_type"),
     ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{1: {"x": b"x"}}, {"a": 1, "b": b"x"}, {}, b"x"],
+    ids=["a-key-that-is-not-a-string", "two-keys", "no-key", "not-an-object"],
+)
+def test_error_a_value_that_is_not_an_extension_member_has_one_problem(value: object) -> None:
+    """An extension field is an object with one string key. A value of any other shape is refused with that one problem, at the member, whatever else it holds: what it holds is not looked at, because it is not known which part would be the member."""
+    resolved, problems = resolve(value, ArrayExtraFieldDefinition, CORE_CONTEXT, ("f",))
+    assert isinstance(resolved, RefusedDeclaration)
+    assert [(p.loc, p.kind) for p in problems] == [(("f",), "invalid_type")]
+    assert "expected a member, as an object with one string key" in problems[0].message
 
 
 @pytest.mark.parametrize("name", ["Acme", "acme/x", "", "x"])

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from zarr_metadata import ValidationProblem
+from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata.definition import EmptyConfiguration
 from zarr_metadata.definition._definition import no_rules
 from zarr_metadata.model import (
@@ -431,28 +432,50 @@ def test_repair_runs_no_named_spelling_for_a_fill_value_the_strict_read_accepts(
         assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
 
 
-@pytest.mark.parametrize("fill_value", ["x", 1, [1.0]], ids=["a-string", "an-integer", "a-list"])
+def _rules_raising(configuration: object, nested: object, value: object) -> Iterator[Any]:
+    raise ValueError("rules bug")
+
+
+def _deep(value: object, levels: int) -> object:
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize(
+    "fill_value",
+    ["x", 1, 1.0, [1.0], {"a": 1.0}, _deep(math.nan, JSON_DEPTH + 1), {1: math.nan}],
+    ids=["a-string", "an-integer", "a-float", "a-list", "an-object", "too-deep", "not-json"],
+)
 def test_repair_reads_no_data_type_for_a_fill_value_without_a_non_finite_number(
     fill_value: object,
 ) -> None:
-    """A repair writes only a non-finite number by its name, so a fill value that holds none is left alone without its data type being asked anything: a `fill_value_named` that would raise is not run, also for a fill value that the data type's rules refuse."""
-    raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)
+    """A repair writes only a non-finite number by its name, so a fill value that is not JSON holding such a number is left alone, and its data type is asked nothing: fill value rules that would raise are not run. The last two fill values hold a NaN, but are not JSON (one is nested past the depth limit, one has a key that is not a string), so the strict read reports them."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_rules=_rules_raising)
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
     value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": fill_value})
     assert repair_node_metadata_v3(value, context=acme) == (value, ())
 
 
-def test_repair_leaves_a_fill_value_that_contains_itself_to_the_read() -> None:
-    """A fill value built in memory may contain itself. The repair stops looking into it at the depth every walk of a document stops at, and writes nothing, so the read reports the nesting."""
+def test_error_repair_passes_on_what_fill_value_rules_raise_for_a_non_finite_number() -> None:
+    """For a fill value that holds a non-finite number, the repair checks the fill value against its data type as the strict read does, so an error in an extension's rules reaches the caller."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_rules=_rules_raising)
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
+    value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
+    with pytest.raises(ValueError, match="rules bug"):
+        repair_node_metadata_v3(value, context=acme)
+
+
+def test_repair_leaves_a_fill_value_that_contains_itself() -> None:
+    """A fill value built in memory may contain itself. The repair reads it as every reader reads JSON, which stops at the depth limit, finds that it is not JSON, and writes nothing. A repair that walked it without that limit would not return, and this test would not finish."""
     cyclic: list[object] = []
     cyclic.append(cyclic)
     value = _consolidated(a={**ARRAY, "fill_value": cyclic})
     assert repair_node_metadata_v3(value) == (value, ())
     files = {".zarray": {**NAN_ZARRAY, "fill_value": cyclic}}
     assert repair_node_metadata_v2(files) == (files, ())
-    repaired = read_repaired_node_metadata_v3({**ARRAY, "fill_value": cyclic})
-    assert repaired.repairs == ()
-    assert any("nested deeper" in problem.message for problem in repaired.reading.problems)
+    listing = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": files[".zarray"]}}
+    assert repair_consolidated_metadata_v2(listing) == (listing, ())
 
 
 def test_error_repair_passes_on_what_a_named_spelling_raises() -> None:

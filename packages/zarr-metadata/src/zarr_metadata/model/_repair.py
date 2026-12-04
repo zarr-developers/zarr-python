@@ -33,6 +33,7 @@ from zarr_metadata._json import (
     is_json_object,
     is_list_or_tuple,
     is_object,
+    refine_json,
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import Loc, check
@@ -161,9 +162,10 @@ def repair_node_metadata_v3(
     value against it, as reading the listed documents
     (`read_consolidated_metadata_v3`) does, so an error in an extension's
     code is raised here as that read would raise it. That happens only
-    for a fill value that holds a non-finite number, because no other
-    fill value is repaired. The data type's `fill_value_named`, which no
-    read runs, runs only for such a fill value that its rules refuse.
+    for a fill value that is JSON and holds a non-finite number, because
+    no other fill value is repaired. The data type's `fill_value_named`,
+    which no read runs, runs only for such a fill value that its rules
+    refuse.
     """
     return _repaired(value, (), scoped(context, CORE_AND_EXTENSIONS_CONTEXT))
 
@@ -189,12 +191,10 @@ def _non_finite_fill_value_v3(
     document: Mapping[str, object], at: Loc, repairs: list[Repair], context: ZarrV3Context
 ) -> Mapping[str, object]:
     """`document` with each number in its fill value that its data type writes by name written by that name."""
-    if not _holds_non_finite(document.get("fill_value")):
-        return document
     array, problems = check(
         _members(document, ("node_type", "data_type")), ZarrV3NonFiniteFillValueArrayMetadataJSON
     )
-    if array is None or len(problems) != 0:
+    if array is None or len(problems) != 0 or not _holds_non_finite(document):
         return document
     data_type, _ = resolve(array["data_type"], DataTypeDefinition, context)
     return _named(document, data_type, at, repairs)
@@ -415,9 +415,9 @@ def repair_node_metadata_v2(
     and checking the fill value against it run its definition, as the
     strict read does, so an error in an extension's code is raised here as
     that read would raise it. That happens only for a fill value that
-    holds a non-finite number, because no other fill value is repaired.
-    Its `fill_value_named`, which no read runs, runs only for such a fill
-    value that its rules refuse.
+    is JSON and holds a non-finite number, because no other fill value is
+    repaired. Its `fill_value_named`, which no read runs, runs only for
+    such a fill value that its rules refuse.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     if ZARR_V2_ARRAY_METADATA_STORE_KEY not in files:
@@ -447,37 +447,40 @@ def _non_finite_fill_value(
     document: Mapping[str, object], at: Loc, repairs: list[Repair], context: ZarrV2Context
 ) -> Mapping[str, object]:
     """`document` with each number in its fill value that its dtype writes by name written by that name."""
-    if not _holds_non_finite(document.get("fill_value")):
-        return document
     array, problems = check(
         _members(document, ("zarr_format", "dtype")), ZarrV2NonFiniteFillValueArrayMetadataJSON
     )
-    if array is None or len(problems) != 0:
+    if array is None or len(problems) != 0 or not _holds_non_finite(document):
         return document
     data_type, _ = resolve(array["dtype"], ZarrV2DataTypeDefinition, context)
     return _named(document, data_type, at, repairs)
 
 
-def _holds_non_finite(value: object) -> bool:
-    """Whether `value`, a fill value as written, may hold a non-finite number. Only such a number is ever written by name, so a fill value without one needs no data type resolved for it.
+def _holds_non_finite(document: Mapping[str, object]) -> bool:
+    """Whether the fill value of `document`, an array of either format, is JSON that holds a non-finite number. Only such a number is ever written by name, so no data type is resolved for any other fill value.
 
-    The walk stops at `JSON_DEPTH` levels, as every walk of a document
-    does, and answers that the value may hold one: a value nested deeper,
-    such as one that contains itself, is then left to the checks that
-    report its nesting. The walk keeps its own stack, so it does not
-    exhaust the interpreter's.
+    The fill value is read by `refine_json`, the walk every reader uses,
+    which stops at `JSON_DEPTH` levels. A fill value that is not JSON,
+    such as one nested deeper than that or one that contains itself, is
+    not repaired, and the strict read reports it. What is looked through
+    for the number is the refined value, which is a tree of tuples and
+    dicts within the depth limit, whatever was passed.
     """
-    pending: list[tuple[object, int]] = [(value, 0)]
+    if "fill_value" not in document:
+        return False
+    refined, not_json = refine_json(document["fill_value"])
+    if len(not_json) != 0:
+        return False
+    pending: list[JSONValue] = [refined]
     while len(pending) != 0:
-        item, depth = pending.pop()
+        item = pending.pop()
         if isinstance(item, float):
             if not math.isfinite(item):
                 return True
-            continue
-        inside = item if is_list_or_tuple(item) else item.values() if is_object(item) else ()
-        if depth >= JSON_DEPTH and len(inside) != 0:
-            return True
-        pending.extend((each, depth + 1) for each in inside)
+        elif isinstance(item, tuple):
+            pending.extend(item)
+        elif isinstance(item, Mapping):
+            pending.extend(item.values())
     return False
 
 
