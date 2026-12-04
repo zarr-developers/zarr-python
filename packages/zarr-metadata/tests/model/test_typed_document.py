@@ -22,6 +22,7 @@ from zarr_metadata.v3._common import ZarrV3CodecDeclaration
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ArrayExtraFieldDefinition,
+    CodecDefinition,
     DataTypeDefinition,
     ZarrV3Context,
 )
@@ -310,3 +311,50 @@ def test_error_a_consolidated_envelope_counts_depth_from_the_group() -> None:
         (("foo",), "invalid_value"),
     ]
     assert len(problems[1].loc) == JSON_DEPTH - 1
+
+
+@pytest.mark.parametrize("levels", [JSON_DEPTH - 2, JSON_DEPTH - 1], ids=["one-past", "two-past"])
+def test_error_a_declaration_counts_depth_from_the_root_under_an_envelope_member(
+    levels: int,
+) -> None:
+    # A member the envelope does not declare is refined where it sits, from
+    # the root of the document, so what is nested too deep under it is
+    # reported, and the declaration is refused.
+    doc = _array(codecs=[{"name": "bytes", "x": _deep(levels)}])
+    reading = read_array_metadata_v3(doc)
+    assert [(problem.loc[:4], problem.kind) for problem in reading.problems] == [
+        (("codecs", 0, "x"), "unknown_key"),
+        (("codecs", 0, "x", 0), "invalid_value"),
+    ]
+
+
+def test_error_a_configuration_with_a_nested_declaration_too_deep_is_refused() -> None:
+    # Without a scope, a nested declaration that is not JSON refuses the
+    # configuration that holds it, with every reason.
+    definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix)
+    configuration, problems = definition.read_configuration(
+        _mix({"name": "bytes", "x": _deep(JSON_DEPTH - 1)}, 1.5)
+    )
+    assert configuration is None
+    assert [(problem.loc[:3], problem.kind) for problem in problems] == [
+        (("codec", "x"), "unknown_key"),
+        (("codec", "x", 0), "invalid_value"),
+    ]
+
+
+def test_error_a_codec_holding_a_codec_that_is_not_json_is_refused() -> None:
+    # The inner codec's problem is its own, and the codec that holds it is
+    # refused too, so that an accepted codec always writes JSON.
+    sharding = {
+        "name": "sharding_indexed",
+        "configuration": {
+            "chunk_shape": [2],
+            "codecs": [{"name": "bytes", "configuration": {"endian": math.nan}}],
+            "index_codecs": [{"name": "bytes"}],
+        },
+    }
+    resolved, problems = resolve(sharding, CodecDefinition, CORE_CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert [(problem.loc, problem.kind) for problem in problems] == [
+        (("configuration", "codecs", 0, "configuration", "endian"), "invalid_value")
+    ]

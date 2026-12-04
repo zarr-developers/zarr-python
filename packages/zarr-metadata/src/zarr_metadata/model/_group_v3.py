@@ -26,13 +26,13 @@ from zarr_metadata._json import (
     is_object,
     json_text,
     nested_past_the_levels,
+    non_string_key,
     not_an_object,
     outside_of,
     prefixed,
     refine_user_data,
     said,
     shown,
-    shown_key,
     with_input,
     within,
 )
@@ -1119,11 +1119,7 @@ def _read_consolidated_v3(
     elif is_object(entries):
         for key, entry in entries.items():
             if not isinstance(key, str):
-                problems.append(
-                    ValidationProblem(
-                        ("metadata",), f"non-string key {shown_key(key)}", "invalid_type"
-                    )
-                )
+                problems.append(non_string_key(key, ("metadata",)))
                 continue
             faults = _key_problems(key)
             problems.extend(faults)

@@ -82,6 +82,7 @@ from zarr_metadata._json import (
     is_object,
     listed,
     nested_past_the_levels,
+    non_string_key,
     outside_of,
     refine_json,
     refine_user_data,
@@ -863,7 +864,7 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
         found: list[ValidationProblem] = []
         for key, entry in entries.items():
             if not isinstance(key, str):
-                found.extend(problem(loc, f"non-string key {shown(key)}"))
+                found.append(non_string_key(key, loc))
                 continue
             if key in members:
                 continue
@@ -907,7 +908,7 @@ def mapping_of(value: Parser) -> Parser:
         found: list[ValidationProblem] = []
         for key, entry in entries.items():
             if not isinstance(key, str):
-                found.extend(problem(loc, f"non-string key {shown(key)}"))
+                found.append(non_string_key(key, loc))
                 continue
             item, problems = value(entry, (*loc, key))
             parsed[key] = item

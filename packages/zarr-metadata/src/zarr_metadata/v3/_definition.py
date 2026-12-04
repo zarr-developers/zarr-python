@@ -584,7 +584,7 @@ class ExtraFieldDefinition(Definition[C]):
         return name, cast("Mapping[str, object]", configuration), ()
 
     @classmethod
-    def _envelope_problems(cls, value: object) -> Problems:
+    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
         name = cls._named_configuration(value)[0]
         if name is None:
             return (
@@ -613,16 +613,22 @@ class ExtraFieldDefinition(Definition[C]):
         return (UNSET if len(found) != 0 else {name: value}), ()
 
     @classmethod
+    def _not_json(cls, data: object, loc: Loc) -> Problems:
+        # As `_refined` refines it: the member's value, at the member's
+        # location.
+        name = cls._named_configuration(data)[0]
+        if name is None or not is_object(data):
+            return refine_user_data(data, loc)[1]
+        return refine_user_data(data[name], loc)[1]
+
+    @classmethod
     def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
         # A member nothing claims is user data, like attributes: it need
         # only be JSON, with any number, which `_refined` found it is
         # unless `json` is `UNSET`.
         if json is not UNSET:
             return ()
-        name = cls._named_configuration(data)[0]
-        if name is None or not is_object(data):
-            return ()
-        return refine_user_data(data[name], loc)[1]
+        return cls._not_json(data, loc)
 
     @classmethod
     def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:

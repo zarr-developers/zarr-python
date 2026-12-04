@@ -219,7 +219,7 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
         return (UNSET if len(found) != 0 else refined), found
 
     @classmethod
-    def _envelope_problems(cls, value: object) -> Problems:
+    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
         if isinstance(value, str):
             bad = typestr_problem(value, ())
             return () if bad is None else (bad,)
@@ -304,7 +304,7 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
         return (UNSET if len(found) != 0 else refined), found
 
     @classmethod
-    def _envelope_problems(cls, value: object) -> Problems:
+    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
         if not is_object(value):
             return (
                 ValidationProblem(

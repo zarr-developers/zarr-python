@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Final
 
 from zarr_metadata._common import JSONValue, ZarrV3NamedConfigJSON
-from zarr_metadata._json import ValidationProblem, is_object, shown
+from zarr_metadata._json import ValidationProblem, is_object, shown, within
 from zarr_metadata._typed_json import Loc, Parsed, Parser, parser, problem
 
 ENVELOPE_KEYS: frozenset[str] = frozenset({"name", "configuration", "must_understand"})
@@ -79,7 +79,7 @@ _ENVELOPE: Final[Parser] = parser(str | ZarrV3NamedConfigJSON, _opaque)
 
 
 def envelope_problems(
-    value: object, *, allow_must_understand_false: bool
+    value: object, loc: Loc = (), *, allow_must_understand_false: bool
 ) -> tuple[ValidationProblem, ...]:
     """Every reason `value` is not a valid v3 declaration envelope. The contents of the configuration are not checked.
 
@@ -88,11 +88,12 @@ def envelope_problems(
     `must_understand`, and no other keys. What its annotation cannot say
     is checked after it: the name must be a valid extension name under the
     spec, and `must_understand` must not be `false` where a reader must
-    understand the declaration. `resolve` calls this on a declaration it
-    has already narrowed to JSON.
+    understand the declaration. `loc` is where the declaration is, from the
+    root, so depth is counted from there; each problem is located in the
+    declaration.
     """
-    _, found = _ENVELOPE(value, ())
-    problems = list(found)
+    _, found = _ENVELOPE(value, loc)
+    problems = list(within(found, loc))
     name, at = (value, ()) if isinstance(value, str) else (None, ("name",))
     if is_object(value):
         name = value.get("name")

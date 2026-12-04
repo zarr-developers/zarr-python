@@ -9,8 +9,8 @@ context. For example:
   and
   [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type)),
 - finite JSON numbers, except in `attributes`, in members that nothing
-  in the context reads, and where an extension field's configuration
-  says `UserJSONValue`,
+  in the context reads, and where a definition's configuration says
+  `UserJSONValue`,
 - non-negative
   [dimensions](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#array-metadata-shape),
 - one

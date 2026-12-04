@@ -519,11 +519,7 @@ def _refine(value: object, loc: tuple[str | int, ...], *, finite: bool) -> _Refi
         found_in_members: list[ValidationProblem] = []
         for key, item in cast("Mapping[object, object]", value).items():
             if not isinstance(key, str):
-                found_in_members.append(
-                    ValidationProblem(
-                        loc, f"non-string key {shown_key(key)} in JSON object", "invalid_type"
-                    )
-                )
+                found_in_members.append(non_string_key(key, loc))
                 continue
             member, found = _refine(item, (*loc, key), finite=finite)
             found_in_members.extend(found)
@@ -608,6 +604,11 @@ def shown(value: object) -> str:
         if isinstance(value, int):
             return f"an integer of {value.bit_length()} bits"
         return shown_by_python(value)
+
+
+def non_string_key(key: object, loc: tuple[str | int, ...]) -> ValidationProblem:
+    """The problem with `key`, a key that is not a string, of the object at `loc`: the one problem every reader reports for it."""
+    return ValidationProblem(loc, f"non-string key {shown_key(key)}", "invalid_type")
 
 
 def shown_key(key: object) -> str:
