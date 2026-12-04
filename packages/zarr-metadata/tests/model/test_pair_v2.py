@@ -242,7 +242,7 @@ def test_with_context_and_refined_in_read_the_document_in_another_scope() -> Non
 
 
 def test_refines_orders_models_by_information() -> None:
-    """`refines` is true when each declaration refines its counterpart and every other member is the same, with the fill value compared as the more informed dtype spells it. A fill value that this dtype refuses is not a refinement. A value of another type refines nothing."""
+    """`refines` is true when this model's scope reads every name the other's scope read, with the same definition, and the other document, read in this scope, is this model, so the fill value is compared as this dtype spells it. A document this scope reads with a problem, such as a fill value this dtype refuses or a configuration key its codec does not declare, is not refined. A value of another type refines nothing."""
     core = ZarrV2ArrayMetadata(ARRAY)
     assert core.refines(ZarrV2ArrayMetadata({**ARRAY, "fill_value": 0.0}))
     filled = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}})
@@ -251,6 +251,9 @@ def test_refines_orders_models_by_information() -> None:
     assert not core.refines(ZarrV2ArrayMetadata({**ARRAY, "shape": [8], "chunks": [2]}))
     small = ZarrV2ArrayMetadata({**ARRAY, "dtype": "<e2", "fill_value": "garbage"}, SMALL)
     assert not ZarrV2ArrayMetadata({**ARRAY, "fill_value": 1}).refines(small)
+    leveled = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}})
+    stray = {**ARRAY, "compressor": {"id": "zlib", "level": 1, "zz": 1}}
+    assert not leveled.refines(ZarrV2ArrayMetadata(stray, SMALL))
     assert not core.refines(cast("ZarrV2ArrayMetadata", object()))
 
 

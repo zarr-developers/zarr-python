@@ -979,9 +979,9 @@ class AcceptedDeclaration(Generic[D]):
         if refusal is not None:
             raise TypeError(refusal)
         object.__setattr__(self, "read_as", kind)
-        # Everything the declaration returns is read-only at every level, so a
-        # declaration cannot reach a state where its key, `==` and `refines`
-        # disagree.
+        # Everything the declaration returns is read-only at every level, so
+        # nothing can change what it holds after a model computes its normal
+        # form from it.
         object.__setattr__(self, "json", frozen(self.json))
         object.__setattr__(self, "configuration", frozen(self.configuration))
         object.__setattr__(self, "nested", MappingProxyType(dict(self.nested)))
