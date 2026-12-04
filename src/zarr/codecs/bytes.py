@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from zarr.abc.store import ByteGetter
     from zarr.core.array_spec import ArraySpec
     from zarr.core.buffer import Buffer, NDBuffer
+    from zarr.core.dtype.wrapper import TBaseDType, TBaseScalar, ZDType
     from zarr.core.indexing import Selector, SelectorTuple
 
 
@@ -100,25 +101,30 @@ class BytesCodec(ArrayBytesCodec, ArrayBytesCodecPartialDecodeMixin):
             )
         return self
 
+    def _stored_dtype(self, dtype: ZDType[TBaseDType, TBaseScalar]) -> np.dtype[Any]:
+        """The NumPy data type to view stored bytes with.
+
+        The byte order of the stored data is set by this codec's `endian`
+        configuration; the byte order of the decoded array is set by the array's
+        data type. The two are independent: the raw bytes are viewed with a dtype
+        in the stored byte order, then converted to the declared dtype if needed.
+        """
+        if isinstance(dtype, HasEndianness):
+            return replace(dtype, endianness=self.endian).to_native_dtype()  # type: ignore[call-arg]
+        native = dtype.to_native_dtype()
+        if isinstance(dtype, Struct) and self.endian is not None:
+            # Per the struct data type spec, all multi-byte fields are stored in the
+            # byte order configured on this codec.
+            return native.newbyteorder(self.endian)
+        return native
+
     def _decode_sync(
         self,
         chunk_bytes: Buffer,
         chunk_spec: ArraySpec,
     ) -> NDBuffer:
-        endian_str = self.endian
         dtype = chunk_spec.dtype.to_native_dtype()
-        # The byte order of the stored data is set by this codec's `endian`
-        # configuration; the byte order of the decoded array is set by the array's
-        # data type. The two are independent: the raw bytes are viewed with a dtype
-        # in the stored byte order, then converted to the declared dtype if needed.
-        if isinstance(chunk_spec.dtype, HasEndianness):
-            view_dtype = replace(chunk_spec.dtype, endianness=endian_str).to_native_dtype()  # type: ignore[call-arg]
-        elif isinstance(chunk_spec.dtype, Struct) and endian_str is not None:
-            # Per the struct data type spec, all multi-byte fields are stored in the
-            # byte order configured on this codec.
-            view_dtype = dtype.newbyteorder(endian_str)
-        else:
-            view_dtype = dtype
+        view_dtype = self._stored_dtype(chunk_spec.dtype)
         as_array_like = chunk_bytes.as_array_like()
         chunk_array = chunk_spec.prototype.nd_buffer.from_ndarray_like(
             as_array_like.view(dtype=view_dtype)  # type: ignore[attr-defined]

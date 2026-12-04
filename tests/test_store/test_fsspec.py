@@ -488,7 +488,7 @@ async def test_fsspec_store_list_nested_via_reference_filesystem(path: str) -> N
     ]
 
     group = await zarr.api.asynchronous.open_group(store, mode="r")
-    subgroup = await group.getitem("a")
+    subgroup = await group.get_group("a")
     assert [name async for name in subgroup.group_keys()] == ["b"]
 
 
