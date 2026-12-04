@@ -8,6 +8,7 @@ proposed the codec, was never merged).
 
 from typing import Final
 
+from zarr_metadata.definition._definition import without_defaults
 from zarr_metadata.v3._definition import BytesBytesCodecDefinition
 from zarr_metadata.v3._types.codec import (
     ZSTD_CODEC_NAME,
@@ -19,28 +20,18 @@ from zarr_metadata.v3._types.codec import (
     ZstdCodecObject,
 )
 
-
-def _canonical(configuration: ZstdCodecConfiguration) -> ZstdCodecConfiguration:
-    """Remove a `checksum` of `false`, because an absent `checksum` means the same thing.
-
-    The spec says of `checksum` that it "should be omitted if false"
-    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/zstd/README.md?plain=1#L17-L19),
-    so the two spellings describe the same codec.
-    """
-    if configuration.get("checksum") is not False:
-        return configuration
-    simpler = configuration.copy()
-    del simpler["checksum"]
-    return simpler
-
-
 ZSTD_CODEC: Final = BytesBytesCodecDefinition(
     name=ZSTD_CODEC_NAME,
     configuration=ZstdCodecConfiguration,
-    canonical=_canonical,
+    canonical=without_defaults(checksum=False),
     size="dynamic",
 )
-"""The `zstd` codec."""
+"""The `zstd` codec.
+
+A `checksum` of `false` and an absent `checksum` describe the same codec:
+the spec says of `checksum` that it "should be omitted if false"
+(https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/zstd/README.md?plain=1#L17-L19).
+"""
 
 
 __all__ = [

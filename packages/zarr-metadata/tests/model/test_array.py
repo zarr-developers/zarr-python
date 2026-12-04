@@ -791,8 +791,24 @@ _NOSHUFFLE = {"cname": "lz4", "clevel": 5, "shuffle": "noshuffle", "blocksize": 
             "default",
             {"name": "default", "configuration": {"separator": "/"}},
         ),
+        (
+            "codecs",
+            [{"name": "cast_value", "configuration": {"data_type": "uint16"}}, _LITTLE],
+            [
+                {
+                    "name": "cast_value",
+                    "configuration": {"data_type": "uint16", "rounding": "nearest-even"},
+                },
+                _LITTLE,
+            ],
+        ),
     ],
-    ids=["blosc-typesize-noshuffle", "zstd-checksum-false", "default-separator"],
+    ids=[
+        "blosc-typesize-noshuffle",
+        "zstd-checksum-false",
+        "default-separator",
+        "cast-value-rounding",
+    ],
 )
 def test_two_models_are_one_array_when_their_declarations_read_the_same(
     member: str, left: object, right: object

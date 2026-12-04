@@ -9,6 +9,7 @@ See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#chunk-key-enc
 
 from typing import Final
 
+from zarr_metadata.definition._definition import without_defaults
 from zarr_metadata.v3._definition import ChunkKeyEncodingDefinition
 from zarr_metadata.v3._types.chunk_key_encoding import (
     DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR,
@@ -21,27 +22,17 @@ from zarr_metadata.v3._types.chunk_key_encoding import (
     DefaultChunkKeyEncodingSeparator,
 )
 
-
-def _canonical(
-    configuration: DefaultChunkKeyEncodingConfiguration,
-) -> DefaultChunkKeyEncodingConfiguration:
-    """Remove a `separator` of `/`, because an absent `separator` means the same thing.
-
-    "If not specified, `separator` defaults to `/`"
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/default/index.rst#L27-L29),
-    so the two spellings describe the same encoding.
-    """
-    if configuration.get("separator") != DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR:
-        return configuration
-    return {}
-
-
 DEFAULT_CHUNK_KEY_ENCODING: Final = ChunkKeyEncodingDefinition(
     name=DEFAULT_CHUNK_KEY_ENCODING_NAME,
     configuration=DefaultChunkKeyEncodingConfiguration,
-    canonical=_canonical,
+    canonical=without_defaults(separator=DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR),
 )
-"""The `default` chunk key encoding. The type of `separator` already restricts its values, so the encoding has no rules of its own."""
+"""The `default` chunk key encoding. The type of `separator` already restricts its values, so the encoding has no rules of its own.
+
+A `separator` of `/` and an absent `separator` describe the same encoding:
+"If not specified, `separator` defaults to `/`"
+(https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/default/index.rst#L27-L29).
+"""
 
 
 __all__ = [

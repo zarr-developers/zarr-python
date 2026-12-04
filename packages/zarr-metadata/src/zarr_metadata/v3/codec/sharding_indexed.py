@@ -11,6 +11,7 @@ from zarr_metadata._json import ValidationProblem
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
     Nested,
+    without_defaults,
 )
 from zarr_metadata.v3._definition import (
     ArrayBytesCodecDefinition,
@@ -118,26 +119,10 @@ def _per_shard(chunk_shape: tuple[int, ...], lengths: Lengths | None) -> Lengths
     )
 
 
-def _canonical(
-    configuration: ShardingIndexedCodecConfiguration,
-) -> ShardingIndexedCodecConfiguration:
-    """Remove an `index_location` of `end`, because an absent `index_location` means the same thing.
-
-    "If the parameter is not present, the value defaults to `end`"
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/codecs/sharding-indexed/index.rst#L157-L161),
-    so the two spellings describe the same codec.
-    """
-    if configuration.get("index_location") != "end":
-        return configuration
-    simpler = configuration.copy()
-    del simpler["index_location"]
-    return simpler
-
-
 SHARDING_INDEXED_CODEC: Final = ArrayBytesCodecDefinition(
     name=SHARDING_INDEXED_CODEC_NAME,
     configuration=ShardingIndexedCodecConfiguration,
-    canonical=_canonical,
+    canonical=without_defaults(index_location="end"),
     size="dynamic",
     chunk_rules=_chunk_rules,
     pipelines=_pipelines,
@@ -148,6 +133,10 @@ Its two pipelines are nested declarations. Each codec in them is read in the
 same scope as the shard, and each pipeline is read as a pipeline: the
 inner codecs receive the inner chunks, and the index codecs receive the
 shard index.
+
+An `index_location` of `end` and an absent `index_location` describe the
+same codec: "If the parameter is not present, the value defaults to `end`"
+(https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/codecs/sharding-indexed/index.rst#L157-L161).
 """
 
 

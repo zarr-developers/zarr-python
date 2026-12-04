@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Final
 
 from zarr_metadata._common import EmptyConfiguration
+from zarr_metadata.definition._definition import with_defaults
 from zarr_metadata.v2._definition import ZarrV2CodecDefinition
 from zarr_metadata.v2._types.codec import (
     ZarrV2AsTypeParameters,
@@ -22,11 +23,6 @@ from zarr_metadata.v2._types.codec import (
     ZarrV2ShuffleParameters,
 )
 from zarr_metadata.v2.codec._dtype import canonical_typestr, dtype_parameter
-
-
-def _shuffle_canonical(configuration: ZarrV2ShuffleParameters) -> ZarrV2ShuffleParameters:
-    """Fill in the default `elementsize`, 4, as numcodecs writes it."""
-    return {"elementsize": 4, **configuration}
 
 
 def _typestrs(dtype: str, astype: str | None) -> tuple[str, str]:
@@ -70,7 +66,7 @@ def _astype_canonical(configuration: ZarrV2AsTypeParameters) -> ZarrV2AsTypePara
 
 
 SHUFFLE_CODEC_V2: Final = ZarrV2CodecDefinition(
-    name="shuffle", configuration=ZarrV2ShuffleParameters, canonical=_shuffle_canonical
+    name="shuffle", configuration=ZarrV2ShuffleParameters, canonical=with_defaults(elementsize=4)
 )
 """`numcodecs.Shuffle`."""
 DELTA_CODEC_V2: Final = ZarrV2CodecDefinition(

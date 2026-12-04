@@ -13,6 +13,7 @@ from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
     Nested,
     fill_value_problems,
+    without_defaults,
 )
 from zarr_metadata.v3._definition import (
     ArrayArrayCodecDefinition,
@@ -137,6 +138,7 @@ def _transition(configuration: CastValueCodecConfiguration, nested: Nested, chun
 CAST_VALUE_CODEC: Final = ArrayArrayCodecDefinition(
     name=CAST_VALUE_CODEC_NAME,
     configuration=CastValueCodecConfiguration,
+    canonical=without_defaults(rounding="nearest-even"),
     size="static",
     rules=_rules,
     chunk_rules=_chunk_rules,
@@ -146,6 +148,12 @@ CAST_VALUE_CODEC: Final = ArrayArrayCodecDefinition(
 
 The target data type is a nested declaration. It is read in the same scope as
 the codec, and it becomes the data type of the output chunk.
+
+A `rounding` of `nearest-even` and an absent `rounding` describe the same
+codec: "If this field is not present, implementations MUST use
+`"nearest-even"`"
+(https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/cast_value/README.md?plain=1#L73).
+An absent `out_of_range` has a meaning of its own, so it has no default.
 """
 
 
