@@ -215,6 +215,15 @@ the type has none, which is what a data type that does not declare it
 gets. `ConstantFillValue(0)` is a default that does not depend on the
 configuration. `default_fill_value(data_type)` calls it for a data type
 declaration the scope read.
+A type may write some numbers by name: a float writes a `NaN` read from
+a document as `"NaN"`, so a number that JSON may hold only as a bare
+token means the same to every reader. The rules refuse such a number,
+and `fill_value_named` writes each one in a fill value by its name,
+returning `UNSET` when there is none, which is what a data type that
+does not declare it gets. `named_fill_value(data_type, value)` calls it
+for a data type declaration the scope read; the
+`non_finite_fill_value` repair uses it, so a data type in the repair's
+scope decides what the repair writes.
 
 **The simplest spelling.** A declaration without problems has a simplest
 equivalent spelling, and declarations are compared by it. Each nested declaration is
@@ -298,6 +307,7 @@ from zarr_metadata.definition._definition import (
     configuration_of,
     default_fill_value,
     fill_value_problems,
+    named_fill_value,
     resolve,
     with_problems,
 )
@@ -326,6 +336,7 @@ __all__ = [
     "configuration_of",
     "default_fill_value",
     "fill_value_problems",
+    "named_fill_value",
     "resolve",
     "with_problems",
 ]

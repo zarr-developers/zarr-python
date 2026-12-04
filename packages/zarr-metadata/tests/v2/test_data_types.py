@@ -17,6 +17,7 @@ from zarr_metadata.definition import (
     canonical_of,
     default_fill_value,
     fill_value_problems,
+    named_fill_value,
     resolve,
 )
 from zarr_metadata.definition._definition import declarations_of
@@ -318,6 +319,37 @@ def test_a_struct_record_type_sits_where_the_document_writes_it() -> None:
         ("dtype", 0, 1),
         ("dtype", 1, 1),
     ]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value", "named"),
+    [
+        ("<f8", math.nan, "NaN"),
+        (">f4", math.inf, "Infinity"),
+        ("<f2", -math.inf, "-Infinity"),
+        ("<c16", [math.nan, 1.5], ("NaN", 1.5)),
+        ("<c8", [0.0, -math.inf], (0.0, "-Infinity")),
+        # Nothing to write by name.
+        ("<f8", 1.5, UNSET),
+        ("<f8", "NaN", UNSET),
+        ("<f8", None, UNSET),
+        ("<c16", None, UNSET),
+        ("<c16", [1.0, "Infinity"], UNSET),
+        ("<i4", 1, UNSET),
+        ([["a", "<f8"]], None, UNSET),
+    ],
+)
+def test_a_fill_value_s_named_spelling_writes_each_number_its_family_names(
+    dtype: JSONValue, value: object, named: object
+) -> None:
+    resolved, found = resolve(dtype, ZarrV2DataTypeDefinition, CONTEXT)
+    assert found == ()
+    written = named_fill_value(resolved, value)
+    if named is UNSET:
+        assert written is UNSET
+        return
+    assert written == named
+    assert fill_value_problems(resolved, written) == ()
 
 
 def test_a_float_fill_value_past_the_largest_of_its_width_reads_as_an_infinity() -> None:

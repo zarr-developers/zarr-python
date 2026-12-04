@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from zarr_metadata.definition import EmptyConfiguration
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
     ZarrV2ConsolidatedMetadata,
@@ -26,6 +27,13 @@ from zarr_metadata.model import (
     repair_node_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError
+from zarr_metadata.v2.definition import ZarrV2Context
+from zarr_metadata.v3.data_type._float import float_fill_value_named
+from zarr_metadata.v3.definition import (
+    CORE_AND_EXTENSIONS_CONTEXT,
+    DataTypeDefinition,
+    ZarrV3Context,
+)
 
 ARRAY: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default(shape=(0, 3)).to_json())
 GROUP: dict[str, Any] = {"zarr_format": 3, "node_type": "group"}
@@ -301,6 +309,35 @@ def test_repair_v2_node_writes_a_bare_non_finite_fill_value_by_name(
     assert json.dumps(files) == json.dumps(before)
     if len(repairs) == 0:
         assert document is files
+
+
+ACME_HALF = DataTypeDefinition(
+    name="acme.half",
+    configuration=EmptyConfiguration,
+    fill_value=float | str,
+    fill_value_named=float_fill_value_named,
+)
+"""An extension data type that writes a non-finite fill value by name, as the float types do."""
+
+
+def test_repair_writes_by_name_what_the_data_type_in_its_scope_names() -> None:
+    """The `non_finite_fill_value` repair asks the data type, read in the repair's scope, what to write by name, so an extension data type takes part and a type nothing in scope reads is left alone."""
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[ACME_HALF]))
+    value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
+    document, made = repair_node_metadata_v3(value, context=acme)
+    assert json.dumps(document) == json.dumps(
+        _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": "NaN"})
+    )
+    at = ("consolidated_metadata", "metadata", "a", "fill_value")
+    assert [(repair.loc, repair.kind) for repair in made] == [(at, "non_finite_fill_value")]
+    assert read_repaired_node_metadata_v3(value, context=acme).repairs == made
+    assert repair_node_metadata_v3(value) == (value, ())
+    # A v2 scope that reads no float dtype leaves a bare NaN for the strict read.
+    no_floats = ZarrV2Context(data_types=[])
+    assert repair_node_metadata_v2({".zarray": NAN_ZARRAY}, context=no_floats)[1] == ()
+    zmetadata = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": NAN_ZARRAY}}
+    assert repair_consolidated_metadata_v2(zmetadata, context=no_floats)[1] == ()
+    assert read_repaired_node_metadata_v2({".zarray": NAN_ZARRAY}, context=no_floats).repairs == ()
 
 
 @pytest.mark.parametrize(

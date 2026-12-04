@@ -39,6 +39,13 @@ Each one works in three steps:
   [v3 spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/data-types/index.html#permitted-fill-values)
   uses, such as `"NaN"`.
 
+The two fill value repairs ask the array's data type what to write. The
+data type is read in the scope the repair is given (`context`, the core
+scope by default), and its `fill_value_named` writes each number it
+names by that name. So an extension data type that declares
+`fill_value_named` is repaired too, and a data type nothing in the scope
+reads is left for the strict read.
+
 ## Bugs the repair readers do not undo
 
 A document with one of these bugs is refused:

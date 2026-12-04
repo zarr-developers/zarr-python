@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import math
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -135,37 +134,9 @@ def no_fill_value_default(*_: object) -> UNSET:
     return UNSET
 
 
-def non_finite_name(value: object) -> str | None:
-    """The name both formats' specs give `value`, a number that is not finite, as a float fill value: `"NaN"`, `"Infinity"` or `"-Infinity"`. None for any other value."""
-    if not isinstance(value, float) or math.isfinite(value):
-        return None
-    if math.isnan(value):
-        return "NaN"
-    return "Infinity" if value > 0 else "-Infinity"
-
-
-def non_finite_fill_value(value: object) -> tuple[ValidationProblem, ...]:
-    """The problem with `value`, a float data type's fill value, if it is a number that is not finite.
-
-    The spec writes such a value by its name (`non_finite_name`), a string,
-    so the value means the same to a reader whose JSON has no such number.
-    The rule holds wherever a value is spelled as a float's fill value: the
-    fill value itself, each component of a complex one, a struct's float
-    field, and a codec's scalars that are spelled the same way, such as
-    `scale_offset`'s `scale` and `offset` and `cast_value`'s fill value
-    and `scalar_map` entries. Whether the document's JSON may hold the
-    number anywhere else is for the routines that read its text.
-    """
-    name = non_finite_name(value)
-    if name is None:
-        return ()
-    return (
-        ValidationProblem(
-            (),
-            f"expected a non-finite value written by its name, {name!r}, got the number {name}",
-            "invalid_value",
-        ),
-    )
+def no_fill_value_named(*_: object) -> UNSET:
+    """The named spelling of a fill value for a data type that writes no number by name: `UNSET`, as there is nothing to write."""
+    return UNSET
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -528,6 +499,10 @@ class WithFillValue(Definition[C]):
     fill value of an array whose document is built without one, as the
     models' `create_default` builds it. It receives the configuration and
     the nested declarations, and returns `UNSET` when the type has none.
+    `fill_value_named` writes each number in a fill value of that shape
+    that the type writes by name, such as a float's `NaN` as `"NaN"`, by
+    that name. It receives the same arguments as the rules, and returns
+    `UNSET` when the fill value holds no such number.
     """
 
     fill_value: object = JSONValue
@@ -538,6 +513,8 @@ class WithFillValue(Definition[C]):
     """A fill value without problems, in the single canonical spelling of its value."""
     fill_value_default: Callable[[C, Nested], JSONValue | UNSET] = no_fill_value_default
     """The fill value of an array built without one, such as `0` for `int8`; `UNSET` when the type has none."""
+    fill_value_named: Callable[[C, Nested, Any], JSONValue | UNSET] = no_fill_value_named
+    """A fill value of that shape with each number the type writes by name written by that name; `UNSET` when it holds none."""
 
     def _refusal(self) -> str | None:
         try:
@@ -1696,6 +1673,44 @@ def spelled_canonically(data_type: ResolvedDeclaration[F], value: JSONValue) -> 
     return refined
 
 
+def named_fill_value(data_type: ResolvedDeclaration[F], value: object) -> JSONValue | UNSET:
+    """`value` (a fill value of `data_type`, a data type declaration a scope read) with each number the data type writes by name written by that name, such as a float's `NaN` as `"NaN"`.
+
+    The names come from the data type's `fill_value_named`. The result is
+    `UNSET` when `value` holds no such number, when it is not JSON or not
+    of the data type's fill value shape, and when the scope did not read
+    the data type. The data type's function is the extension author's
+    code: its result is checked to be JSON, and an error it raises gets a
+    note that says which data type raised it.
+    """
+    if not isinstance(data_type, AcceptedDeclaration):
+        return UNSET
+    refined, problems = refine_json(value, ())
+    if len(problems) != 0:
+        return UNSET
+    definition, configuration = data_type.definition, data_type.configuration
+    typed, problems = _fill_value_parser(definition.fill_value)(refined, ())
+    if not _usable(problems):
+        return UNSET
+    named = asked(
+        definition,
+        "fill_value_named",
+        lambda: cast(
+            "object", definition.fill_value_named(read_only(configuration), data_type.nested, typed)
+        ),
+    )
+    if named is UNSET:
+        return UNSET
+    written, problems = refine_json(named, ())
+    if len(problems) != 0:
+        msg = (
+            f"{definition.name!r}: its fill_value_named gives JSON or UNSET, got {named!r}: "
+            f"{problems[0].message}"
+        )
+        raise TypeError(msg)
+    return written
+
+
 def resolve(
     data: object, kind: type[D], context: Context, loc: Loc = ()
 ) -> tuple[ResolvedDeclaration[D], Problems]:
@@ -2209,9 +2224,9 @@ __all__ = [
     "item_at",
     "kind_of",
     "named_configuration",
+    "named_fill_value",
+    "no_fill_value_named",
     "no_rules",
-    "non_finite_fill_value",
-    "non_finite_name",
     "own_key",
     "read_found",
     "read_only",

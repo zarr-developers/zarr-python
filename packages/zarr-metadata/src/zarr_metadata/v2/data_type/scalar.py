@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from zarr_metadata._json import ValidationProblem
-from zarr_metadata.definition._definition import ConstantFillValue, non_finite_fill_value
+from zarr_metadata._sentinel import UNSET
+from zarr_metadata.definition._definition import ConstantFillValue
 from zarr_metadata.v2._definition import ZarrV2DataTypeDefinition
 from zarr_metadata.v2._types.data_type import (
     ZarrV2ByteOrder,
@@ -55,19 +56,58 @@ class _InRange:
 def _float_fill_value_rules(
     configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2FloatFillValue
 ) -> Iterator[ValidationProblem]:
-    """The rule for a float fill value: a number that is not finite is written by its name."""
-    yield from non_finite_fill_value(value)
+    """The rule for a float fill value: a number that is not finite is written by its name, as the v2 spec spells it."""
+    name = _named(value)
+    if name is not None:
+        yield ValidationProblem(
+            (),
+            f"expected a non-finite value written by its name, {name!r}, got the number {name}",
+            "invalid_value",
+        )
 
 
 def _complex_fill_value_rules(
     configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2ComplexFillValue
 ) -> Iterator[ValidationProblem]:
-    """The rule for a complex fill value: a component that is a number that is not finite is written by its name, as a float fill value is."""
+    """The rule for a complex fill value: each component is checked at its index as a float fill value is."""
     if value is None:
         return
     for index, part in enumerate(value):
-        for found in non_finite_fill_value(part):
+        for found in _float_fill_value_rules(configuration, nested, part):
             yield dataclasses.replace(found, loc=(index, *found.loc))
+
+
+def _float_named(
+    configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2FloatFillValue
+) -> ZarrV2FloatSpecial | UNSET:
+    """Return `value`, a float fill value, written by the name the v2 spec gives it when it is a number that is not finite. `UNSET` for any other value."""
+    name = _named(value)
+    return UNSET if name is None else name
+
+
+def _complex_named(
+    configuration: ZarrV2ScalarConfiguration, nested: Nested, value: ZarrV2ComplexFillValue
+) -> ZarrV2ComplexFillValue | UNSET:
+    """Return `value`, a complex fill value, with each component that is a number that is not finite written by its name. `UNSET` when it has no such component."""
+    if value is None:
+        return UNSET
+    real, imag = value
+    real_name, imag_name = _named(real), _named(imag)
+    if real_name is None and imag_name is None:
+        return UNSET
+    return (real if real_name is None else real_name, imag if imag_name is None else imag_name)
+
+
+def _named(value: ZarrV2FloatFillValue) -> ZarrV2FloatSpecial | None:
+    """The name the v2 spec gives `value` when it is a number that is not finite: `"NaN"`, `"Infinity"` or `"-Infinity"`
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L178-L190).
+    None for any other value. An integer is finite, and may be too large to convert to a float.
+    """
+    if not isinstance(value, float) or math.isfinite(value):
+        return None
+    if math.isnan(value):
+        return "NaN"
+    return "Infinity" if value > 0 else "-Infinity"
 
 
 def _float_canonical(
@@ -154,6 +194,7 @@ FLOAT_DATA_TYPE_V2: Final = ZarrV2DataTypeDefinition(
     fill_value_rules=_float_fill_value_rules,
     fill_value_default=ConstantFillValue(0.0),
     fill_value_canonical=_float_canonical,
+    fill_value_named=_float_named,
 )
 """`f2`, `f4`, `f8`: IEEE 754 floats. The fill value is a number or a named non-finite value."""
 
@@ -165,6 +206,7 @@ COMPLEX_DATA_TYPE_V2: Final = ZarrV2DataTypeDefinition(
     fill_value_rules=_complex_fill_value_rules,
     fill_value_default=ConstantFillValue((0.0, 0.0)),
     fill_value_canonical=_complex_canonical,
+    fill_value_named=_complex_named,
 )
 """`c8`, `c16`: complex floats. The fill value is `[real, imag]`."""
 

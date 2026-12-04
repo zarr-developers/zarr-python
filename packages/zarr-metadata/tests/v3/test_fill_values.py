@@ -31,6 +31,7 @@ from zarr_metadata.definition import (
     canonical_fill_value,
     default_fill_value,
     fill_value_problems,
+    named_fill_value,
     resolve,
 )
 from zarr_metadata.model import (
@@ -501,6 +502,69 @@ def test_error_a_canonical_spelling_that_is_not_json_is_refused() -> None:
     resolved, _ = resolve("acme.point", DataTypeDefinition, context)
     with pytest.raises(TypeError, match="'acme.point': its fill_value_canonical gives JSON"):
         canonical_fill_value(resolved, {"x": 1})
+
+
+@pytest.mark.parametrize(
+    ("data_type", "value", "named"),
+    [
+        ("float16", math.nan, "NaN"),
+        ("float32", math.inf, "Infinity"),
+        ("float64", -math.inf, "-Infinity"),
+        ("complex64", [math.nan, 1.5], ("NaN", 1.5)),
+        ("complex128", ["0x7ff8000000000000", -math.inf], ("0x7ff8000000000000", "-Infinity")),
+        # Nothing to write by name: a finite number, a name, a hex string.
+        ("float32", 1.5, UNSET),
+        ("float32", "NaN", UNSET),
+        ("float64", "0x7ff8000000000000", UNSET),
+        ("complex64", [1.0, "Infinity"], UNSET),
+        # A type that writes no number by name, and one nothing in scope reads.
+        ("int8", 1, UNSET),
+        ("acme.decimal", math.nan, UNSET),
+        # A fill value that is not JSON, or not of the type's shape.
+        ("float32", b"x", UNSET),
+        ("float32", [math.nan], UNSET),
+    ],
+)
+def test_a_fill_value_s_named_spelling_writes_each_number_its_type_names(
+    data_type: str, value: object, named: object
+) -> None:
+    resolved, _ = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
+    written = named_fill_value(resolved, value)
+    if named is UNSET:
+        assert written is UNSET
+        return
+    assert _alike(written, named), written
+    # The named spelling is a valid fill value of the type.
+    assert fill_value_problems(resolved, written) == ()
+
+
+def _names_raising(configuration: EmptyConfiguration, nested: Nested, value: object) -> JSONValue:
+    raise ValueError("no")
+
+
+def _names_not_json(configuration: EmptyConfiguration, nested: Nested, value: object) -> JSONValue:
+    return cast("JSONValue", {1, 2})
+
+
+def test_error_a_named_spelling_that_raises_says_which_data_type_raised_it() -> None:
+    context = CORE_AND_EXTENSIONS_CONTEXT.union(
+        ZarrV3Context(data_types=[dataclasses.replace(ACME_POINT, fill_value_named=_names_raising)])
+    )
+    resolved, _ = resolve("acme.point", DataTypeDefinition, context)
+    with pytest.raises(ValueError, match="no") as raised:
+        named_fill_value(resolved, {"x": 1})
+    assert raised.value.__notes__ == ["raised by the fill_value_named of 'acme.point'"]
+
+
+def test_error_a_named_spelling_that_is_not_json_is_refused() -> None:
+    context = CORE_AND_EXTENSIONS_CONTEXT.union(
+        ZarrV3Context(
+            data_types=[dataclasses.replace(ACME_POINT, fill_value_named=_names_not_json)]
+        )
+    )
+    resolved, _ = resolve("acme.point", DataTypeDefinition, context)
+    with pytest.raises(TypeError, match="'acme.point': its fill_value_named gives JSON or UNSET"):
+        named_fill_value(resolved, {"x": 1})
 
 
 @pytest.mark.parametrize(
