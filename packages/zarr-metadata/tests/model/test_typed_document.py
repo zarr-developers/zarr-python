@@ -228,25 +228,57 @@ def test_a_declaration_without_a_configuration_reads_up_to_the_last_level(
     assert isinstance(resolved, AcceptedDeclaration)
 
 
-def test_error_a_consolidated_envelope_refines_a_member_it_leaves_out() -> None:
-    # Read alone or in its group, the envelope reports the same problems.
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({"foo": math.nan}, [(("foo",), "unknown_key"), (("foo",), "invalid_value")]),
+        (
+            {"foo": math.nan, "bar": math.inf},
+            [
+                (("foo",), "unknown_key"),
+                (("foo",), "invalid_value"),
+                (("bar",), "unknown_key"),
+                (("bar",), "invalid_value"),
+            ],
+        ),
+        ({"foo": _deep(JSON_DEPTH - 2)}, [(("foo",), "unknown_key")]),
+    ],
+    ids=["nan", "two-keys", "deepest"],
+)
+def test_error_a_consolidated_envelope_refines_a_member_it_leaves_out(
+    extra: dict[str, object], expected: list[tuple[Loc, str]]
+) -> None:
+    # Read alone or in its group, the envelope reports the same problems,
+    # in the same order, and counts depth from the root of the group.
     array = json.loads(json.dumps(ZarrV3ArrayMetadata.create_default(shape=(4,)).to_json()))
-    envelope = {
-        "kind": "inline",
-        "must_understand": False,
-        "metadata": {"x": array},
-        "foo": math.nan,
-    }
+    envelope = {"kind": "inline", "must_understand": False, "metadata": {"x": array}, **extra}
     group = {
         "zarr_format": 3,
         "node_type": "group",
         "attributes": {},
         "consolidated_metadata": envelope,
     }
-    expected = [(("foo",), "unknown_key"), (("foo",), "invalid_value")]
     alone = read_consolidated_metadata_v3(envelope).problems
     in_group = read_group_metadata_v3(group).problems
-    assert sorted((problem.loc, problem.kind) for problem in alone) == sorted(expected)
-    assert sorted((problem.loc, problem.kind) for problem in in_group) == sorted(
+    assert [(problem.loc, problem.kind) for problem in alone] == expected
+    assert [(problem.loc, problem.kind) for problem in in_group] == [
         (("consolidated_metadata", *loc), kind) for loc, kind in expected
-    )
+    ]
+
+
+def test_error_a_consolidated_envelope_counts_depth_from_the_group() -> None:
+    # The envelope is a group's member, so a member it leaves out reaches
+    # the last level one list sooner than it would at the root.
+    array = json.loads(json.dumps(ZarrV3ArrayMetadata.create_default(shape=(4,)).to_json()))
+    envelope = {
+        "kind": "inline",
+        "must_understand": False,
+        "metadata": {"x": array},
+        "foo": _deep(JSON_DEPTH - 1),
+    }
+    problems = read_consolidated_metadata_v3(envelope).problems
+    assert [(problem.loc[:1], problem.kind) for problem in problems] == [
+        (("foo",), "unknown_key"),
+        (("foo",), "invalid_value"),
+    ]
+    assert len(problems[1].loc) == JSON_DEPTH - 1

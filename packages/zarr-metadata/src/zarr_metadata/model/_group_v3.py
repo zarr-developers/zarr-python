@@ -29,7 +29,6 @@ from zarr_metadata._json import (
     not_an_object,
     outside_of,
     prefixed,
-    refine_json,
     refine_user_data,
     said,
     shown,
@@ -39,6 +38,7 @@ from zarr_metadata._json import (
 )
 from zarr_metadata._json import prefixed as _prefix
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata._typed_json import check
 from zarr_metadata.definition._context import disagreements, scoped
 from zarr_metadata.definition._definition import (
     UnclaimedDeclaration,
@@ -78,7 +78,6 @@ from zarr_metadata.model._shared import (
     missing_keys,
     reading_of,
     unclaimed_declarations_of,
-    unexpected_keys,
 )
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
@@ -94,6 +93,7 @@ from zarr_metadata.v3._definition import GroupExtraFieldDefinition
 from zarr_metadata.v3._hierarchy import hierarchy_problems, path_faults
 from zarr_metadata.v3.consolidated import (
     ZARR_V3_CONSOLIDATED_METADATA_KEY,
+    ZarrV3ConsolidatedMetadataEnvelopeJSON,
     ZarrV3ConsolidatedMetadataJSON,
 )
 from zarr_metadata.v3.group import ZARR_V3_GROUP_METADATA_STORE_KEY, ZarrV3GroupMetadataJSON
@@ -979,33 +979,16 @@ def read_group_v3(
     return reading, GroupMembersV3(attributes, extra_fields, consolidated, document)
 
 
-_CONSOLIDATED_MEMBERS: Final = ("kind", "must_understand", "metadata")
-"""The members of an inline `consolidated_metadata`, in the order the convention declares them."""
-
-
 _CONSOLIDATED_ENVELOPE: Final[dict[str, JSONValue]] = {"kind": "inline", "must_understand": False}
 """The fixed values the convention declares for the member."""
 
 
-def _envelope_problems(member: Mapping[object, object]) -> list[ValidationProblem]:
-    """Why `member`, a `consolidated_metadata` object, is not the envelope the core spec fixes: `kind` `"inline"`, `must_understand` false and an object at `metadata`, and nothing else, though what another member holds must still be JSON. The entries of `metadata` are not checked. Each problem is located in the member."""
-    # Missing members are reported in the order the envelope declares them.
-    problems: list[ValidationProblem] = [
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in _CONSOLIDATED_MEMBERS
-        if key not in member
-    ]
-    problems.extend(unexpected_keys(frozenset(_CONSOLIDATED_MEMBERS), member))
-    # A member left out is still refined, as a closed TypedDict's checker
-    # refines it: no annotation says it may hold a number that is not finite.
-    for key, entry in member.items():
-        if isinstance(key, str) and key not in _CONSOLIDATED_MEMBERS:
-            problems.extend(refine_json(entry, (key,))[1])
-    problems.extend(check_literal(member, "kind", "inline"))
-    problems.extend(check_literal(member, "must_understand", False))
-    if "metadata" in member and not is_object(member["metadata"]):
-        problems.append(ValidationProblem(("metadata",), "expected an object", "invalid_type"))
-    return problems
+def _envelope_problems(member: Mapping[object, object], at: Loc) -> tuple[ValidationProblem, ...]:
+    """Why `member`, a `consolidated_metadata` object at `at`, is not the envelope the core spec fixes, as the group's extension field checks it: by `ZarrV3ConsolidatedMetadataEnvelopeJSON`. The entries of `metadata` are left out, since each is read as a document. Each problem is located in the member."""
+    entries = member.get("metadata")
+    envelope: Mapping[object, object] = {**member, "metadata": {}} if is_object(entries) else member
+    _, found = check(envelope, ZarrV3ConsolidatedMetadataEnvelopeJSON, at)
+    return within(found, at)
 
 
 def _read_node_model(
@@ -1121,7 +1104,7 @@ def _read_consolidated_v3(
             with_input((ValidationProblem((), "expected an object", "invalid_type"),), value),
         )
     env = value
-    problems = _envelope_problems(env)
+    problems = list(_envelope_problems(env, at))
     readings: dict[str, ZarrV3NodeMetadataReading] = {}
     members: dict[str, ArrayMembersV3 | GroupMembersV3] = {}
     listings: dict[str, _Listing] = {}
