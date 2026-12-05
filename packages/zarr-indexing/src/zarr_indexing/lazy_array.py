@@ -107,7 +107,7 @@ the domain's origin. The literal frame is reachable through `view.transform`,
 and directly through the two literal keys: an `IndexDomain` restricts the view
 to those coordinates, and an `IndexTransform` composes onto it. Dimensions with
 labels, read by `from_zarr` or given by `with_dim_names`, match a labeled
-`IndexDomain` key by name. A reversed view
+`IndexDomain` key by name, and `select_by_name` takes a region by name. A reversed view
 carries a negative origin, as in TensorStore, because a reversing map traverses
 the source frame backwards. The current main Zarr `Array` does not expose this
 wrapper as an `Array.lazy` attribute; use `LazyArray(array)` explicitly.
@@ -156,11 +156,12 @@ import math
 import operator
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, SupportsIndex, cast
 
 import numpy as np
 
 from zarr_indexing._labels import Labels, match_dimensions
+from zarr_indexing._selector import is_bool_scalar
 from zarr_indexing.boundary import (
     SelectionMode,
     normalize_positional_selection,
@@ -185,7 +186,9 @@ from zarr_indexing.transform import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
+
+    import numpy.typing as npt
 
     SelectFn = Callable[[Any, SelectionMode], "LazyArray"]
 
@@ -1181,6 +1184,64 @@ class LazyArray:
         return LazyArray._derive(
             self._array, transform.compose(self._transform), self._parts, self._reader
         )
+
+    def select_by_name(self, region: Mapping[str, int | slice | npt.ArrayLike]) -> LazyArray:
+        """Build a view of a region given by dimension name, without reading source values.
+
+        Bounds and indices are coordinates of this view's domain, as in an `IndexDomain` key,
+        and a missing bound is that of the domain. A positive step counts from a slice's
+        start, and a negative one reverses the same region, counting from its last
+        coordinate. An integer drops its dimension. An array of indices picks them in order,
+        with repeats, and leaves its dimension without a name. A boolean array has one value
+        for each coordinate of its dimension, and picks those that are true. Several arrays
+        select their outer product. Dimensions that `region` does not name stay whole.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> view = LazyArray.from_numpy(np.arange(6).reshape(2, 3)).with_dim_names(["y", "x"])
+        >>> view.select_by_name({"x": slice(1, None), "y": 1}).result()
+        array([4, 5])
+        >>> view.select_by_name({"x": np.arange(-1, 4) % 3, "y": 0}).result()
+        array([2, 0, 1, 2, 0])
+        """
+        names = () if self.dim_names is None else self.dim_names
+        domain = self._transform.domain
+        gathered: list[Any] = [slice(None)] * self.ndim
+        rest: dict[int, int | slice] = {}
+        for name, wanted in region.items():
+            if names.count(name) != 1:
+                raise IndexError(f"{name!r} names {names.count(name)} of the dimensions {names}")
+            axis = names.index(name)
+            if isinstance(wanted, slice):
+                rest[axis] = wanted
+            elif is_bool_scalar(wanted):
+                raise IndexError(f"dimension {name!r} takes a boolean array, not a boolean scalar")
+            elif np.ndim(wanted) == 0:
+                rest[axis] = operator.index(cast("SupportsIndex", wanted))
+            else:
+                indices = np.asarray(wanted)
+                if indices.dtype == np.bool_:
+                    coordinates = np.arange(domain.inclusive_min[axis], domain.exclusive_max[axis])
+                    indices = coordinates[indices]
+                # An empty list has no integers to give it an integer dtype.
+                gathered[axis] = indices if indices.size > 0 else indices.astype(np.intp)
+        transform = self._transform
+        if any(isinstance(wanted, np.ndarray) for wanted in gathered):
+            transform = transform.select(tuple(gathered), "orthogonal")
+        view = LazyArray._derive(self._array, transform, self._parts, self._reader)
+
+        low, high = list(transform.domain.inclusive_min), list(transform.domain.exclusive_max)
+        cut: list[int | slice] = [slice(None)] * self.ndim
+        for axis, wanted in rest.items():
+            if isinstance(wanted, slice):
+                low[axis] = low[axis] if wanted.start is None else wanted.start
+                high[axis] = high[axis] if wanted.stop is None else wanted.stop
+                cut[axis] = slice(None, None, wanted.step)
+            else:
+                low[axis], high[axis] = wanted, wanted + 1
+                cut[axis] = 0
+        return view._select_domain(IndexDomain(tuple(low), tuple(high)))[tuple(cut)]
 
     def __setitem__(self, selection: Any, values: Any) -> None:
         """Select a basic view and synchronously write its values."""

@@ -169,6 +169,12 @@ are only partly labeled, the key's unlabeled dimensions match the view's
 unlabeled dimensions from left to right. The view keeps its own dimension order,
 so values assigned through a key are in the view's order too.
 
+`select_by_name` spells a region without an `IndexDomain`, in the same coordinates:
+`view.select_by_name({"y": 4, "x": slice(2, 6)})`. An integer drops its dimension, and an
+unknown or repeated name is an error. An array of coordinates picks them in order, so
+`view.select_by_name({"x": np.arange(-1, 5) % size})` wraps around an edge, and
+leaves the dimension without a name. Several arrays select their outer product.
+
 These cases match by position:
 
 - An unlabeled `IndexDomain` key on any view.
