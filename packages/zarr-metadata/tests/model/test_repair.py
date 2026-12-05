@@ -436,6 +436,10 @@ def _rules_raising(configuration: object, nested: object, value: object) -> Iter
     raise ValueError("rules bug")
 
 
+def _configuration_rules_raising(configuration: object, nested: object) -> Iterator[Any]:
+    raise ValueError("configuration rules bug")
+
+
 @pytest.mark.parametrize(
     "members",
     [{"fill_value": "x"}, {"fill_value": 1}, {"fill_value": 1.0}, {}],
@@ -444,14 +448,14 @@ def _rules_raising(configuration: object, nested: object, value: object) -> Iter
 def test_repair_reads_no_data_type_for_a_fill_value_it_cannot_change(
     members: dict[str, object],
 ) -> None:
-    """A repair changes only a fill value that is a non-finite number, a list or an object. An array with any other fill value, or with none, is left alone, and its data type is asked nothing: fill value rules that would raise are not run, in either format."""
-    raising = dataclasses.replace(ACME_HALF, fill_value_rules=_rules_raising)
+    """A repair changes only a fill value that is a non-finite number, a list or an object. An array with any other fill value, or with none, is left alone, and its data type is not read: a data type whose configuration rules raise is not reached, in either format."""
+    raising = dataclasses.replace(ACME_HALF, rules=_configuration_rules_raising)
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
     array = {key: member for key, member in ARRAY.items() if key != "fill_value"}
     value = _consolidated(a={**array, "data_type": "acme.half", **members})
     assert repair_node_metadata_v3(value, context=acme) == (value, ())
     floats = ZarrV2Context(
-        data_types=[dataclasses.replace(FLOAT_DATA_TYPE_V2, fill_value_rules=_rules_raising)]
+        data_types=[dataclasses.replace(FLOAT_DATA_TYPE_V2, rules=_configuration_rules_raising)]
     )
     zarray = {key: member for key, member in NAN_ZARRAY.items() if key != "fill_value"}
     files = {".zarray": {**zarray, **members}}
@@ -487,7 +491,7 @@ def test_repair_leaves_a_fill_value_that_contains_itself() -> None:
 
 
 def test_error_repair_passes_on_what_a_named_spelling_raises() -> None:
-    """A data type's `fill_value_named` is the extension author's code. The repair runs it for a fill value that the data type's rules refuse and that holds a non-finite number, and an error it raises reaches the caller."""
+    """A data type's `fill_value_named` is the extension author's code. The repair runs it for a fill value that the data type's check refuses and that is a non-finite number, a list or an object, and an error it raises reaches the caller."""
     raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
     named = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})

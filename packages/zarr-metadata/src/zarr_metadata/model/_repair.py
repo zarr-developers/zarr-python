@@ -466,9 +466,11 @@ def _may_be_written_by_name(document: Mapping[str, object]) -> bool:
     if "fill_value" not in document:
         return False
     fill_value = document["fill_value"]
-    if isinstance(fill_value, float):
-        return not math.isfinite(fill_value)
-    return is_list_or_tuple(fill_value) or is_object(fill_value)
+    return (
+        (isinstance(fill_value, float) and not math.isfinite(fill_value))
+        or is_list_or_tuple(fill_value)
+        or is_object(fill_value)
+    )
 
 
 def _named(
