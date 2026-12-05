@@ -20,6 +20,7 @@ To read another kind of invalid document, add a repair to `ARRAY_REPAIRS`.
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import warnings
@@ -359,12 +360,36 @@ def _invalid_edge_lengths_v3(doc: ArrayDocument) -> tuple[ArrayDocument, Reading
     return {**doc, "chunk_grid": {**grid, "configuration": repaired}}, Reading(False, None)
 
 
+def _legacy_bytes_fill_value_v3(doc: ArrayDocument) -> tuple[ArrayDocument, Reading] | None:
+    """Read a stored Zarr format 3 fill value of the variable-length bytes data type
+    written before Zarr 3.1: the fill value was stored as a JSON list of byte values
+    (the empty list for the empty byte string), under the data type name `bytes` or
+    `variable_length_bytes`. It is read as the byte string those values form, which is
+    what the writers of those documents read from them, so the reading is silent and
+    moves no chunks. A list holding anything but byte values is left as stored, for
+    the metadata constructors to check."""
+    if doc.get("data_type") not in ("bytes", "variable_length_bytes"):
+        return None
+    fill = doc.get("fill_value")
+    if not _is_int_list(fill):
+        return None
+    if any(isinstance(value, bool) or not 0 <= value <= 255 for value in fill):
+        return None
+    repaired = base64.standard_b64encode(bytes(fill)).decode("ascii")
+    return {**doc, "fill_value": repaired}, Reading(moves_chunks=False, warning=None)
+
+
 ARRAY_REPAIRS: Final[Mapping[ZarrFormat, tuple[Repair, ...]]] = {
     2: (_invalid_chunk_sizes_v2,),
     # The inner chunk shape is read first: it gives the unit of the outer chunk shape.
     # The rectilinear edge lengths are read last, after any repair that yields a
     # rectilinear chunk grid.
-    3: (_invalid_inner_chunk_sizes_v3, _invalid_chunk_sizes_v3, _invalid_edge_lengths_v3),
+    3: (
+        _invalid_inner_chunk_sizes_v3,
+        _invalid_chunk_sizes_v3,
+        _invalid_edge_lengths_v3,
+        _legacy_bytes_fill_value_v3,
+    ),
 }
 """The repairs of an array document of each Zarr format, applied in order."""
 
