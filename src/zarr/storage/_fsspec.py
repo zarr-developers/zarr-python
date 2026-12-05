@@ -4,6 +4,7 @@ import posixpath
 import warnings
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from packaging.version import parse as parse_version
 
@@ -252,6 +253,22 @@ class FsspecStore(Store):
         opts = {"asynchronous": True, **opts}
 
         fs, path = url_to_fs(url, **opts)
+        if (
+            not read_only
+            and path
+            and urlparse(url).scheme in ("", "file", "local")
+            and not opts.get("auto_mkdir")
+            and not getattr(fs, "auto_mkdir", False)
+            and not fs.exists(path)
+        ):
+            # The local filesystem does not create directories on write
+            # unless auto_mkdir is set, so a store at a new path only fails
+            # on the first write (#2808). Raise here instead, where the
+            # cause is clear.
+            raise FileNotFoundError(
+                f"{path} does not exist. Create the directory first, or pass "
+                "storage_options={'auto_mkdir': True} so it is created on write."
+            )
         if not fs.async_impl:
             fs = _make_async(fs)
 
