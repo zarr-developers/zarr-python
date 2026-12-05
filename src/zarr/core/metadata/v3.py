@@ -508,6 +508,22 @@ ARRAY_METADATA_KEYS: Final[set[str]] = {
 }
 
 
+def _evolve_chunk_grid(grid: ChunkGridMetadata, codec: Codec) -> ChunkGridMetadata:
+    # #2050: a transpose permutes the chunk grid seen by the codecs after it.
+    from zarr.codecs.transpose import TransposeCodec
+
+    if isinstance(codec, TransposeCodec):
+        order = codec.order
+        if isinstance(grid, RegularChunkGridMetadata):
+            return RegularChunkGridMetadata(
+                chunk_shape=tuple(grid.chunk_shape[order[i]] for i in range(len(order)))
+            )
+        return RectilinearChunkGridMetadata(
+            chunk_shapes=tuple(grid.chunk_shapes[order[i]] for i in range(len(order)))
+        )
+    return grid
+
+
 @dataclass(frozen=True, kw_only=True)
 class ArrayV3Metadata(Metadata):
     shape: tuple[int, ...]
@@ -572,10 +588,12 @@ class ArrayV3Metadata(Metadata):
         # rejects complex source dtypes that would otherwise crash _do_cast).
         evolved: list[Codec] = []
         spec = array_spec
+        grid = chunk_grid_parsed
         for c in codecs_parsed_partial:
             evolved_codec = c.evolve_from_array_spec(spec)
-            evolved_codec.validate(shape=spec.shape, dtype=spec.dtype, chunk_grid=chunk_grid_parsed)
+            evolved_codec.validate(shape=spec.shape, dtype=spec.dtype, chunk_grid=grid)
             evolved.append(evolved_codec)
+            grid = _evolve_chunk_grid(grid, evolved_codec)
             spec = evolved_codec.resolve_metadata(spec)
         codecs_parsed = tuple(evolved)
         validate_codecs(codecs_parsed_partial, data_type)
@@ -604,8 +622,18 @@ class ArrayV3Metadata(Metadata):
             )
         if self.fill_value is None:
             raise ValueError("`fill_value` is required.")
+        spec = ArraySpec(
+            shape=self.shape,
+            dtype=self.data_type,
+            fill_value=self.fill_value,
+            config=ArrayConfig.from_dict({}),
+            prototype=default_buffer_prototype(),
+        )
+        grid: ChunkGridMetadata = self.chunk_grid
         for codec in self.codecs:
-            codec.validate(shape=self.shape, dtype=self.data_type, chunk_grid=self.chunk_grid)
+            codec.validate(shape=spec.shape, dtype=spec.dtype, chunk_grid=grid)
+            grid = _evolve_chunk_grid(grid, codec)
+            spec = codec.resolve_metadata(spec)
 
     @property
     def ndim(self) -> int:
