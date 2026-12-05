@@ -33,7 +33,6 @@ from zarr_metadata._json import (
     is_json_object,
     is_list_or_tuple,
     is_object,
-    refine_json,
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import Loc, check
@@ -162,10 +161,10 @@ def repair_node_metadata_v3(
     value against it, as reading the listed documents
     (`read_consolidated_metadata_v3`) does, so an error in an extension's
     code is raised here as that read would raise it. That happens only
-    for a fill value that is JSON and holds a non-finite number, because
-    no other fill value is repaired. The data type's `fill_value_named`,
-    which no read runs, runs only for such a fill value that its rules
-    refuse.
+    for a fill value that is a non-finite number, a list or an object,
+    because no other fill value is repaired. The data type's
+    `fill_value_named`, which no read runs, runs only for such a fill
+    value that the check refuses.
     """
     return _repaired(value, (), scoped(context, CORE_AND_EXTENSIONS_CONTEXT))
 
@@ -194,7 +193,7 @@ def _non_finite_fill_value_v3(
     array, problems = check(
         _members(document, ("node_type", "data_type")), ZarrV3NonFiniteFillValueArrayMetadataJSON
     )
-    if array is None or len(problems) != 0 or not _holds_non_finite(document):
+    if array is None or len(problems) != 0 or not _may_be_written_by_name(document):
         return document
     data_type, _ = resolve(array["data_type"], DataTypeDefinition, context)
     return _named(document, data_type, at, repairs)
@@ -415,9 +414,9 @@ def repair_node_metadata_v2(
     and checking the fill value against it run its definition, as the
     strict read does, so an error in an extension's code is raised here as
     that read would raise it. That happens only for a fill value that
-    is JSON and holds a non-finite number, because no other fill value is
-    repaired. Its `fill_value_named`, which no read runs, runs only for
-    such a fill value that its rules refuse.
+    is a non-finite number, a list or an object, because no other fill
+    value is repaired. Its `fill_value_named`, which no read runs, runs
+    only for such a fill value that the check refuses.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     if ZARR_V2_ARRAY_METADATA_STORE_KEY not in files:
@@ -450,38 +449,26 @@ def _non_finite_fill_value(
     array, problems = check(
         _members(document, ("zarr_format", "dtype")), ZarrV2NonFiniteFillValueArrayMetadataJSON
     )
-    if array is None or len(problems) != 0 or not _holds_non_finite(document):
+    if array is None or len(problems) != 0 or not _may_be_written_by_name(document):
         return document
     data_type, _ = resolve(array["dtype"], ZarrV2DataTypeDefinition, context)
     return _named(document, data_type, at, repairs)
 
 
-def _holds_non_finite(document: Mapping[str, object]) -> bool:
-    """Whether the fill value of `document`, an array of either format, is JSON that holds a non-finite number. Only such a number is ever written by name, so no data type is resolved for any other fill value.
+def _may_be_written_by_name(document: Mapping[str, object]) -> bool:
+    """Whether a repair could change the fill value of `document`, an array of either format: the fill value is a non-finite number, a list, a tuple or an object.
 
-    The fill value is read by `refine_json`, the walk every reader uses,
-    which stops at `JSON_DEPTH` levels. A fill value that is not JSON,
-    such as one nested deeper than that or one that contains itself, is
-    not repaired, and the strict read reports it. What is looked through
-    for the number is the refined value, which is a tree of tuples and
-    dicts within the depth limit, whatever was passed.
+    Only these are ever changed (`_written_by_name`), so no data type is
+    resolved for any other fill value. A list, a tuple or an object is
+    not looked into here. The data type's rules read it, as in a strict
+    read.
     """
     if "fill_value" not in document:
         return False
-    refined, not_json = refine_json(document["fill_value"])
-    if len(not_json) != 0:
-        return False
-    pending: list[JSONValue] = [refined]
-    while len(pending) != 0:
-        item = pending.pop()
-        if isinstance(item, float):
-            if not math.isfinite(item):
-                return True
-        elif isinstance(item, tuple):
-            pending.extend(item)
-        elif isinstance(item, Mapping):
-            pending.extend(item.values())
-    return False
+    fill_value = document["fill_value"]
+    if isinstance(fill_value, float):
+        return not math.isfinite(fill_value)
+    return is_list_or_tuple(fill_value) or is_object(fill_value)
 
 
 def _named(

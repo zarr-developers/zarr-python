@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 
 from zarr_metadata import ValidationProblem
-from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata.definition import EmptyConfiguration
 from zarr_metadata.definition._definition import no_rules
 from zarr_metadata.model import (
@@ -32,6 +31,7 @@ from zarr_metadata.model import (
     repair_node_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError
+from zarr_metadata.v2.data_type.scalar import FLOAT_DATA_TYPE_V2
 from zarr_metadata.v2.definition import ZarrV2Context
 from zarr_metadata.v3.data_type._float import float_fill_value_named
 from zarr_metadata.v3.definition import (
@@ -436,38 +436,46 @@ def _rules_raising(configuration: object, nested: object, value: object) -> Iter
     raise ValueError("rules bug")
 
 
-def _deep(value: object, levels: int) -> object:
-    for _ in range(levels):
-        value = [value]
-    return value
-
-
 @pytest.mark.parametrize(
-    "fill_value",
-    ["x", 1, 1.0, [1.0], {"a": 1.0}, _deep(math.nan, JSON_DEPTH + 1), {1: math.nan}],
-    ids=["a-string", "an-integer", "a-float", "a-list", "an-object", "too-deep", "not-json"],
+    "members",
+    [{"fill_value": "x"}, {"fill_value": 1}, {"fill_value": 1.0}, {}],
+    ids=["a-string", "an-integer", "a-finite-float", "no-fill-value"],
 )
-def test_repair_reads_no_data_type_for_a_fill_value_without_a_non_finite_number(
-    fill_value: object,
+def test_repair_reads_no_data_type_for_a_fill_value_it_cannot_change(
+    members: dict[str, object],
 ) -> None:
-    """A repair writes only a non-finite number by its name, so a fill value that is not JSON holding such a number is left alone, and its data type is asked nothing: fill value rules that would raise are not run. The last two fill values hold a NaN, but are not JSON (one is nested past the depth limit, one has a key that is not a string), so the strict read reports them."""
+    """A repair changes only a fill value that is a non-finite number, a list or an object. An array with any other fill value, or with none, is left alone, and its data type is asked nothing: fill value rules that would raise are not run, in either format."""
     raising = dataclasses.replace(ACME_HALF, fill_value_rules=_rules_raising)
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
-    value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": fill_value})
+    array = {key: member for key, member in ARRAY.items() if key != "fill_value"}
+    value = _consolidated(a={**array, "data_type": "acme.half", **members})
     assert repair_node_metadata_v3(value, context=acme) == (value, ())
+    floats = ZarrV2Context(
+        data_types=[dataclasses.replace(FLOAT_DATA_TYPE_V2, fill_value_rules=_rules_raising)]
+    )
+    zarray = {key: member for key, member in NAN_ZARRAY.items() if key != "fill_value"}
+    files = {".zarray": {**zarray, **members}}
+    assert repair_node_metadata_v2(files, context=floats) == (files, ())
+    listing = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": files[".zarray"]}}
+    assert repair_consolidated_metadata_v2(listing, context=floats) == (listing, ())
 
 
-def test_error_repair_passes_on_what_fill_value_rules_raise_for_a_non_finite_number() -> None:
-    """For a fill value that holds a non-finite number, the repair checks the fill value against its data type as the strict read does, so an error in an extension's rules reaches the caller."""
+def test_error_repair_passes_on_what_fill_value_rules_raise() -> None:
+    """For a fill value it could change, the repair checks the fill value against its data type as the strict read does, so an error in an extension's rules reaches the caller, in either format."""
     raising = dataclasses.replace(ACME_HALF, fill_value_rules=_rules_raising)
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
     value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
     with pytest.raises(ValueError, match="rules bug"):
         repair_node_metadata_v3(value, context=acme)
+    floats = ZarrV2Context(
+        data_types=[dataclasses.replace(FLOAT_DATA_TYPE_V2, fill_value_rules=_rules_raising)]
+    )
+    with pytest.raises(ValueError, match="rules bug"):
+        repair_node_metadata_v2({".zarray": NAN_ZARRAY}, context=floats)
 
 
 def test_repair_leaves_a_fill_value_that_contains_itself() -> None:
-    """A fill value built in memory may contain itself. The repair reads it as every reader reads JSON, which stops at the depth limit, finds that it is not JSON, and writes nothing. A repair that walked it without that limit would not return, and this test would not finish."""
+    """A fill value built in memory may contain itself. The repair does not look into a list. The data type's check reads it as every reader reads JSON, which stops at the depth limit, and refuses it, and nothing is written."""
     cyclic: list[object] = []
     cyclic.append(cyclic)
     value = _consolidated(a={**ARRAY, "fill_value": cyclic})
