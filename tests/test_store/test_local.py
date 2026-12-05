@@ -249,11 +249,14 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         assert exc.value.filename == str(root)
         assert not root.exists()
 
-    async def test_get_partial_values_renamed_read_only_root(self, tmp_path: pathlib.Path) -> None:
+    @pytest.mark.parametrize("read_only", [False, True], ids=["writable", "read-only"])
+    async def test_get_partial_values_renamed_open_root(
+        self, tmp_path: pathlib.Path, read_only: bool
+    ) -> None:
         root = tmp_path / "store"
         root.mkdir()
         (root / "chunk").write_bytes(b"data")
-        store = await LocalStore.open(root, read_only=True)
+        store = await LocalStore.open(root, read_only=read_only)
         keys = [("chunk", None), ("missing", None)]
         chunk, missing = await store.get_partial_values(cpu.buffer_prototype, keys)
         assert chunk is not None

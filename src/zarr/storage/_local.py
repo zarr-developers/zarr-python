@@ -159,12 +159,12 @@ def _ensure_root(root: Path, *, create: bool) -> None:
         raise FileNotFoundError(f"{root} does not exist")
 
 
-def _check_batch_root(root: Path, *, read_only: bool) -> None:
-    """A writable root may be absent until the first write."""
+def _check_batch_root(root: Path, *, require_root: bool) -> None:
+    """Only an unopened writable store may have a missing root."""
     try:
         mode = root.stat().st_mode
     except FileNotFoundError:
-        if read_only:
+        if require_root:
             raise
         return
     if not stat.S_ISDIR(mode):
@@ -385,6 +385,7 @@ class LocalStore(Store):
         # docstring inherited
         # Consume the iterable before scheduling reads in case it raises partway through.
         root = self.root
+        require_root = self._is_open or self.read_only
         args = [(_get, root / key, prototype, byte_range) for key, byte_range in key_ranges]
         values: list[Buffer | None] = await concurrent_map(
             args,
@@ -392,7 +393,7 @@ class LocalStore(Store):
             limit=None,  # TODO: fix limit
         )
         if any(value is None for value in values):
-            await asyncio.to_thread(_check_batch_root, root, read_only=self.read_only)
+            await asyncio.to_thread(_check_batch_root, root, require_root=require_root)
         return values
 
     async def set(self, key: str, value: Buffer) -> None:
