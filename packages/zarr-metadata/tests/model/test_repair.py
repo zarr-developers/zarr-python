@@ -389,6 +389,7 @@ STRUCT_FLOAT: dict[str, Any] = {
     ("data_type", "fill_value", "written", "at"),
     [
         ("acme.half", math.nan, "NaN", [()]),
+        ("acme.half", math.inf, "Infinity", [()]),
         # Only a non-finite number changes, inside an object too.
         ("acme.pair", {"x": math.nan, "y": 1.0}, {"x": "NaN", "y": 1.0}, [("x",)]),
         (STRUCT_FLOAT, {"a": 1, "b": -math.inf}, {"a": 1, "b": "-Infinity"}, [("b",)]),
@@ -397,7 +398,14 @@ STRUCT_FLOAT: dict[str, Any] = {
         # Nothing is written by name for a type nothing in scope reads.
         ("acme.unread", math.nan, math.nan, []),
     ],
-    ids=["extension", "object-shaped-extension", "struct-field", "struct-lax-field", "unread"],
+    ids=[
+        "extension",
+        "extension-infinity",
+        "object-shaped-extension",
+        "struct-field",
+        "struct-lax-field",
+        "unread",
+    ],
 )
 def test_repair_writes_what_the_data_type_in_its_scope_names(
     data_type: JSONValue, fill_value: object, written: object, at: list[tuple[str, ...]]
@@ -442,8 +450,15 @@ def _configuration_rules_raising(configuration: object, nested: object) -> Itera
 
 @pytest.mark.parametrize(
     "members",
-    [{"fill_value": "x"}, {"fill_value": 1}, {"fill_value": 1.0}, {}],
-    ids=["a-string", "an-integer", "a-finite-float", "no-fill-value"],
+    [
+        {"fill_value": "x"},
+        {"fill_value": 1},
+        {"fill_value": 1.0},
+        {"fill_value": None},
+        {"fill_value": True},
+        {},
+    ],
+    ids=["a-string", "an-integer", "a-finite-float", "null", "a-boolean", "no-fill-value"],
 )
 def test_repair_reads_no_data_type_for_a_fill_value_it_cannot_change(
     members: dict[str, object],
