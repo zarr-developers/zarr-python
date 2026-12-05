@@ -4,6 +4,7 @@ import posixpath
 import warnings
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 from packaging.version import parse as parse_version
 
@@ -445,7 +446,8 @@ class FsspecStore(Store):
                 # as "./a" need normalizing.
                 if "#" in name or "?" in name:
                     continue
-                name = posixpath.normpath(name)
+                # Servers percent-encode hrefs, so decode names like "a%2Bb" (#2076).
+                name = unquote(posixpath.normpath(name))
             # Only direct children, each once: an HTTP listing marks directories with a
             # trailing "/", and a link back to the listed directory reduces to "" or ".".
             name = name.rstrip("/")
