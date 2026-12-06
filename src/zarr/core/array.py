@@ -140,6 +140,7 @@ from zarr.core.metadata.v3 import (
     RectilinearChunkGridMetadata,
     RegularChunkGridMetadata,
     create_chunk_grid_metadata,
+    parse_codecs,
     parse_node_type_array,
 )
 from zarr.core.sync import sync
@@ -446,6 +447,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         attributes: dict[str, JSON] | None = None,
         # v3 only
         chunk_shape: ChunksLike | None = None,
+        shards: ShardsLike | None = None,
         chunk_key_encoding: (
             ChunkKeyEncodingLike
             | tuple[Literal["default"], Literal[".", "/"]]
@@ -505,17 +507,49 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             if isinstance(dtype_parsed, HasItemSize):
                 item_size = dtype_parsed.item_size
             if _raw_chunks is None:
-                outer_chunks = guess_chunks(shape, item_size)
+                max_bytes = None if shards is None else SHARDED_INNER_CHUNK_MAX_BYTES
+                outer_chunks = guess_chunks(shape, item_size, max_bytes=max_bytes)
             else:
                 outer_chunks = normalize_chunks_nd(_raw_chunks, shape)
+            outer_chunks, inner = resolve_outer_and_inner_chunks(
+                array_shape=shape,
+                chunks=outer_chunks,
+                shard_shape=shards,
+                item_size=item_size,
+            )
             chunk_grid = create_chunk_grid_metadata(outer_chunks)
+            codecs_parsed = codecs
+            if inner is not None:
+                from zarr.codecs.sharding import ShardingCodec
+
+                if codecs is None:
+                    sub_codecs: tuple[Codec, ...] = (
+                        default_serializer_v3(dtype_parsed),
+                        *default_compressors_v3(dtype_parsed),
+                    )
+                else:
+                    sub_codecs = parse_codecs(codecs)
+                index_location: IndexLocation = "end"
+                if isinstance(shards, dict):
+                    index_location = cast("IndexLocation", shards.get("index_location", "end"))
+                sharding_codec = ShardingCodec(
+                    chunk_shape=inner.outer_chunks.chunk_shape,
+                    codecs=sub_codecs,
+                    index_location=index_location,
+                )
+                sharding_codec.validate(
+                    shape=inner.outer_chunks.chunk_shape,
+                    dtype=dtype_parsed,
+                    chunk_grid=chunk_grid,
+                )
+                codecs_parsed = (sharding_codec,)
             result = await cls._create_v3(
                 store_path,
                 shape=shape,
                 dtype=dtype_parsed,
                 fill_value=fill_value,
                 chunk_key_encoding=chunk_key_encoding,
-                codecs=codecs,
+                codecs=codecs_parsed,
                 dimension_names=dimension_names,
                 attributes=attributes,
                 overwrite=overwrite,
@@ -523,6 +557,11 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
                 chunk_grid=chunk_grid,
             )
         elif zarr_format == 2:
+            if shards is not None:
+                raise ValueError(
+                    "Zarr format 2 arrays can only be created with `shards` set to `None`. "
+                    f"Got `shards={shards}` instead."
+                )
             if codecs is not None:
                 raise ValueError(
                     "codecs cannot be used for arrays with zarr_format 2. Use filters and compressor instead."
