@@ -99,9 +99,7 @@ async def run_mode(
             tracked_bytes = int(cache.cache_info()["current_size"])
             if mode == "recovered":
                 if disk_bytes > max_bytes:
-                    raise AssertionError(
-                        f"Cache exceeded its budget: {disk_bytes} > {max_bytes}"
-                    )
+                    raise AssertionError(f"Cache exceeded its budget: {disk_bytes} > {max_bytes}")
                 if tracked_bytes != disk_bytes:
                     raise AssertionError(
                         f"Accounting differs from disk: {tracked_bytes} != {disk_bytes}"
