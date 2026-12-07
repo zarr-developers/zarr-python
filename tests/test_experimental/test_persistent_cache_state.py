@@ -227,3 +227,47 @@ class TestPersistentCacheRecovery:
         assert await cached.get("key", proto, second) is None
         assert cached.cache_info()["current_size"] == 0
         assert not cached._state.range_cache
+
+    def test_cache_wrapper_cannot_rebind_to_another_store(self) -> None:
+        cached = CacheStore(MemoryStore(), cache_store=MemoryStore())
+        with pytest.raises(NotImplementedError, match="does not support this operation"):
+            cached._with_store(MemoryStore())
+
+    async def test_eviction_removes_last_range_for_key(self) -> None:
+        source = MemoryStore()
+        backend = MemoryStore()
+        cached = CacheStore(source, cache_store=backend, max_size=3)
+        proto = default_buffer_prototype()
+        await source.set("key", _buffer(b"abcdef"))
+        await source.set("other", _buffer(b"xyz"))
+
+        byte_range = RangeByteRequest(0, 3)
+        assert await cached.get("key", proto, byte_range) is not None
+        assert cached.cache_info()["current_size"] == 3
+        assert "key" in cached._state.range_cache
+
+        result = await cached.get("other", proto)
+        assert result is not None
+        assert result.to_bytes() == b"xyz"
+        assert "key" not in cached._state.range_cache
+        assert list(cached._state.cache_order) == ["other"]
+        assert cached.cache_info()["current_size"] == 3
+        assert cached.cache_stats()["evictions"] == 1
+        assert await backend.exists("other")
+
+    async def test_oversized_range_preserves_other_cached_ranges(self) -> None:
+        source = MemoryStore()
+        cached = CacheStore(source, cache_store=MemoryStore(), max_size=3)
+        await source.set("key", _buffer(b"abcdef"))
+        proto = default_buffer_prototype()
+        small = RangeByteRequest(0, 3)
+        large = RangeByteRequest(0, 6)
+
+        assert await cached.get("key", proto, small) is not None
+        result = await cached.get("key", proto, large)
+        assert result is not None
+        assert result.to_bytes() == b"abcdef"
+        assert list(cached._state.range_cache["key"]) == [small]
+        assert list(cached._state.cache_order) == [("key", small)]
+        assert cached.cache_info()["current_size"] == 3
+        assert cached.cache_stats()["evictions"] == 0
