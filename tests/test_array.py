@@ -2627,6 +2627,13 @@ async def test_create_array_chunks_3d(
     assert arr.write_chunk_sizes == expected
 
 
+@pytest.mark.parametrize("shards", [None, (4,)], ids=["unsharded", "sharded"])
+async def test_chunk_sizes_zero_length(shards: tuple[int, ...] | None) -> None:
+    """A zero-length dimension has one chunk of size 0, as in dask's `Array.chunks`."""
+    arr = await create_array(store={}, shape=(0,), chunks=(2,), shards=shards, dtype="uint8")
+    assert arr.read_chunk_sizes == arr.write_chunk_sizes == ((0,),)
+
+
 async def test_create_array_huge_chunk_count() -> None:
     """Array creation must be O(1) in the number of chunks per dimension.
 

@@ -506,7 +506,9 @@ class ChunkGrid:
             One inner tuple per dimension, each containing the data size
             of every chunk along that dimension.
         """
-        return tuple(tuple(d.data_size(i) for i in range(d.nchunks)) for d in self._dimensions)
+        return tuple(
+            tuple(d.data_size(i) for i in range(d.nchunks)) or (0,) for d in self._dimensions
+        )
 
     # -- Collection interface --
 

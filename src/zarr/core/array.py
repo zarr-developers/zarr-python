@@ -207,7 +207,7 @@ def _chunk_sizes_from_shape(
     result: list[tuple[int, ...]] = []
     for s, c in zip(array_shape, chunk_shape, strict=True):
         nchunks = ceildiv_int(s, c)
-        sizes = tuple(min(c, s - i * c) for i in range(nchunks))
+        sizes = tuple(min(c, s - i * c) for i in range(nchunks)) or (0,)
         result.append(sizes)
     return tuple(result)
 
