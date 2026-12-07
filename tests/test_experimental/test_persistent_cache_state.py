@@ -147,9 +147,9 @@ class TestPersistentCacheRecovery:
             await CacheState.from_store(store)
 
     async def test_recovery_skips_file_removed_during_scan(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        backend = MemoryStore()
+        backend = LocalStore(tmp_path / "cache")
         await backend.set("gone", _buffer(b"123"))
         await backend.set("kept", _buffer(b"12345"))
         getsize = backend.getsize
