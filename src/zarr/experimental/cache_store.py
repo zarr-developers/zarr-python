@@ -277,8 +277,8 @@ class CacheStore(WrapperStore[Store]):
 
     async def _update_access_order(self, entry_key: _CacheEntryKey) -> None:
         """Update the access order for LRU tracking."""
-        if entry_key in self._state.cache_order:
-            async with self._state.lock:
+        async with self._state.lock:
+            if entry_key in self._state.cache_order:
                 self._state.cache_order.move_to_end(entry_key)
 
     def _remove_from_tracking(self, entry_key: _CacheEntryKey) -> None:
