@@ -1,0 +1,125 @@
+"""Regression tests for explicit CacheStore persistent-state recovery (issue #4282)."""
+
+from pathlib import Path
+
+import pytest
+
+from zarr.core.buffer.core import default_buffer_prototype
+from zarr.core.buffer.cpu import Buffer as CPUBuffer
+from zarr.experimental.cache_store import CacheState, CacheStore
+from zarr.storage import LocalStore, MemoryStore
+
+
+def _buffer(data: bytes) -> CPUBuffer:
+    return CPUBuffer.from_bytes(data)
+
+
+async def _disk_bytes(store: LocalStore) -> int:
+    return sum([await store.getsize(key) async for key in store.list()])
+
+
+class TestPersistentCacheRecovery:
+    async def test_reopen_accounts_for_old_entries_and_enforces_budget(
+        self, tmp_path: Path
+    ) -> None:
+        source = MemoryStore()
+        for i in range(6):
+            await source.set(f"c/{i}", _buffer(bytes([i]) * 8))
+        path = tmp_path / "cache"
+        initial = CacheStore(source, cache_store=LocalStore(path), max_size=24)
+        proto = default_buffer_prototype()
+        for i in range(3):
+            assert await initial.get(f"c/{i}", proto) is not None
+        assert await _disk_bytes(LocalStore(path)) == 24
+
+        backend = LocalStore(path)
+        state = await CacheState.from_store(backend, max_size=24)
+        reopened = CacheStore(source, cache_store=backend, max_size=24, cache_state=state)
+        assert reopened.cache_info()["current_size"] == 24
+        assert reopened.cache_info()["cached_keys"] == 3
+        for i in range(3, 6):
+            assert await reopened.get(f"c/{i}", proto) is not None
+
+        assert await _disk_bytes(backend) == 24
+        assert reopened.cache_info()["current_size"] == await _disk_bytes(backend)
+        assert reopened.cache_stats()["evictions"] == 3
+
+    async def test_recovered_entry_updates_lru_on_hit(self, tmp_path: Path) -> None:
+        source = MemoryStore()
+        backend = LocalStore(tmp_path / "cache")
+        for key in ("a", "b"):
+            await source.set(key, _buffer(key.encode() * 5))
+            await backend.set(key, _buffer(key.encode() * 5))
+        state = await CacheState.from_store(backend)
+        first = next(iter(state.cache_order))
+        cached = CacheStore(source, cache_store=backend, cache_state=state)
+        assert await cached.get(first, default_buffer_prototype()) is not None
+        assert next(reversed(state.cache_order)) == first
+
+    async def test_preexisting_over_budget_cache_is_trimmed(self, tmp_path: Path) -> None:
+        backend = LocalStore(tmp_path / "cache")
+        for i in range(4):
+            await backend.set(str(i), _buffer(b"x" * 10))
+        state = await CacheState.from_store(backend, max_size=20)
+        assert state.current_size == 20
+        assert len(state.cache_order) == 2
+        assert state.evictions == 2
+        assert await _disk_bytes(backend) == 20
+
+    async def test_unknown_age_revalidates_inherited_entry(self, tmp_path: Path) -> None:
+        source = MemoryStore()
+        backend = LocalStore(tmp_path / "cache")
+        await source.set("key", _buffer(b"new"))
+        await backend.set("key", _buffer(b"old"))
+        state = await CacheState.from_store(backend)
+        cached = CacheStore(
+            source, cache_store=backend, cache_state=state, max_age_seconds=60
+        )
+        result = await cached.get("key", default_buffer_prototype())
+        assert result is not None
+        assert result.to_bytes() == b"new"
+        cached_value = await backend.get("key", default_buffer_prototype())
+        assert cached_value is not None
+        assert cached_value.to_bytes() == b"new"
+        assert cached.cache_info()["current_size"] == 3
+
+    async def test_replacement_does_not_evict_itself(self) -> None:
+        backend = MemoryStore()
+        cached = CacheStore(MemoryStore(), cache_store=backend, max_size=10)
+        await cached.set("a", _buffer(b"aaaa"))
+        await cached.set("b", _buffer(b"bbbbbb"))
+        await cached.set("a", _buffer(b"AAAAAAAA"))
+        assert await backend.exists("a")
+        assert not await backend.exists("b")
+        assert cached.cache_info()["current_size"] == 8
+
+    async def test_delete_releases_accounted_bytes(self) -> None:
+        cached = CacheStore(MemoryStore(), cache_store=MemoryStore(), max_size=20)
+        await cached.set("key", _buffer(b"abcde"))
+        await cached.delete("key")
+        assert cached.cache_info()["current_size"] == 0
+        assert cached.cache_info()["cached_keys"] == 0
+
+    async def test_oversized_values_are_not_cached(self) -> None:
+        source = MemoryStore()
+        backend = MemoryStore()
+        cached = CacheStore(source, cache_store=backend, max_size=5)
+        await cached.set("written", _buffer(b"123456"))
+        assert not await backend.exists("written")
+        await source.set("read", _buffer(b"1234567"))
+        assert await cached.get("read", default_buffer_prototype()) is not None
+        assert not await backend.exists("read")
+        assert cached.cache_info()["current_size"] == 0
+
+    async def test_read_only_wrapper_shares_state(self) -> None:
+        cached = CacheStore(MemoryStore(), cache_store=MemoryStore())
+        reader = cached.with_read_only(True)
+        assert reader._state is cached._state
+
+    async def test_recovery_rejects_stores_without_listing(self) -> None:
+        from unittest.mock import MagicMock
+
+        store = MagicMock()
+        store.supports_listing = False
+        with pytest.raises(ValueError, match="supporting listing"):
+            await CacheState.from_store(store)
