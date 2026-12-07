@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from zarr.abc.store import RangeByteRequest
 from zarr.core.buffer.core import default_buffer_prototype
 from zarr.core.buffer.cpu import Buffer as CPUBuffer
 from zarr.experimental.cache_store import CacheState, CacheStore
@@ -144,3 +145,85 @@ class TestPersistentCacheRecovery:
         store.supports_listing = False
         with pytest.raises(ValueError, match="supporting listing"):
             await CacheState.from_store(store)
+
+    async def test_recovery_skips_file_removed_during_scan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        backend = MemoryStore()
+        await backend.set("gone", _buffer(b"123"))
+        await backend.set("kept", _buffer(b"12345"))
+        getsize = backend.getsize
+
+        async def getsize_after_removal(key: str) -> int:
+            if key == "gone":
+                await backend.delete(key)
+            return await getsize(key)
+
+        monkeypatch.setattr(backend, "getsize", getsize_after_removal)
+        state = await CacheState.from_store(backend, max_size=10)
+
+        assert list(state.cache_order) == ["kept"]
+        assert state.key_sizes == {"kept": 5}
+        assert state.current_size == 5
+
+    async def test_range_entries_share_recovered_size_budget(self) -> None:
+        source = MemoryStore()
+        backend = MemoryStore()
+        await source.set("key", _buffer(b"abcdefgh"))
+        await source.set("other", _buffer(b"1234"))
+        await backend.set("other", _buffer(b"1234"))
+        state = await CacheState.from_store(backend, max_size=6)
+        cached = CacheStore(source, cache_store=backend, max_size=6, cache_state=state)
+        proto = default_buffer_prototype()
+        first = RangeByteRequest(0, 3)
+        second = RangeByteRequest(3, 6)
+        third = RangeByteRequest(0, 6)
+
+        assert await cached.get("key", proto, first) is not None
+        assert not await backend.exists("other")
+        assert cached.cache_info()["current_size"] == 3
+
+        assert await cached.get("key", proto, second) is not None
+        assert cached.cache_info()["current_size"] == 6
+
+        # A larger range must evict both older ranges of the same key.
+        result = await cached.get("key", proto, third)
+        assert result is not None
+        assert result.to_bytes() == b"abcdef"
+        assert list(state.range_cache["key"]) == [third]
+        assert list(state.cache_order) == [("key", third)]
+        assert cached.cache_info()["current_size"] == 6
+
+    async def test_oversized_range_is_not_tracked(self) -> None:
+        source = MemoryStore()
+        backend = MemoryStore()
+        await source.set("key", _buffer(b"abcdef"))
+        cached = CacheStore(source, cache_store=backend, max_size=3)
+        proto = default_buffer_prototype()
+
+        result = await cached.get("key", proto, RangeByteRequest(0, 6))
+        assert result is not None
+        assert result.to_bytes() == b"abcdef"
+        assert cached.cache_info()["current_size"] == 0
+        assert cached.cache_info()["cached_keys"] == 0
+        assert not cached._state.range_cache
+
+    async def test_expired_range_is_removed_when_source_disappears(self) -> None:
+        source = MemoryStore()
+        cached = CacheStore(source, cache_store=MemoryStore(), max_age_seconds=0)
+        await source.set("key", _buffer(b"abcdef"))
+        proto = default_buffer_prototype()
+        first = RangeByteRequest(0, 3)
+        second = RangeByteRequest(3, 6)
+
+        assert await cached.get("key", proto, first) is not None
+        assert await cached.get("key", proto, second) is not None
+        assert cached.cache_info()["current_size"] == 6
+
+        await source.delete("key")
+        assert await cached.get("key", proto, first) is None
+        assert cached.cache_info()["current_size"] == 3
+        assert list(cached._state.range_cache["key"]) == [second]
+        assert await cached.get("key", proto, second) is None
+        assert cached.cache_info()["current_size"] == 0
+        assert not cached._state.range_cache
