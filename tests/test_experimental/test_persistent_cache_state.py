@@ -1,5 +1,6 @@
 """Regression tests for explicit CacheStore persistent-state recovery (issue #4282)."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -80,6 +81,28 @@ class TestPersistentCacheRecovery:
         assert cached_value is not None
         assert cached_value.to_bytes() == b"new"
         assert cached.cache_info()["current_size"] == 3
+
+    async def test_missing_source_removes_recovered_entry(self) -> None:
+        source = MemoryStore()
+        backend = MemoryStore()
+        await backend.set("gone", _buffer(b"orphan"))
+        state = await CacheState.from_store(backend)
+        cached = CacheStore(source, cache_store=backend, cache_state=state, max_age_seconds=60)
+        assert await cached.get("gone", default_buffer_prototype()) is None
+        assert not await backend.exists("gone")
+        assert cached.cache_info()["current_size"] == 0
+        assert cached.cache_info()["cached_keys"] == 0
+
+    async def test_access_reorder_tolerates_concurrent_removal(self) -> None:
+        cached = CacheStore(MemoryStore(), cache_store=MemoryStore())
+        await cached.set("gone", _buffer(b"value"))
+        async with cached._state.lock:
+            # The access waits for the lock while another task removes the key.
+            task = asyncio.create_task(cached._update_access_order("gone"))
+            await asyncio.sleep(0)
+            cached._remove_from_tracking("gone")
+        await task
+        assert "gone" not in cached._state.cache_order
 
     async def test_replacement_does_not_evict_itself(self) -> None:
         backend = MemoryStore()
