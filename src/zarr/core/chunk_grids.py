@@ -507,7 +507,8 @@ class ChunkGrid:
             of every chunk along that dimension.
         """
         return tuple(
-            tuple(d.data_size(i) for i in range(d.nchunks)) or (0,) for d in self._dimensions
+            (0,) if d.nchunks == 0 else tuple(d.data_size(i) for i in range(d.nchunks))
+            for d in self._dimensions
         )
 
     # -- Collection interface --
