@@ -90,9 +90,7 @@ async def run_mode(
             )
             started = perf_counter()
             for i in range(entries):
-                result = await cache.get(
-                    f"session-{session}/chunk-{i}", prototype
-                )
+                result = await cache.get(f"session-{session}/chunk-{i}", prototype)
                 if result is None or len(result) != payload_bytes:
                     raise AssertionError("Cache read did not return the expected data")
             read_ms = (perf_counter() - started) * 1000
