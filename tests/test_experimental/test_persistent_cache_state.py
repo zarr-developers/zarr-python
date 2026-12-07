@@ -72,9 +72,7 @@ class TestPersistentCacheRecovery:
         await source.set("key", _buffer(b"new"))
         await backend.set("key", _buffer(b"old"))
         state = await CacheState.from_store(backend)
-        cached = CacheStore(
-            source, cache_store=backend, cache_state=state, max_age_seconds=60
-        )
+        cached = CacheStore(source, cache_store=backend, cache_state=state, max_age_seconds=60)
         result = await cached.get("key", default_buffer_prototype())
         assert result is not None
         assert result.to_bytes() == b"new"
