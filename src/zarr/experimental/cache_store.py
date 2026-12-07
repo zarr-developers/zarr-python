@@ -29,6 +29,7 @@ class CacheState:
     explicitly recover entries already present in a persistent cache backend.
     State sharing is in-process only; it does not synchronize separate writers.
     """
+
     cache_order: OrderedDict[_CacheEntryKey, None] = field(default_factory=OrderedDict)
     current_size: int = 0
     key_sizes: dict[_CacheEntryKey, int] = field(default_factory=dict)
@@ -40,9 +41,7 @@ class CacheState:
     range_cache: dict[str, dict[ByteRequest, Buffer]] = field(default_factory=dict)
 
     @classmethod
-    async def from_store(
-        cls, cache_store: Store, *, max_size: int | None = None
-    ) -> Self:
+    async def from_store(cls, cache_store: Store, *, max_size: int | None = None) -> Self:
         """Rebuild cache accounting by listing and sizing existing entries.
 
         This explicit operation can incur storage I/O. Recovered entries use
@@ -78,7 +77,6 @@ class CacheState:
                 state.evictions += 1
 
         return state
-
 
 
 class CacheStore(WrapperStore[Store]):
@@ -184,7 +182,7 @@ class CacheStore(WrapperStore[Store]):
 
     def with_read_only(self, read_only: bool = False) -> Self:
         # Create a new cache store that shares the same cache and mutable state
-        store = type(self)(
+        return type(self)(
             store=self._store.with_read_only(read_only),
             cache_store=self._cache,
             max_age_seconds=self.max_age_seconds,
@@ -192,7 +190,6 @@ class CacheStore(WrapperStore[Store]):
             cache_set_data=self.cache_set_data,
             cache_state=self._state,
         )
-        return store
 
     def _is_key_fresh(self, entry_key: _CacheEntryKey) -> bool:
         """Check if a cached entry is still fresh based on max_age_seconds.
