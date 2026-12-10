@@ -1,22 +1,83 @@
+"""Types, models and readers for Zarr v2 and v3 metadata documents.
+
+This namespace is a convenience: it re-exports the names most code needs,
+with Zarr v3 first. Each name also has one home module, where its
+documentation lives:
+
+- `zarr_metadata.v3` and `zarr_metadata.v2`: the JSON types of each
+  document, extension and data type;
+- `zarr_metadata.model`: the document models and their readers;
+- `zarr_metadata.definition`: definitions, scopes and the declaration reader
+  that both formats share;
+- `zarr_metadata.problems`: the problems every reader reports;
+- `zarr_metadata.typed_json`: `check`, the type checker for JSON;
+- `zarr_metadata.json_schema`: JSON Schema output;
+- `zarr_metadata.pydantic`: the optional pydantic field types.
+"""
+
 from importlib.metadata import version
 
-from zarr_metadata._common import JSONValue, NamedConfigV3
-from zarr_metadata.v2.array import (
-    ARRAY_DIMENSION_SEPARATOR_V2,
-    ARRAY_ORDER_V2,
-    ArrayDimensionSeparatorV2,
-    ArrayMetadataV2,
-    ArrayMetadataV2Partial,
-    ArrayOrderV2,
-    DataTypeMetadataV2,
-    ZArrayMetadata,
+from zarr_metadata.model import (
+    UNSET,
+    JSONWriter,
+    JSONWriterLike,
+    JSONWriterSchema,
+    ZarrV2ArrayMetadata,
+    ZarrV2ArrayMetadataUpdate,
+    ZarrV2ConsolidatedMetadata,
+    ZarrV2GroupMetadata,
+    ZarrV2GroupMetadataUpdate,
+    ZarrV3ArrayMetadata,
+    ZarrV3ArrayMetadataUpdate,
+    ZarrV3ConsolidatedMetadata,
+    ZarrV3ConsolidatedMetadataInput,
+    ZarrV3GroupMetadata,
+    ZarrV3GroupMetadataUpdate,
+    ZarrV3NodeMetadataInput,
 )
-from zarr_metadata.v2.attributes import ZAttrsMetadata
-from zarr_metadata.v2.codec import CodecMetadataV2
-from zarr_metadata.v2.consolidated import ConsolidatedMetadataV2
-from zarr_metadata.v2.group import GroupMetadataV2, GroupMetadataV2Partial, ZGroupMetadata
-from zarr_metadata.v3._common import MetadataV3
-from zarr_metadata.v3.array import ArrayMetadataV3, ArrayMetadataV3Partial, ExtensionFieldV3
+from zarr_metadata.problems import MetadataValidationError, ProblemKind, ValidationProblem
+from zarr_metadata.typed_json import JSONValue
+from zarr_metadata.v2.array import (
+    ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR,
+    ZARR_V2_ARRAY_DIMENSION_SEPARATOR,
+    ZARR_V2_ARRAY_METADATA_STORE_KEY,
+    ZARR_V2_ARRAY_ORDER,
+    ZarrV2ArrayDimensionSeparator,
+    ZarrV2ArrayMetadataJSON,
+    ZarrV2ArrayMetadataStoreKey,
+    ZarrV2ArrayOrder,
+    ZarrV2ZArrayJSON,
+)
+from zarr_metadata.v2.attributes import (
+    ZARR_V2_ATTRIBUTES_STORE_KEY,
+    ZarrV2AttributesStoreKey,
+    ZarrV2ZAttrsJSON,
+)
+from zarr_metadata.v2.codec import ZarrV2CodecMetadata
+from zarr_metadata.v2.consolidated import (
+    ZARR_V2_CONSOLIDATED_METADATA_STORE_KEY,
+    ZarrV2ConsolidatedMetadataJSON,
+    ZarrV2ConsolidatedMetadataStoreKey,
+)
+from zarr_metadata.v2.data_type import ZarrV2DataTypeMetadata
+from zarr_metadata.v2.group import (
+    ZARR_V2_GROUP_METADATA_STORE_KEY,
+    ZarrV2GroupMetadataJSON,
+    ZarrV2GroupMetadataStoreKey,
+    ZarrV2ZGroupJSON,
+)
+from zarr_metadata.v3 import (
+    ZARR_V3_NODE_TYPE,
+    ZarrV3DeclarationJSON,
+    ZarrV3ExtensionField,
+    ZarrV3NamedConfigJSON,
+    ZarrV3NodeType,
+)
+from zarr_metadata.v3.array import (
+    ZARR_V3_ARRAY_METADATA_STORE_KEY,
+    ZarrV3ArrayMetadataJSON,
+    ZarrV3ArrayMetadataStoreKey,
+)
 from zarr_metadata.v3.chunk_grid.rectilinear import (
     RECTILINEAR_CHUNK_GRID_NAME,
     RectilinearChunkGridMetadata,
@@ -28,6 +89,7 @@ from zarr_metadata.v3.chunk_grid.regular import (
     RegularChunkGridName,
 )
 from zarr_metadata.v3.chunk_key_encoding.default import (
+    DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR,
     DEFAULT_CHUNK_KEY_ENCODING_NAME,
     DEFAULT_CHUNK_KEY_ENCODING_SEPARATOR,
     DefaultChunkKeyEncodingMetadata,
@@ -35,6 +97,7 @@ from zarr_metadata.v3.chunk_key_encoding.default import (
     DefaultChunkKeyEncodingSeparator,
 )
 from zarr_metadata.v3.chunk_key_encoding.v2 import (
+    V2_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR,
     V2_CHUNK_KEY_ENCODING_NAME,
     V2_CHUNK_KEY_ENCODING_SEPARATOR,
     V2ChunkKeyEncodingMetadata,
@@ -85,8 +148,22 @@ from zarr_metadata.v3.codec.transpose import (
     TransposeCodecMetadata,
     TransposeCodecName,
 )
+from zarr_metadata.v3.codec.vlen_bytes import (
+    VLEN_BYTES_CODEC_NAME,
+    VlenBytesCodecMetadata,
+    VlenBytesCodecName,
+)
+from zarr_metadata.v3.codec.vlen_utf8 import (
+    VLEN_UTF8_CODEC_NAME,
+    VlenUtf8CodecMetadata,
+    VlenUtf8CodecName,
+)
 from zarr_metadata.v3.codec.zstd import ZSTD_CODEC_NAME, ZstdCodecMetadata, ZstdCodecName
-from zarr_metadata.v3.consolidated import ConsolidatedMetadataV3
+from zarr_metadata.v3.consolidated import (
+    ZARR_V3_CONSOLIDATED_METADATA_KEY,
+    ZarrV3ConsolidatedMetadataEnvelopeJSON,
+    ZarrV3ConsolidatedMetadataJSON,
+)
 from zarr_metadata.v3.data_type.bool import (
     BOOL_DATA_TYPE_NAME,
     BoolDataTypeName,
@@ -106,6 +183,11 @@ from zarr_metadata.v3.data_type.complex128 import (
     COMPLEX128_DATA_TYPE_NAME,
     Complex128DataTypeName,
     Complex128FillValue,
+)
+from zarr_metadata.v3.data_type.fixed_length_utf32 import (
+    FIXED_LENGTH_UTF32_DATA_TYPE_NAME,
+    FixedLengthUtf32DataTypeName,
+    FixedLengthUtf32FillValue,
 )
 from zarr_metadata.v3.data_type.float16 import (
     FLOAT16_DATA_TYPE_NAME,
@@ -144,15 +226,15 @@ from zarr_metadata.v3.data_type.int64 import (
 )
 from zarr_metadata.v3.data_type.numpy_datetime64 import (
     NUMPY_DATETIME64_DATA_TYPE_NAME,
+    NUMPY_TIME_UNIT,
     NumpyDatetime64DataTypeName,
     NumpyDatetime64FillValue,
+    NumpyTimeUnit,
 )
 from zarr_metadata.v3.data_type.numpy_timedelta64 import (
-    NUMPY_TIME_UNIT,
     NUMPY_TIMEDELTA64_DATA_TYPE_NAME,
     NumpyTimedelta64DataTypeName,
     NumpyTimedelta64FillValue,
-    NumpyTimeUnit,
 )
 from zarr_metadata.v3.data_type.raw import RawBytesDataTypeName, RawBytesFillValue
 from zarr_metadata.v3.data_type.string import (
@@ -185,14 +267,17 @@ from zarr_metadata.v3.data_type.uint64 import (
     Uint64DataTypeName,
     Uint64FillValue,
 )
-from zarr_metadata.v3.group import GroupMetadataV3, GroupMetadataV3Partial
+from zarr_metadata.v3.group import (
+    ZARR_V3_GROUP_METADATA_STORE_KEY,
+    ZarrV3GroupMetadataJSON,
+    ZarrV3GroupMetadataStoreKey,
+)
 
 __version__ = version("zarr-metadata")
+"""The installed version of the `zarr-metadata` distribution."""
 
 
 __all__ = [
-    "ARRAY_DIMENSION_SEPARATOR_V2",
-    "ARRAY_ORDER_V2",
     "BLOSC_CNAME",
     "BLOSC_CODEC_NAME",
     "BLOSC_SHUFFLE",
@@ -205,9 +290,11 @@ __all__ = [
     "COMPLEX64_DATA_TYPE_NAME",
     "COMPLEX128_DATA_TYPE_NAME",
     "CRC32C_CODEC_NAME",
+    "DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR",
     "DEFAULT_CHUNK_KEY_ENCODING_NAME",
     "DEFAULT_CHUNK_KEY_ENCODING_SEPARATOR",
     "ENDIANNESS",
+    "FIXED_LENGTH_UTF32_DATA_TYPE_NAME",
     "FLOAT16_DATA_TYPE_NAME",
     "FLOAT32_DATA_TYPE_NAME",
     "FLOAT64_DATA_TYPE_NAME",
@@ -231,15 +318,24 @@ __all__ = [
     "UINT16_DATA_TYPE_NAME",
     "UINT32_DATA_TYPE_NAME",
     "UINT64_DATA_TYPE_NAME",
+    "UNSET",
+    "V2_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR",
     "V2_CHUNK_KEY_ENCODING_NAME",
     "V2_CHUNK_KEY_ENCODING_SEPARATOR",
+    "VLEN_BYTES_CODEC_NAME",
+    "VLEN_UTF8_CODEC_NAME",
+    "ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR",
+    "ZARR_V2_ARRAY_DIMENSION_SEPARATOR",
+    "ZARR_V2_ARRAY_METADATA_STORE_KEY",
+    "ZARR_V2_ARRAY_ORDER",
+    "ZARR_V2_ATTRIBUTES_STORE_KEY",
+    "ZARR_V2_CONSOLIDATED_METADATA_STORE_KEY",
+    "ZARR_V2_GROUP_METADATA_STORE_KEY",
+    "ZARR_V3_ARRAY_METADATA_STORE_KEY",
+    "ZARR_V3_CONSOLIDATED_METADATA_KEY",
+    "ZARR_V3_GROUP_METADATA_STORE_KEY",
+    "ZARR_V3_NODE_TYPE",
     "ZSTD_CODEC_NAME",
-    "ArrayDimensionSeparatorV2",
-    "ArrayMetadataV2",
-    "ArrayMetadataV2Partial",
-    "ArrayMetadataV3",
-    "ArrayMetadataV3Partial",
-    "ArrayOrderV2",
     "BloscCName",
     "BloscCodecMetadata",
     "BloscCodecName",
@@ -254,31 +350,24 @@ __all__ = [
     "CastRoundingMode",
     "CastValueCodecMetadata",
     "CastValueCodecName",
-    "CodecMetadataV2",
     "Complex64DataTypeName",
     "Complex64FillValue",
     "Complex128DataTypeName",
     "Complex128FillValue",
-    "ConsolidatedMetadataV2",
-    "ConsolidatedMetadataV3",
     "Crc32cCodecMetadata",
     "Crc32cCodecName",
-    "DataTypeMetadataV2",
     "DefaultChunkKeyEncodingMetadata",
     "DefaultChunkKeyEncodingName",
     "DefaultChunkKeyEncodingSeparator",
     "Endianness",
-    "ExtensionFieldV3",
+    "FixedLengthUtf32DataTypeName",
+    "FixedLengthUtf32FillValue",
     "Float16DataTypeName",
     "Float16FillValue",
     "Float32DataTypeName",
     "Float32FillValue",
     "Float64DataTypeName",
     "Float64FillValue",
-    "GroupMetadataV2",
-    "GroupMetadataV2Partial",
-    "GroupMetadataV3",
-    "GroupMetadataV3Partial",
     "GzipCodecMetadata",
     "GzipCodecName",
     "Int8DataTypeName",
@@ -290,13 +379,16 @@ __all__ = [
     "Int64DataTypeName",
     "Int64FillValue",
     "JSONValue",
-    "MetadataV3",
-    "NamedConfigV3",
+    "JSONWriter",
+    "JSONWriterLike",
+    "JSONWriterSchema",
+    "MetadataValidationError",
     "NumpyDatetime64DataTypeName",
     "NumpyDatetime64FillValue",
     "NumpyTimeUnit",
     "NumpyTimedelta64DataTypeName",
     "NumpyTimedelta64FillValue",
+    "ProblemKind",
     "RawBytesDataTypeName",
     "RawBytesFillValue",
     "RectilinearChunkGridMetadata",
@@ -325,9 +417,47 @@ __all__ = [
     "V2ChunkKeyEncodingMetadata",
     "V2ChunkKeyEncodingName",
     "V2ChunkKeyEncodingSeparator",
-    "ZArrayMetadata",
-    "ZAttrsMetadata",
-    "ZGroupMetadata",
+    "ValidationProblem",
+    "VlenBytesCodecMetadata",
+    "VlenBytesCodecName",
+    "VlenUtf8CodecMetadata",
+    "VlenUtf8CodecName",
+    "ZarrV2ArrayDimensionSeparator",
+    "ZarrV2ArrayMetadata",
+    "ZarrV2ArrayMetadataJSON",
+    "ZarrV2ArrayMetadataStoreKey",
+    "ZarrV2ArrayMetadataUpdate",
+    "ZarrV2ArrayOrder",
+    "ZarrV2AttributesStoreKey",
+    "ZarrV2CodecMetadata",
+    "ZarrV2ConsolidatedMetadata",
+    "ZarrV2ConsolidatedMetadataJSON",
+    "ZarrV2ConsolidatedMetadataStoreKey",
+    "ZarrV2DataTypeMetadata",
+    "ZarrV2GroupMetadata",
+    "ZarrV2GroupMetadataJSON",
+    "ZarrV2GroupMetadataStoreKey",
+    "ZarrV2GroupMetadataUpdate",
+    "ZarrV2ZArrayJSON",
+    "ZarrV2ZAttrsJSON",
+    "ZarrV2ZGroupJSON",
+    "ZarrV3ArrayMetadata",
+    "ZarrV3ArrayMetadataJSON",
+    "ZarrV3ArrayMetadataStoreKey",
+    "ZarrV3ArrayMetadataUpdate",
+    "ZarrV3ConsolidatedMetadata",
+    "ZarrV3ConsolidatedMetadataEnvelopeJSON",
+    "ZarrV3ConsolidatedMetadataInput",
+    "ZarrV3ConsolidatedMetadataJSON",
+    "ZarrV3DeclarationJSON",
+    "ZarrV3ExtensionField",
+    "ZarrV3GroupMetadata",
+    "ZarrV3GroupMetadataJSON",
+    "ZarrV3GroupMetadataStoreKey",
+    "ZarrV3GroupMetadataUpdate",
+    "ZarrV3NamedConfigJSON",
+    "ZarrV3NodeMetadataInput",
+    "ZarrV3NodeType",
     "ZstdCodecMetadata",
     "ZstdCodecName",
     "__version__",

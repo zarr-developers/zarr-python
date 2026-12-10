@@ -4,57 +4,44 @@ See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#group-metadat
 """
 
 from collections.abc import Mapping
-from typing import Literal, NotRequired
+from typing import Final, Literal, NotRequired
 
 from typing_extensions import TypedDict
 
 from zarr_metadata._common import JSONValue
-from zarr_metadata.v3.array import ExtensionFieldV3
+from zarr_metadata.v3._common import ZarrV3ExtensionField
 
 
-class GroupMetadataV3(TypedDict, extra_items=ExtensionFieldV3):  # type: ignore[call-arg]
+class ZarrV3GroupMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
     """
     Zarr v3 group metadata document (the `zarr.json` content for a group).
 
-    Extra keys are permitted if they conform to `ExtensionFieldV3`.
+    Extra keys may contain arbitrary JSON values.
 
     See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#group-metadata
     """
 
     zarr_format: Literal[3]
+    """The Zarr format version, `3`."""
     node_type: Literal["group"]
+    """The kind of node the document describes, `"group"`."""
     attributes: NotRequired[Mapping[str, JSONValue]]
+    """User attributes: arbitrary JSON values by string key."""
 
 
-class GroupMetadataV3Partial(TypedDict, total=False, extra_items=ExtensionFieldV3):  # type: ignore[call-arg]
-    """
-    Partial form of `GroupMetadataV3`: every field is `NotRequired`.
+ZarrV3GroupMetadataStoreKey = Literal["zarr.json"]
+"""Literal type of the store key holding a v3 group's metadata document."""
 
-    Field annotations and `extra_items=` mirror `GroupMetadataV3` exactly.
-    The only difference is `total=False`, which makes every key optional
-    at the type level.
+ZARR_V3_GROUP_METADATA_STORE_KEY: Final[ZarrV3GroupMetadataStoreKey] = "zarr.json"
+"""The store key a v3 group's metadata document is persisted under.
 
-    Use this when typing dicts that intentionally hold a subset of a complete
-    v3 group metadata document — e.g. test fixtures that override only a few
-    fields of a base template, or callers that build a fragment to be merged
-    into a complete document elsewhere.
-
-    The `NotRequired[...]` wrapper on `attributes` is intentional: keeping it
-    preserves byte-identical `__annotations__` with `GroupMetadataV3` so the
-    `==` check in `tests/test_partial_equivalence.py` passes without
-    special-casing that field (PEP 655 explicitly permits `NotRequired` inside
-    `total=False`).
-
-    Drift between this type and `GroupMetadataV3` is prevented by
-    `tests/test_partial_equivalence.py`.
-    """
-
-    zarr_format: Literal[3]
-    node_type: Literal["group"]
-    attributes: NotRequired[Mapping[str, JSONValue]]
+v3 uses one key for both node types; the document's `node_type` field
+distinguishes a group from an array.
+"""
 
 
 __all__ = [
-    "GroupMetadataV3",
-    "GroupMetadataV3Partial",
+    "ZARR_V3_GROUP_METADATA_STORE_KEY",
+    "ZarrV3GroupMetadataJSON",
+    "ZarrV3GroupMetadataStoreKey",
 ]

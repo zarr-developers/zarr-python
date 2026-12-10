@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self, overload
 
 from zarr.abc.store import (
     ByteRequest,
@@ -22,10 +21,16 @@ from zarr.core.common import (
     AccessModeLiteral,
     ZarrFormat,
 )
-from zarr.errors import ContainsArrayAndGroupError, ContainsArrayError, ContainsGroupError
+from zarr.errors import (
+    ContainsArrayAndGroupError,
+    ContainsArrayError,
+    ContainsGroupError,
+    URLPipelineError,
+)
 from zarr.storage._local import LocalStore
 from zarr.storage._memory import ManagedMemoryStore, MemoryStore
-from zarr.storage._utils import _join_paths, normalize_path, parse_store_url
+from zarr.storage._url_pipeline import _FORMAT_SCHEMES, URLPipeline
+from zarr.storage._utils import UPath, _join_paths, normalize_path, parse_store_url
 
 _has_fsspec = importlib.util.find_spec("fsspec")
 if _has_fsspec:
@@ -76,7 +81,10 @@ class StorePath:
         * If the mode is 'r+', 'w-', 'w', or 'a' and the store is read-only, raise a ValueError.
         * If the mode is 'r' and the store is not read-only, return a copy of the store with read_only set to True.
         * If the mode is 'w-' and the store is not read-only and the StorePath contains keys, raise a FileExistsError.
-        * If the mode is 'w'  and the store is not read-only, delete all keys nested within the StorePath.
+
+        No mode modifies the store. In particular, mode 'w' does not delete the keys nested
+        within the StorePath: the node created at the path replaces them, once that node is
+        valid (see `zarr.core.metadata.io.save_new_metadata`).
 
         Parameters
         ----------
@@ -85,11 +93,11 @@ class StorePath:
 
             The accepted values are:
 
-            - ``'r'``: read only (must exist)
-            - ``'r+'``: read/write (must exist)
-            - ``'a'``: read/write (create if doesn't exist)
-            - ``'w'``: read/write (overwrite if exists)
-            - ``'w-'``: read/write (create if doesn't exist).
+            - `'r'`: read only (must exist)
+            - `'r+'`: read/write (must exist)
+            - `'a'`: read/write (create if doesn't exist)
+            - `'w'`: read/write (the node created at the path overwrites what exists)
+            - `'w-'`: read/write (create if doesn't exist).
 
         Raises
         ------
@@ -127,16 +135,11 @@ class StorePath:
             # writable store and writable mode
             self = await cls._create_open_instance(store, path)
 
-        # Handle mode-specific operations
-        match mode:
-            case "w-":
-                if not await self.is_empty():
-                    raise FileExistsError(
-                        f"Cannot create '{path}' with mode 'w-' because it already contains data. "
-                        f"Use mode 'w' to overwrite or 'a' to append."
-                    )
-            case "w":
-                await self.delete_dir()
+        if mode == "w-" and not await self.is_empty():
+            raise FileExistsError(
+                f"Cannot create '{path}' with mode 'w-' because it already contains data. "
+                f"Use mode 'w' to overwrite or 'a' to append."
+            )
         return self
 
     async def get(
@@ -210,7 +213,7 @@ class StorePath:
 
     async def set_if_not_exists(self, default: Buffer) -> None:
         """
-        Store a key to ``value`` if the key is not already present.
+        Store a key to `value` if the key is not already present.
 
         Parameters
         ----------
@@ -251,7 +254,7 @@ class StorePath:
         prototype: BufferPrototype | None = None,
         byte_range: ByteRequest | None = None,
     ) -> Buffer | None:
-        """Synchronous read — delegates to ``self.store.get_sync(self.path, ...)``."""
+        """Synchronous read — delegates to `self.store.get_sync(self.path, ...)`."""
         if not isinstance(self.store, SupportsGetSync):
             raise TypeError(f"Store {type(self.store).__name__} does not support synchronous get.")
         if prototype is None:
@@ -259,13 +262,13 @@ class StorePath:
         return self.store.get_sync(self.path, prototype=prototype, byte_range=byte_range)
 
     def set_sync(self, value: Buffer) -> None:
-        """Synchronous write — delegates to ``self.store.set_sync(self.path, value)``."""
+        """Synchronous write — delegates to `self.store.set_sync(self.path, value)`."""
         if not isinstance(self.store, SupportsSetSync):
             raise TypeError(f"Store {type(self.store).__name__} does not support synchronous set.")
         self.store.set_sync(self.path, value)
 
     def delete_sync(self) -> None:
-        """Synchronous delete — delegates to ``self.store.delete_sync(self.path)``."""
+        """Synchronous delete — delegates to `self.store.delete_sync(self.path)`."""
         if not isinstance(self.store, SupportsDeleteSync):
             raise TypeError(
                 f"Store {type(self.store).__name__} does not support synchronous delete."
@@ -298,12 +301,11 @@ class StorePath:
         """
         try:
             return self.store == other.store and self.path == other.path  # type: ignore[attr-defined, no-any-return]
-        except Exception:
-            pass
-        return False
+        except AttributeError:
+            return False
 
 
-type StoreLike = Store | StorePath | FSMap | Path | str | dict[str, Buffer]
+type StoreLike = Store | StorePath | URLPipeline | FSMap | Path | UPath | str | dict[str, Buffer]
 
 
 async def make_store(
@@ -323,6 +325,9 @@ async def make_store(
     - `dict[str, Buffer]` = `MemoryStore` object.
     - `None` = `MemoryStore` object.
     - `FSMap` = `FsspecStore` object.
+    - `UPath` = `FsspecStore` object, or `LocalStore` for a local `UPath`.
+    - `URLPipeline` = the store a [URL pipeline][user-guide-url-pipelines] resolves to;
+      the pipeline must address the store root.
 
     Parameters
     ----------
@@ -349,6 +354,18 @@ async def make_store(
     """
     from zarr.storage._fsspec import FsspecStore  # circular import
 
+    if isinstance(store_like, URLPipeline):
+        if mode is not None and mode not in ANY_ACCESS_MODE:
+            raise ValueError(f"Invalid mode: {mode}, expected one of {ANY_ACCESS_MODE}")
+        result = await store_like._resolve_store_path(mode=mode, storage_options=storage_options)
+        if result.path:
+            result.store.close()
+            raise URLPipelineError(
+                f"{store_like!r} resolves to a path inside a store; "
+                "use zarr.open() or make_store_path() instead of make_store()"
+            )
+        return result.store
+
     # Parse URL early so we can reuse the result for both validation and routing
     parsed = parse_store_url(store_like) if isinstance(store_like, str) else None
 
@@ -361,7 +378,8 @@ async def make_store(
                 "'storage_options' is only used when the store is passed as an FSSpec URI string.",
             )
 
-    assert mode in (None, "r", "r+", "a", "w", "w-")
+    if mode is not None and mode not in ANY_ACCESS_MODE:
+        raise ValueError(f"Invalid mode: {mode}, expected one of {ANY_ACCESS_MODE}")
     _read_only = mode == "r"
 
     if isinstance(store_like, StorePath):
@@ -382,6 +400,17 @@ async def make_store(
     elif store_like is None:
         # Create a new in-memory store
         return await make_store({}, mode=mode, storage_options=storage_options)
+
+    elif isinstance(store_like, UPath):
+        # This must be checked before Path: in universal-pathlib < 0.3 every UPath, including
+        # remote ones like S3Path, subclasses pathlib.Path, and would otherwise be misrouted to a
+        # LocalStore. Local UPaths get a LocalStore so that UPath("/data") and Path("/data") agree,
+        # mirroring how the equivalent strings are routed below.
+        if store_like.protocol in ("", "file"):
+            return await make_store(
+                Path(store_like.path), mode=mode, storage_options=storage_options
+            )
+        return FsspecStore.from_upath(store_like, read_only=_read_only)
 
     elif isinstance(store_like, Path):
         # Create a new LocalStore
@@ -446,13 +475,29 @@ async def make_store_path(
     TypeError
         If the StoreLike object is not one of the supported types, or if storage_options is provided but not used.
     ValueError
-        If path is provided for a store that does not support it.
+        If mode is invalid, or path is provided for a store that does not support it.
+    URLPipelineError
+        If `store_like` is a [URL pipeline][user-guide-url-pipelines] that cannot be
+        resolved.
 
     See Also
     --------
     make_store
     """
+    if mode is not None and mode not in ANY_ACCESS_MODE:
+        raise ValueError(f"Invalid mode: {mode}, expected one of {ANY_ACCESS_MODE}")
     path_normalized = normalize_path(path)
+
+    if isinstance(store_like, URLPipeline):
+        result = await store_like._resolve_store_path(mode=mode, storage_options=storage_options)
+        try:
+            return await StorePath.open(
+                result.store, path=_join_paths([result.path, path_normalized]), mode=mode
+            )
+        except BaseException:
+            # the store was opened for this call; don't leak it
+            result.store.close()
+            raise
 
     if isinstance(store_like, StorePath):
         # Already a StorePath
@@ -471,6 +516,43 @@ async def make_store_path(
     else:
         store = await make_store(store_like, mode=mode, storage_options=storage_options)
         return await StorePath.open(store, path=path_normalized, mode=mode)
+
+
+@overload
+def resolve_zarr_format(store_like: StoreLike | None, zarr_format: ZarrFormat) -> ZarrFormat: ...
+
+
+@overload
+def resolve_zarr_format(
+    store_like: StoreLike | None, zarr_format: ZarrFormat | None
+) -> ZarrFormat | None: ...
+
+
+def resolve_zarr_format(
+    store_like: StoreLike | None, zarr_format: ZarrFormat | None
+) -> ZarrFormat | None:
+    """
+    Merge the format selected by a `URLPipeline`'s trailing `zarr2:`/`zarr3:`
+    segment with the caller's `zarr_format`. Other `StoreLike`s, and a trailing
+    `zarr:` segment, leave `zarr_format` unchanged.
+
+    Raises
+    ------
+    ValueError
+        If `zarr_format` is not None and differs from the pipeline's format.
+    """
+    if not isinstance(store_like, URLPipeline) or store_like._format_segment is None:
+        return zarr_format
+    pipeline_format = _FORMAT_SCHEMES[store_like._format_segment.scheme]
+    if pipeline_format is None:
+        return zarr_format
+    if zarr_format is not None and zarr_format != pipeline_format:
+        raise ValueError(
+            f"zarr_format={zarr_format} conflicts with the 'zarr{pipeline_format}:' segment "
+            f"of {store_like!r}; pass zarr_format={pipeline_format} (or None where accepted), "
+            "or open it with zarr.open_group / zarr.open_array, which follow the pipeline"
+        )
+    return pipeline_format
 
 
 async def ensure_no_existing_node(
@@ -546,8 +628,10 @@ async def _contains_node_v3(store_path: StorePath) -> Literal["array", "group", 
                 result = "array"
             elif extant_meta_json["node_type"] == "group":
                 result = "group"
-        except (KeyError, TypeError, json.JSONDecodeError):
-            # any of these errors is consistent with no array or group present.
+        except (KeyError, TypeError, ValueError):
+            # any of these errors is consistent with no array or group present. `ValueError`
+            # covers both malformed JSON (`json.JSONDecodeError`) and non-UTF-8 bytes
+            # (`UnicodeDecodeError`), each a `ValueError` subclass.
             pass
     return result
 
@@ -643,18 +727,7 @@ async def contains_group(store_path: StorePath, zarr_format: ZarrFormat) -> bool
 
     """
     if zarr_format == 3:
-        extant_meta_bytes = await (store_path / ZARR_JSON).get()
-        if extant_meta_bytes is None:
-            return False
-        else:
-            try:
-                extant_meta_json = buffer_to_json_object(extant_meta_bytes)
-                # we avoid constructing a full metadata document here in the name of speed.
-                result: bool = extant_meta_json["node_type"] == "group"
-            except (ValueError, KeyError, TypeError):
-                return False
-            else:
-                return result
+        return (await _contains_node_v3(store_path)) == "group"
     elif zarr_format == 2:
         return await (store_path / ZGROUP_JSON).exists()
     msg = f"Invalid zarr_format provided. Got {zarr_format}, expected 2 or 3"  # type: ignore[unreachable]

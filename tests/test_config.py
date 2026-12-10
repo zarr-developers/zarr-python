@@ -1,5 +1,6 @@
 import inspect
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 from unittest import mock
@@ -24,7 +25,7 @@ from zarr.core.buffer.core import Buffer
 from zarr.core.codec_pipeline import BatchedCodecPipeline
 from zarr.core.config import BadConfigError, config
 from zarr.core.indexing import SelectorTuple
-from zarr.errors import ChunkNotFoundError, ZarrUserWarning
+from zarr.errors import ChunkNotFoundError, UnknownCodecError, ZarrUserWarning
 from zarr.registry import (
     fully_qualified_name,
     get_buffer_class,
@@ -59,6 +60,7 @@ def test_config_defaults_set() -> None:
                     "rectilinear_chunks": False,
                     "sharding_coalesce_max_gap_bytes": 1 << 20,
                     "sharding_coalesce_max_bytes": 16 << 20,
+                    "allow_unsafe_pickle_decode": False,
                 },
                 "async": {"concurrency": 10, "timeout": None},
                 "threading": {"max_workers": None},
@@ -66,6 +68,7 @@ def test_config_defaults_set() -> None:
                 "codec_pipeline": {
                     "path": "zarr.core.codec_pipeline.BatchedCodecPipeline",
                     "batch_size": 1,
+                    "max_workers": None,
                 },
                 "codecs": {
                     "blosc": "zarr.codecs.blosc.BloscCodec",
@@ -156,7 +159,7 @@ def test_config_codec_pipeline_class(store: Store) -> None:
     # has default value
     assert get_pipeline_class().__name__ != ""
 
-    config.set({"codec_pipeline.name": "zarr.core.codec_pipeline.BatchedCodecPipeline"})
+    config.set({"codec_pipeline.path": "zarr.core.codec_pipeline.BatchedCodecPipeline"})
     assert get_pipeline_class() == zarr.core.codec_pipeline.BatchedCodecPipeline
 
     _mock = Mock()
@@ -211,7 +214,16 @@ def test_config_codec_implementation(store: Store) -> None:
     _mock = Mock()
 
     class MockBloscCodec(BloscCodec):
+        # Record a call from whichever encode entry point the active codec
+        # pipeline uses: the async `_encode_single` (BatchedCodecPipeline, the
+        # default) or the synchronous `_encode_sync` (FusedCodecPipeline).
+        # Overriding both keeps this test ("the configured codec is actually
+        # used") independent of which pipeline is the default.
         async def _encode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer | None:
+            _mock.call()
+            return None
+
+        def _encode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer | None:
             _mock.call()
             return None
 
@@ -324,7 +336,7 @@ def test_warning_on_missing_codec_config() -> None:
         pass
 
     # error if codec is not registered
-    with pytest.raises(KeyError):
+    with pytest.raises(UnknownCodecError):
         get_codec_class("missing_codec")
 
     # no warning if only one implementation is available
@@ -470,6 +482,8 @@ def test_deprecated_config(key: str) -> None:
     data type category
     """
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=re.escape(f"Configuration value {key!r} has been removed")
+    ):
         with zarr.config.set({key: "foo"}):
             pass

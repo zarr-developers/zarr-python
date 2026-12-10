@@ -1,34 +1,45 @@
 from __future__ import annotations
 
 import itertools
+import warnings
 from collections import Counter
-from typing import TYPE_CHECKING, Any
+from dataclasses import asdict
+from dataclasses import fields as dataclass_fields
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import numpy as np
 import numpy.typing as npt
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 from numpy.testing import assert_array_equal
 
 import zarr
 from tests.conftest import Expect, ExpectFail
 from zarr import Array
 from zarr.core.buffer import default_buffer_prototype
+from zarr.core.chunk_grids import ChunkGrid
+from zarr.core.common import ceildiv_int, product
 from zarr.core.indexing import (
     BasicSelection,
+    CoordinateIndexer,
     CoordinateSelection,
+    IntArrayDimIndexer,
+    MaskIndexer,
     OrthogonalSelection,
     Selection,
     _ArrayIndexingOrder,
     _iter_grid,
     _iter_regions,
-    ceildiv,
+    argsort_chunk_indices,
     make_slice_selection,
     normalize_integer_selection,
     oindex,
     oindex_set,
     replace_ellipsis,
 )
+from zarr.core.sync import sync
 from zarr.registry import get_ndbuffer_class
 from zarr.storage import MemoryStore, StorePath
 
@@ -38,6 +49,7 @@ if TYPE_CHECKING:
     from zarr.abc.store import ByteRequest
     from zarr.core.buffer import BufferPrototype
     from zarr.core.buffer.core import Buffer
+    from zarr.core.common import ZarrFormat
 
 
 @pytest.fixture
@@ -49,12 +61,14 @@ def zarr_array_from_numpy_array(
     store: StorePath,
     a: npt.NDArray[Any],
     chunk_shape: tuple[int, ...] | None = None,
+    shards: tuple[int, ...] | None = None,
 ) -> zarr.Array:
     z = zarr.create_array(
         store=store / str(uuid4()),
         shape=a.shape,
         dtype=a.dtype,
         chunks=chunk_shape or a.shape,
+        shards=shards,
         chunk_key_encoding={"name": "v2", "separator": "."},
     )
     z[()] = a
@@ -495,17 +509,122 @@ def test_setitem_zarr_array_as_value() -> None:
     assert_array_equal(dst2[2:7], np.arange(2, 7))
 
 
-@pytest.mark.skip(reason="fails on ubuntu, windows; numpy=2.2; in CI")
-def test_setitem_repeated_index():
-    """oindex assignment with repeated indices writes the last value for each duplicated index position."""
-    array = zarr.array(data=np.zeros((4,)), chunks=(1,))
-    indexer = np.array([-1, -1, 0, 0])
-    array.oindex[(indexer,)] = [0, 1, 2, 3]
-    np.testing.assert_array_equal(array[:], np.array([3, 0, 0, 1]))
+def _reversed_within_chunk_argsort(
+    chunk_indices: npt.NDArray[np.intp], nchunks: int
+) -> npt.NDArray[np.intp]:
+    """Group `chunk_indices` by chunk, reversing the order of items within each chunk."""
+    return np.lexsort((-np.arange(chunk_indices.size), chunk_indices))
 
-    indexer = np.array([-1, 0, 0, -1])
-    array.oindex[(indexer,)] = [0, 1, 2, 3]
-    np.testing.assert_array_equal(array[:], np.array([2, 0, 0, 3]))
+
+@pytest.mark.parametrize("method", ["oindex", "vindex"])
+@pytest.mark.parametrize("layout", ["unit_chunks", "partial_chunks", "one_chunk", "sharded"])
+@pytest.mark.parametrize(
+    ("shape", "selection"),
+    [
+        ((24,), ([-1, -1, 0, 0],)),
+        ((24,), ([-1, 0, 0, -1],)),
+        ((24,), ([1] + [0] * 23,)),
+        ((6, 6), ([0, 5, 0, -1, 2] * 4, [1, 1, 4, 4, 2] * 4)),
+    ],
+    ids=["adjacent", "interleaved", "many_repeats", "two_dimensions"],
+)
+@pytest.mark.parametrize("within_chunk_order", ["default", "reversed"])
+def test_setitem_repeated_index(
+    method: str,
+    layout: str,
+    shape: tuple[int, ...],
+    selection: tuple[list[int], ...],
+    within_chunk_order: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Assignment with repeated indices sets each repeated element to one of its values, whole, and leaves the rest as NumPy would."""
+    if within_chunk_order == "reversed":
+        monkeypatch.setattr(
+            zarr.core.indexing, "argsort_chunk_indices", _reversed_within_chunk_argsort
+        )
+    chunks = {
+        "unit_chunks": (1,) * len(shape),
+        "partial_chunks": (4,) * len(shape),
+        "one_chunk": shape,
+        "sharded": (2,) * len(shape),
+    }[layout]
+    shards = (6,) * len(shape) if layout == "sharded" else None
+    array = zarr.create_array(store={}, shape=shape, chunks=chunks, shards=shards, dtype="i8")
+    flat_ids = np.arange(product(shape)).reshape(shape)
+    if method == "oindex":
+        targets = flat_ids[np.ix_(*selection)]
+        value = np.arange(1, 1 + targets.size).reshape(targets.shape)
+        array.oindex[selection] = value
+    else:
+        targets = flat_ids[selection]
+        value = np.arange(1, 1 + targets.size)
+        array.vindex[selection] = value
+    written = array[:].reshape(-1)
+    targets = targets.reshape(-1)
+    value = value.reshape(-1)
+    assert (np.delete(written, targets) == 0).all()
+    for target in np.unique(targets):
+        assert written[target] in value[targets == target]
+
+
+@pytest.mark.parametrize("spread", ["whole_grid", "upper_part", "narrow"])
+@pytest.mark.parametrize("n_items", [100, 2000])
+@pytest.mark.parametrize(
+    "nchunks", [1, 2**8, 2**16, 2**16 + 1, 2**32, 2**32 + 1, 2**48, 2**48 + 1, 2**62, 2**70]
+)
+def test_argsort_chunk_indices(nchunks: int, n_items: int, spread: str) -> None:
+    """The sort matches NumPy's stable sort for any number of chunks, for few or many items, and for indices spread over the whole grid, a range at its top, or a narrow range in its middle."""
+    rng = np.random.default_rng(0)
+    highest = min(nchunks, 2**63) - 1
+    if spread == "whole_grid":
+        low, high = 0, highest
+    elif spread == "upper_part":
+        # a range about 2**-16 of the grid wide at its top, so offsetting by its lowest
+        # index saves a pass on large grids
+        low, high = max(0, highest - (highest >> 16) - 12345), highest
+    else:
+        # a few hundred chunks around a multiple of 2**16, which crosses a 16-bit digit
+        # on grids of more than 2**17 chunks
+        middle = highest // 2 // 2**16 * 2**16
+        low, high = max(0, middle - 300), min(highest, middle + 300)
+    chunk_indices = np.concatenate(
+        [[low, high, high, low], rng.integers(low, high + 1, n_items - 4)]
+    ).astype(np.intp)
+    expected = np.argsort(chunk_indices, kind="stable")
+    assert_array_equal(argsort_chunk_indices(chunk_indices, nchunks), expected)
+
+
+@pytest.mark.parametrize("spread", ["whole_grid", "narrow"])
+@pytest.mark.parametrize("method", ["oindex", "vindex"])
+def test_fancy_selection_visits_each_chunk_once(method: str, spread: str) -> None:
+    """An unordered selection over more than 2**16 chunks visits each chunk once, in order, and reads what NumPy reads."""
+    rng = np.random.default_rng(0)
+    if method == "oindex":
+        # one dimension of 2**17 + 5 chunks
+        shape: tuple[int, ...] = (2**17 + 5,)
+        low, high = (0, shape[0] - 1) if spread == "whole_grid" else (2**16 - 300, 2**16 + 300)
+        selection: tuple[npt.NDArray[np.intp], ...] = (rng.integers(low, high + 1, 600),)
+    else:
+        # 300 * 300 = 90,000 chunks; rows 217-219 cover chunks 65,100-65,999, around 2**16
+        shape = (300, 300)
+        rows = (0, 299) if spread == "whole_grid" else (217, 219)
+        selection = (rng.integers(rows[0], rows[1] + 1, 600), rng.integers(0, 300, 600))
+    expected = np.zeros(shape, dtype="i8")
+    points = np.unique(np.ravel_multi_index(selection, shape))
+    expected.reshape(-1)[points] = points + 1
+    grid = ChunkGrid.from_sizes(shape, (1,) * len(shape))
+    array = zarr.create_array(store={}, shape=shape, chunks=(1,) * len(shape), dtype="i8")
+    # write in increasing order, which needs no sort
+    array.vindex[np.unravel_index(points, shape)] = points + 1
+
+    if method == "oindex":
+        dim_indexer = IntArrayDimIndexer(selection[0], shape[0], grid._dimensions[0])
+        visited = dim_indexer.dim_chunk_ixs
+        assert_array_equal(array.oindex[selection], expected[selection])
+    else:
+        visited = CoordinateIndexer(selection, shape, grid).chunk_rixs
+        assert_array_equal(array.vindex[selection], expected[selection])
+    assert (np.diff(visited) > 0).all()
 
 
 Index = list[int] | tuple[slice | int | list[int], ...]
@@ -935,6 +1054,139 @@ def test_orthogonal_indexing_edge_cases(store: StorePath) -> None:
     assert_array_equal(expect, actual)
 
 
+_ELLIPSIS_MASK = np.array([True, False, True, False, False, True, False])
+
+
+@pytest.mark.parametrize(
+    ("selection", "expanded"),
+    [
+        ((np.array([1, 2]), Ellipsis), (np.array([1, 2]), slice(None), slice(None))),
+        (([1, 2], Ellipsis), ([1, 2], slice(None), slice(None))),
+        ((_ELLIPSIS_MASK, Ellipsis), (_ELLIPSIS_MASK, slice(None), slice(None))),
+        ((0, np.array([1, 3]), Ellipsis), (0, np.array([1, 3]), slice(None))),
+        (
+            (np.array([1, 2]), Ellipsis, np.array([0, 9])),
+            (np.array([1, 2]), slice(None), np.array([0, 9])),
+        ),
+        (
+            (np.array([1, 2]), slice(None), np.array([0, 9]), Ellipsis),
+            (np.array([1, 2]), slice(None), np.array([0, 9])),
+        ),
+    ],
+)
+def test_orthogonal_selection_ellipsis_after_array(
+    store: StorePath, selection: Any, expanded: Any
+) -> None:
+    """oindex accepts an Ellipsis that comes after an integer or boolean array."""
+    a = np.arange(420, dtype=int).reshape(7, 6, 10)
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(3, 2, 4))
+    expected = oindex(a, expanded)
+    assert_array_equal(expected, z.oindex[selection])
+    assert_array_equal(expected, z.get_orthogonal_selection(selection))
+
+    z.oindex[selection] = -1
+    oindex_set(a, expanded, -1)
+    assert_array_equal(a, z[...])
+
+
+@pytest.mark.parametrize("dtype", ["int8", "int64", "uint8", "uint16", "uint32", "uint64"])
+def test_unsorted_index_unsigned_dtype(store: StorePath, dtype: str) -> None:
+    a = np.arange(8).reshape(4, 2)
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 1))
+    rows = np.array([3, 0], dtype=dtype)
+
+    assert_array_equal(a[[3, 0], :], z[rows, :])
+    assert_array_equal(a[[3, 0], [1, 0]], z.vindex[rows, np.array([1, 0], dtype=dtype)])
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("indexer", ["oindex", "vindex"])
+@pytest.mark.parametrize("operation", ["read", "write"])
+@pytest.mark.parametrize("index", [4, 2**63, 2**64 - 4, 2**64 - 1])
+def test_unsigned_index_out_of_bounds(
+    zarr_format: ZarrFormat, indexer: str, operation: str, index: int
+) -> None:
+    """Unsigned indices must be checked before narrowing can turn them negative."""
+    data = np.arange(16).reshape(4, 4)
+    arr = zarr.create_array({}, data=data, chunks=(2, 2), zarr_format=zarr_format)
+    selection = (np.array([0, 1]), np.array([0, index], dtype="uint64"))
+    accessor = getattr(arr, indexer)
+
+    if operation == "read":
+        with pytest.raises(IndexError, match="out of bounds"):
+            accessor[selection]
+    else:
+        with pytest.raises(IndexError, match="out of bounds"):
+            accessor[selection] = 99
+
+    assert_array_equal(arr[:], data)
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("indexer", ["oindex", "vindex"])
+@pytest.mark.parametrize("dtype", ["uint8", "uint16", "uint32", "uint64"])
+@pytest.mark.parametrize("indices", [[], [3, 0], [0, 3], [0] * 16 + [3] * 16])
+def test_unsigned_index_roundtrip(
+    zarr_format: ZarrFormat, indexer: str, dtype: str, indices: list[int]
+) -> None:
+    """Valid unsigned reads and writes retain the behavior fixed by #4286."""
+    expected = np.arange(4)
+    arr = zarr.create_array({}, data=expected, chunks=(2,), zarr_format=zarr_format)
+    selection = np.array(indices, dtype=dtype)
+    accessor = getattr(arr, indexer)
+
+    assert_array_equal(accessor[selection], expected[selection])
+    accessor[selection] = 99
+    expected[selection] = 99
+    assert_array_equal(arr[:], expected)
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("indexer", ["oindex", "vindex"])
+@pytest.mark.parametrize("readonly", [False, True])
+@pytest.mark.parametrize("indices", [[-1, 0], [0, 3]])
+def test_index_array_preserved(
+    zarr_format: ZarrFormat, indexer: str, readonly: bool, indices: list[int]
+) -> None:
+    """Shared, strided index arrays remain unchanged after reads and writes."""
+    expected = np.arange(20).reshape(4, 5)
+    arr = zarr.create_array({}, data=expected, chunks=(2, 2), zarr_format=zarr_format)
+    backing = np.array([indices[0], 99, indices[1], 99], dtype=np.intp)
+    original = backing.copy()
+    selection = backing[::2]
+    selection.flags.writeable = not readonly
+    accessor = getattr(arr, indexer)
+    # Reuse the same array on axes of different lengths: -1 must wrap independently.
+    numpy_selection = (
+        np.ix_(selection, selection) if indexer == "oindex" else (selection, selection)
+    )
+    assert_array_equal(accessor[selection, selection], expected[numpy_selection])
+    assert_array_equal(backing, original)
+
+    accessor[selection, selection] = 99
+    expected[numpy_selection] = 99
+    assert_array_equal(arr[:], expected)
+    assert_array_equal(backing, original)
+
+
+@pytest.mark.parametrize("indexer", ["oindex", "vindex"])
+@pytest.mark.parametrize("operation", ["read", "write"])
+def test_invalid_negative_index_array_preserved(indexer: str, operation: str) -> None:
+    """Even a rejected selection must not modify caller-owned indices or array data."""
+    expected = np.arange(4)
+    arr = zarr.create_array({}, data=expected, chunks=(2,))
+    selection = np.array([-5, 0], dtype=np.intp)
+    accessor = getattr(arr, indexer)
+    if operation == "read":
+        with pytest.raises(IndexError, match="out of bounds"):
+            accessor[selection]
+    else:
+        with pytest.raises(IndexError, match="out of bounds"):
+            accessor[selection] = 99
+    assert_array_equal(selection, [-5, 0])
+    assert_array_equal(arr[:], expected)
+
+
 def _test_set_orthogonal_selection(
     v: npt.NDArray[np.int_], a: npt.NDArray[Any], z: Array, selection: OrthogonalSelection
 ) -> None:
@@ -1047,8 +1299,15 @@ _COORD_1D_CASES: list[Expect[CoordinateSelection, None]] = [
     Expect(input=[3, 25, 8, 17], output=None, id="out-of-order"),
     Expect(input=[1, 8, 15, 29], output=None, id="sorted"),
     Expect(input=[29, 15, 8, 1], output=None, id="reversed"),
+    Expect(input=np.array([29, 15, 8, 1], dtype=np.uint32), output=None, id="reversed-uint"),
     Expect(input=[2, 2, 8, 8], output=None, id="duplicates"),
     Expect(input=np.array([[2, 4], [6, 8]]), output=None, id="multi-dim"),
+    # sorted-1D fast path (chunk_shape=(7,)): boundaries, contiguous runs, single chunk, full
+    Expect(input=[0, 6, 7, 13, 14, 28, 29], output=None, id="sorted-chunk-boundaries"),
+    Expect(input=[0, 1, 2, 8, 9, 10, 21, 22, 23], output=None, id="sorted-contiguous-runs"),
+    Expect(input=[1, 2, 3, 4, 5, 6], output=None, id="sorted-single-chunk"),
+    Expect(input=list(range(30)), output=None, id="sorted-full"),
+    Expect(input=[0, 0, 7, 7, 7, 29], output=None, id="sorted-duplicates-boundaries"),
 ]
 
 # get_coordinate_selection and vindex word their errors differently for these
@@ -1139,6 +1398,251 @@ def test_get_coordinate_selection_1d(
     a = np.arange(30, dtype=int)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(7,))
     _test_get_coordinate_selection(a, z, case.input)
+
+
+@pytest.mark.parametrize(
+    ("chunks", "shards"),
+    [((7,), None), ((7,), (21,))],
+    ids=["chunked", "sharded"],
+)
+def test_get_coordinate_selection_1d_fast_path(
+    store: StorePath, chunks: tuple[int, ...], shards: tuple[int, ...] | None
+) -> None:
+    """The sorted-1D-runs fast path in CoordinateIndexer matches numpy on chunked and sharded arrays.
+
+    Exercises the boundary/run/single-chunk/full-array cases that the fast path optimizes, plus
+    the sharded case where the top-level (shard) grid drives chunk assignment.
+    """
+    a = np.arange(210, dtype=int)
+    z = zarr.create_array(
+        store=store / str(uuid4()),
+        shape=a.shape,
+        dtype=a.dtype,
+        chunks=chunks,
+        shards=shards,
+    )
+    z[:] = a
+    rng = np.random.default_rng(0)
+    selections = [
+        np.sort(rng.choice(210, 60, replace=False)),  # scattered sorted
+        np.array([0, 6, 7, 20, 21, 209]),  # chunk/shard boundaries
+        np.concatenate([np.arange(s, s + 5) for s in (0, 33, 100, 180)]),  # contiguous runs
+        np.array([0, 0, 7, 7, 209]),  # sorted with duplicates
+        np.arange(210),  # whole array
+        np.array([5]),  # single element
+    ]
+    for sel in selections:
+        assert_array_equal(a[sel], z.get_coordinate_selection(sel))
+        assert_array_equal(a[sel], z.vindex[sel])
+
+
+def test_coordinate_indexer_1d_last_chunk_boundary_does_not_overflow() -> None:
+    max_intp = np.iinfo(np.intp).max
+    chunk_size = max_intp // 2 + 1
+    coords = np.arange(max_intp - 4, max_intp, dtype=np.intp)
+    chunk_grid = ChunkGrid.from_sizes((max_intp,), (chunk_size,))
+
+    (projection,) = tuple(CoordinateIndexer((coords,), (max_intp,), chunk_grid))
+
+    assert projection.chunk_coords == (1,)
+    assert_array_equal(projection.chunk_selection[0], coords - chunk_size)
+    assert projection.out_selection == slice(0, 4)
+
+
+@pytest.mark.parametrize("coord_dtype", [np.int8, np.uint8, np.uint32])
+def test_coordinate_selection_1d_narrow_dtype_large_chunk(
+    store: StorePath, coord_dtype: type[np.integer[Any]]
+) -> None:
+    source = np.arange(1_000)
+    coords = np.arange(10, dtype=coord_dtype)
+    z = zarr_array_from_numpy_array(store, source, chunk_shape=(1_000,))
+
+    assert_array_equal(z.get_coordinate_selection(coords), source[coords])
+    assert_array_equal(z.vindex[coords], source[coords])
+    assert_array_equal(z[coords], source[coords])
+
+    expected = source.copy()
+    expected[coords] = -1
+    z.set_coordinate_selection(coords, -1)
+    assert_array_equal(z[:], expected)
+    z[:] = source
+    z.vindex[coords] = -1
+    assert_array_equal(z[:], expected)
+
+
+def test_coordinate_indexer_1d_sparse_selection_uses_general_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    coords = np.array([0, 99])
+    chunk_grid = ChunkGrid.from_sizes((100,), (1,))
+
+    def unexpected_searchsorted(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("sparse coordinate selection should not call searchsorted")
+
+    monkeypatch.setattr(np, "searchsorted", unexpected_searchsorted)
+    projections = tuple(CoordinateIndexer((coords,), (100,), chunk_grid))
+
+    assert tuple(projection.chunk_coords for projection in projections) == ((0,), (99,))
+
+
+@pytest.mark.parametrize("kind", ["coordinate", "coordinate-fast", "integer", "mask"])
+def test_lazy_dense_indexer_attributes(kind: str) -> None:
+    """Dense compatibility arrays are lazy, cached, mutable, and warning-free."""
+    grid = ChunkGrid.from_sizes((20,), (3,))
+    coords = np.array([1, 4, 4, 19])
+    if kind == "coordinate-fast":
+        coords = np.repeat(coords, 100)
+    elif kind == "mask":
+        coords = np.unique(coords)
+    indexer = (
+        IntArrayDimIndexer(coords, 20, grid._dimensions[0])
+        if kind == "integer"
+        else CoordinateIndexer((coords,), (20,), grid)
+    )
+    if kind == "mask":
+        mask = np.zeros(20, dtype=bool)
+        mask[coords] = True
+        indexer = MaskIndexer((mask,), (20,), grid)
+    expected_counts = np.bincount(coords // 3, minlength=7)
+    expected = {"chunk_nitems_cumsum": np.cumsum(expected_counts)}
+    if kind == "integer":
+        expected["chunk_nitems"] = expected_counts
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        tuple(indexer)
+        repr(indexer)
+        assert all(name not in vars(indexer) for name in expected)
+        assert set(expected) <= {f.name for f in dataclass_fields(indexer)}
+        for name, values in expected.items():
+            dense = getattr(indexer, name)
+            assert_array_equal(dense, values)
+            assert getattr(indexer, name) is dense
+            assert_array_equal(asdict(indexer)[name], values)
+            dense[0] = 123
+            assert getattr(indexer, name)[0] == 123
+        # Iteration respects edits to the materialized cumulative offsets.
+        cumulative = indexer.chunk_nitems_cumsum
+        cumulative[:] = expected["chunk_nitems_cumsum"]
+        cumulative[-1] = cumulative[-2]
+        final = tuple(indexer)[-1]
+        output = (
+            final.dim_out_sel if isinstance(indexer, IntArrayDimIndexer) else final.out_selection
+        )
+        assert output == slice(cumulative[-2], cumulative[-2])
+
+
+@pytest.mark.parametrize("kind", ["coordinate", "integer"])
+def test_indexer_unknown_attribute(kind: str) -> None:
+    grid = ChunkGrid.from_sizes((20,), (3,))
+    coords = np.array([1, 4, 19])
+    indexer = (
+        IntArrayDimIndexer(coords, 20, grid._dimensions[0])
+        if kind == "integer"
+        else CoordinateIndexer((coords,), (20,), grid)
+    )
+    with pytest.raises(AttributeError, match="missing_attribute"):
+        _ = indexer.missing_attribute
+
+
+def test_sparse_selections_on_arrays_with_many_chunks(store: StorePath) -> None:
+    """Coordinate and orthogonal selections must scale with the number of selected points,
+    not the total number of chunks in the array. This array has 2**44 chunks, so any dense
+    per-chunk allocation fails before the assertions are reached. See gh-4174."""
+    z = zarr.create_array(
+        store=store / str(uuid4()),
+        shape=(2**22, 2**22),
+        chunks=(1, 1),
+        dtype="int32",
+        fill_value=-1,
+    )
+    # unsorted coords with duplicates force the argsort branch of the general path
+    rows = np.array([7, 0, 3, 0])
+    cols = np.array([1, 5, 2**22 - 1, 5])
+    z.set_coordinate_selection((rows, cols), np.array([10, 20, 30, 20], dtype="int32"))
+    assert_array_equal(
+        z.get_coordinate_selection((rows, cols)), np.array([10, 20, 30, 20], dtype="int32")
+    )
+    # points in untouched chunks come back as fill_value
+    assert_array_equal(
+        z.get_coordinate_selection((np.array([0, 42]), np.array([0, 42]))),
+        np.array([-1, -1], dtype="int32"),
+    )
+    # orthogonal integer-array selections: increasing, decreasing, and unsorted order
+    for coords in ([3, 5, 6], [6, 5, 3], [5, 6, 3]):
+        vals = np.arange(1, len(coords) + 1, dtype="int32")
+        z.set_orthogonal_selection((np.array(coords), 0), vals)
+        assert_array_equal(z.get_orthogonal_selection((np.array(coords), 0)), vals)
+
+
+def test_coordinate_indexer_many_chunks() -> None:
+    """Both CoordinateIndexer paths (sorted-1D fast path and general path) produce correct
+    projections on a grid whose chunk count (2**62) is far too large for any dense per-chunk
+    array. See gh-4174."""
+    dim_len = 2**62
+    chunk_grid = ChunkGrid.from_sizes((dim_len,), (1,))
+
+    # sorted coords, sparse relative to their span: the general path without a sort
+    coords = np.array([3, 4, 4, dim_len - 1])
+    projections = tuple(CoordinateIndexer((coords,), (dim_len,), chunk_grid))
+    assert tuple(p.chunk_coords for p in projections) == ((3,), (4,), (dim_len - 1,))
+    assert [p.out_selection for p in projections] == [slice(0, 1), slice(1, 3), slice(3, 4)]
+    for p in projections:
+        assert_array_equal(p.chunk_selection[0], np.zeros(len(p.chunk_selection[0]), dtype=int))
+
+    # sorted coords, dense relative to their span: the searchsorted fast path
+    coords = np.concatenate([np.full(100, 3), np.full(100, 7)])
+    projections = tuple(CoordinateIndexer((coords,), (dim_len,), chunk_grid))
+    assert tuple(p.chunk_coords for p in projections) == ((3,), (7,))
+    assert [p.out_selection for p in projections] == [slice(0, 100), slice(100, 200)]
+
+    # unsorted coords: the general (argsort) path
+    coords = np.array([dim_len - 1, 5])
+    projections = tuple(CoordinateIndexer((coords,), (dim_len,), chunk_grid))
+    assert tuple(p.chunk_coords for p in projections) == ((5,), (dim_len - 1,))
+    assert [list(p.out_selection) for p in projections] == [[1], [0]]
+
+
+@pytest.mark.parametrize(
+    ("coords", "expected_out_sels"),
+    [
+        pytest.param([3, 5, 5], [slice(0, 1), slice(1, 3)], id="increasing"),
+        pytest.param([5, 3, 1], [[2], [1], [0]], id="decreasing"),
+        pytest.param([5, 1, 3], [[1], [2], [0]], id="unordered"),
+    ],
+)
+def test_int_array_dim_indexer_many_chunks(coords: list[int], expected_out_sels: list[Any]) -> None:
+    """IntArrayDimIndexer produces correct projections for every ordering of the selection
+    on a dimension with 2**62 chunks, where any dense per-chunk array would fail. See gh-4174."""
+    dim_len = 2**62
+    (dim_grid,) = ChunkGrid.from_sizes((dim_len,), (1,))._dimensions
+    indexer = IntArrayDimIndexer(np.array(coords), dim_len, dim_grid)
+
+    projections = tuple(indexer)
+    assert [p.dim_chunk_ix for p in projections] == sorted(set(coords))
+    for p, expected_out_sel in zip(projections, expected_out_sels, strict=True):
+        # chunk size is 1, so every selected point maps to offset 0 within its chunk
+        assert_array_equal(p.dim_chunk_sel, np.zeros(len(p.dim_chunk_sel), dtype=int))
+        if isinstance(expected_out_sel, slice):
+            assert p.dim_out_sel == expected_out_sel
+        else:
+            assert list(p.dim_out_sel) == expected_out_sel
+
+
+def test_get_coordinate_selection_1d_irregular_grid(store: StorePath) -> None:
+    """Coordinate selections on an irregular (rectilinear) chunk grid bypass the sorted-1D fast
+    path (which requires a regular grid) and still match numpy via the general path."""
+    a = np.arange(30, dtype=int)
+    with zarr.config.set({"array.rectilinear_chunks": True}):
+        z = zarr.create_array(
+            store=store / str(uuid4()),
+            shape=a.shape,
+            dtype=a.dtype,
+            chunks=((3, 3, 4, 5, 5, 5, 5),),
+        )
+    z[:] = a
+    for sel in (np.array([1, 8, 15, 29]), np.array([0, 3, 3, 29]), np.arange(30)):
+        assert_array_equal(a[sel], z.get_coordinate_selection(sel))
 
 
 @pytest.mark.parametrize("case", _COORD_1D_BAD_CASES, ids=lambda c: c.id)
@@ -1573,9 +2077,14 @@ def test_get_selection_out(store: StorePath) -> None:
         assert_array_equal(expect, out.as_numpy_array()[:])
 
 
-@pytest.mark.xfail(reason="fields are not supported in v3")
+@pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning")
+@pytest.mark.xfail(
+    raises=TypeError,
+    strict=True,
+    reason="reading a field raises TypeError when the chunk is cast to the field dtype",
+)
 def test_get_selections_with_fields(store: StorePath) -> None:
-    """Would verify that basic, orthogonal, coordinate, and mask selections with structured-array `fields` arguments return the correct sub-fields (xfail: fields unsupported in v3)."""
+    """Would verify that basic, orthogonal, coordinate, and mask selections with structured-array `fields` arguments return the correct sub-fields (xfail: field reads raise TypeError)."""
     a = np.array(
         [("aaa", 1, 4.2), ("bbb", 2, 8.4), ("ccc", 3, 12.6)],
         dtype=[("foo", "S3"), ("bar", "i4"), ("baz", "f8")],
@@ -1682,91 +2191,223 @@ def test_get_selections_with_fields(store: StorePath) -> None:
         z.get_basic_selection(Ellipsis, fields=slice(None))  # type: ignore[arg-type]
 
 
-@pytest.mark.xfail(reason="fields are not supported in v3")
-def test_set_selections_with_fields(store: StorePath) -> None:
-    """Would verify that basic, orthogonal, coordinate, and mask set-selections with structured-array `fields` correctly write individual fields and reject multi-field assignment (xfail: fields unsupported in v3)."""
-    v = np.array(
-        [("aaa", 1, 4.2), ("bbb", 2, 8.4), ("ccc", 3, 12.6)],
-        dtype=[("foo", "S3"), ("bar", "i4"), ("baz", "f8")],
+FIELDS_DTYPE = np.dtype([("a", "i4"), ("b", "f8"), ("d", [("x", "i2"), ("y", "i2")])])
+FIELDS_FILL = np.array((1, 2.5, (3, 4)), dtype=FIELDS_DTYPE)[()]
+
+
+def distinct_values(shape: tuple[int, ...], dtype: np.dtype[Any], start: int) -> npt.NDArray[Any]:
+    """An array whose scalar leaves differ from each other, field by field."""
+    out = np.empty(shape, dtype=dtype)
+    if dtype.names is None:
+        out[...] = (np.arange(product(shape)) + start).reshape(shape)
+    else:
+        for k, name in enumerate(dtype.names):
+            out[name] = distinct_values(shape, dtype[name], start + 1000 * (k + 1))
+    return out
+
+
+def other_dtype(dtype: np.dtype[Any]) -> np.dtype[Any]:
+    """`dtype` with each integer leaf made float and each float leaf made integer."""
+    if dtype.names is None:
+        return np.dtype("f8" if dtype.kind in "iu" else "i8")
+    return np.dtype([(name, other_dtype(dtype[name])) for name in dtype.names])
+
+
+@pytest.mark.parametrize(
+    ("zarr_format", "shards", "order", "pipeline"),
+    [
+        (2, None, "C", "BatchedCodecPipeline"),
+        (2, None, "F", "FusedCodecPipeline"),
+        (3, None, "C", "FusedCodecPipeline"),
+        (3, None, "F", "BatchedCodecPipeline"),
+        (3, (2, 6), "C", "BatchedCodecPipeline"),
+        (3, (2, 6), "C", "FusedCodecPipeline"),
+    ],
+    ids=["v2", "v2-F-fused", "v3-fused", "v3-F", "v3-sharded", "v3-sharded-fused"],
+)
+@pytest.mark.parametrize(
+    "fields",
+    ["b", ["d"], ("b",), None, []],
+    ids=["str-leaf", "list-nested", "tuple-leaf", "none", "empty"],
+)
+@pytest.mark.parametrize("value_kind", ["array", "python", "scalar", "other-dtype"])
+@pytest.mark.parametrize(
+    "method",
+    [
+        "basic",
+        "basic-broadcast",
+        "basic-0d",
+        "orthogonal",
+        "coordinate",
+        "mask",
+        "block",
+        "setitem",
+    ],
+)
+def test_set_selection_with_fields(
+    zarr_format: ZarrFormat,
+    shards: tuple[int, ...] | None,
+    order: Literal["C", "F"],
+    pipeline: str,
+    fields: str | list[str] | tuple[str, ...] | None,
+    value_kind: str,
+    method: str,
+    request: pytest.FixtureRequest,
+) -> None:
+    """A write that names one field changes only that field of the selected records, matching NumPy; naming no field writes whole records. Records outside the selection, and the other fields of records in never-written chunks, keep their values."""
+    field_names = (
+        [fields] if isinstance(fields, str) else list(fields if fields is not None else [])
     )
-    a = np.empty_like(v)
-    z = zarr_array_from_numpy_array(store, v, chunk_shape=(2,))
+    store = MemoryStore()
+    with zarr.config.set({"codec_pipeline.path": f"zarr.core.codec_pipeline.{pipeline}"}):
+        # A field write reads the selected records first. It must read missing chunks as
+        # the fill value even when reads of the array would raise for them.
+        z = zarr.create_array(
+            store,
+            shape=(4, 6),
+            chunks=(2, 3),
+            shards=shards,
+            dtype=FIELDS_DTYPE,
+            zarr_format=zarr_format,
+            fill_value=FIELDS_FILL,
+            order=order if zarr_format == 2 else None,
+            config={"order": order, "read_missing_chunks": False},
+        )
+        expected = np.full((4, 6), FIELDS_FILL, dtype=FIELDS_DTYPE)
+        written = distinct_values((2, 6), FIELDS_DTYPE, start=0)
+        # rows 2-3 (the second row of chunks, and the second shard) are never written
+        z[:2] = written
+        expected[:2] = written
+        assert not sync(store.exists("1.0" if zarr_format == 2 else "c/1/0"))
 
-    fields_fixture: list[str | list[str]] = [
-        "foo",
-        [],
-        ["foo"],
-        ["foo", "bar"],
-        ["foo", "baz"],
-        ["bar", "baz"],
-        ["foo", "bar", "baz"],
-        ["bar", "foo"],
-        ["baz", "bar", "foo"],
-    ]
-
-    for fields in fields_fixture:
-        # currently multi-field assignment is not supported in numpy, so we won't support
-        # it either
-        if isinstance(fields, list) and len(fields) > 1:
-            with pytest.raises(IndexError):
-                z.set_basic_selection(Ellipsis, v, fields=fields)
-            with pytest.raises(IndexError):
-                z.set_orthogonal_selection([0, 2], v, fields=fields)  # type: ignore[arg-type]
-            with pytest.raises(IndexError):
-                z.set_coordinate_selection([0, 2], v, fields=fields)
-            with pytest.raises(IndexError):
-                z.set_mask_selection([True, False, True], v, fields=fields)  # type: ignore[arg-type]
-
+        target = expected[field_names[0]] if field_names else expected
+        sel: Any
+        if method in ("basic", "basic-broadcast", "setitem"):
+            sel = (slice(1, 4), slice(2, 5))
+            expected_index: Any = sel
+        elif method == "basic-0d":
+            sel = (3, 4)
+            expected_index = sel
+        elif method == "orthogonal":
+            sel = ([0, 3], [1, 5])
+            expected_index = np.ix_(*sel)
+        elif method == "coordinate":
+            sel = ([0, 3, 2], [5, 0, 4])
+            expected_index = sel
+        elif method == "mask":
+            sel = np.zeros((4, 6), dtype=bool)
+            sel[[0, 3, 2], [1, 4, 0]] = True
+            expected_index = sel
         else:
-            if isinstance(fields, list) and len(fields) == 1:
-                # work around numpy does not support multi-field assignment even if there
-                # is only one field
-                key = fields[0]
-            elif isinstance(fields, list) and len(fields) == 0:
-                # work around numpy ambiguity about what is a field selection
-                key = Ellipsis
-            else:
-                key = fields
+            # blocks are shards when the array is sharded
+            block_shape = shards if shards is not None else (2, 3)
+            sel = (slice(0, 2), 0)
+            expected_index = (slice(0, 2 * block_shape[0]), slice(0, block_shape[1]))
+        shape = target[expected_index].shape
+        if method == "basic-broadcast" and value_kind != "scalar":
+            # the value broadcasts along the leading axis of the selection
+            shape = shape[-1:]
+            if not field_names:
+                request.applymarker(
+                    pytest.mark.xfail(
+                        raises=IndexError,
+                        strict=True,
+                        reason="a whole-record write of a value that broadcasts along a "
+                        "leading axis raises IndexError, for any dtype",
+                    )
+                )
+        if value_kind == "scalar":
+            shape = ()
+        value_array = distinct_values(shape, target.dtype, start=100)
+        value: Any
+        if value_kind == "array":
+            value = value_array
+        elif value_kind == "other-dtype":
+            value = value_array.astype(other_dtype(target.dtype))
+        else:
+            # a Python number or tuple (record), or nested lists of them
+            value = value_array.tolist()
 
-            # setup expectation
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            assert_array_equal(a, z[:])
-            a[key] = v[key]
-            # total selection
-            z.set_basic_selection(Ellipsis, v[key], fields=fields)
-            assert_array_equal(a, z[:])
+        if method in ("basic", "basic-broadcast", "basic-0d"):
+            z.set_basic_selection(sel, value, fields=fields)
+        elif method == "orthogonal":
+            z.set_orthogonal_selection(sel, value, fields=fields)
+        elif method == "coordinate":
+            z.set_coordinate_selection(sel, value, fields=fields)
+        elif method == "mask":
+            z.set_mask_selection(sel, value, fields=fields)
+        elif method == "block":
+            z.set_block_selection(sel, value, fields=fields)
+        else:
+            z[(*sel, *field_names)] = value
+        target[expected_index] = value_array
 
-            # basic selection with slice
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            a[key][0:2] = v[key][0:2]
-            z.set_basic_selection(slice(0, 2), v[key][0:2], fields=fields)
-            assert_array_equal(a, z[:])
+    # read through a fresh handle that fills missing chunks
+    actual = zarr.open_array(store, mode="r", config={"read_missing_chunks": True})[...]
+    assert_array_equal(actual, expected)
 
-            # orthogonal selection
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            ix = [0, 2]
-            a[key][ix] = v[key][ix]
-            z.set_orthogonal_selection(ix, v[key][ix], fields=fields)
-            assert_array_equal(a, z[:])
 
-            # coordinate selection
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            ix = [0, 2]
-            a[key][ix] = v[key][ix]
-            z.set_coordinate_selection(ix, v[key][ix], fields=fields)
-            assert_array_equal(a, z[:])
+@pytest.mark.parametrize("fields", [["a", "b"], ("a", "b")], ids=["list", "tuple"])
+@pytest.mark.parametrize(
+    "method", ["basic", "orthogonal", "coordinate", "mask", "block", "setitem"]
+)
+def test_set_selection_with_multiple_fields_raises(
+    fields: list[str] | tuple[str, ...], method: str
+) -> None:
+    """A write that names several fields is rejected, because NumPy-style multi-field assignment is not supported."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    sel: Any = [True, False, True, False] if method == "mask" else [0, 2]
+    if method in ("basic", "block", "setitem"):
+        sel = slice(0, 2)
+    if method == "setitem":
+        with pytest.raises(IndexError, match="multiple fields are not supported"):
+            z[(sel, *fields)] = 1
+    else:
+        setter = getattr(z, f"set_{method}_selection")
+        with pytest.raises(IndexError, match="multiple fields are not supported"):
+            setter(sel, 1, fields=fields)
 
-            # mask selection
-            a[:] = ("", 0, 0)
-            z[:] = ("", 0, 0)
-            ix = [True, False, True]
-            a[key][ix] = v[key][ix]
-            z.set_mask_selection(ix, v[key][ix], fields=fields)
-            assert_array_equal(a, z[:])
+
+def test_set_coordinate_selection_with_out_of_range_python_value_raises() -> None:
+    """A coordinate write of a Python number the dtype cannot hold is rejected, as for other writes, rather than wrapping."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype="uint8", fill_value=0)
+    with pytest.raises(OverflowError):
+        z.vindex[[0, 2]] = [300, 1]
+
+
+def test_set_selection_with_missing_field_raises() -> None:
+    """A write that names a field the dtype does not have is rejected."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="field not found"):
+        z.set_basic_selection(slice(None), 1, fields="z")
+
+
+def test_set_selection_with_empty_field_name_raises() -> None:
+    """A write that names the empty string as its field is rejected, rather than writing the whole record."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="field not found"):
+        z.set_basic_selection(slice(None), 1, fields="")
+
+
+def test_get_selection_with_empty_field_name_raises() -> None:
+    """A read that names the empty string as its field is rejected, rather than returning the whole record."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="field not found"):
+        z.get_basic_selection(slice(None), fields="")
+
+
+def test_set_selection_with_fields_on_unstructured_array_raises() -> None:
+    """A write that names a field of an array without fields is rejected."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype="i4", fill_value=0)
+    with pytest.raises(IndexError, match="does not have any fields"):
+        z.set_basic_selection(slice(None), 1, fields="a")
+
+
+def test_set_selection_with_non_string_fields_raises() -> None:
+    """A write whose `fields` is neither a string nor a sequence of strings is rejected."""
+    z = zarr.create_array({}, shape=(4,), chunks=(2,), dtype=FIELDS_DTYPE, fill_value=0)
+    with pytest.raises(IndexError, match="must be a string or list of strings"):
+        z.set_basic_selection(slice(None), 1, fields=1)  # type: ignore[arg-type]
 
 
 def test_slice_selection_uints() -> None:
@@ -1993,23 +2634,56 @@ def test_zero_sized_chunks(store: StorePath, shape: list[int]) -> None:
     assert_array_equal(z[...], np.zeros(shape, dtype="f8"))
 
 
-@pytest.mark.parametrize("store", ["memory"], indirect=["store"])
-def test_vectorized_indexing_incompatible_shape(store) -> None:
-    """Regression for GH2469: vectorized set-indexing raises ValueError when the value shape is incompatible with the indexer shape."""
-    # GH2469
-    shape = (4, 4)
-    chunks = (2, 2)
-    fill_value = 32767
-    arr = zarr.create(
-        shape,
-        store=store,
-        chunks=chunks,
-        dtype=np.int16,
-        fill_value=fill_value,
-        codecs=[zarr.codecs.BytesCodec(), zarr.codecs.BloscCodec()],
-    )
-    with pytest.raises(ValueError, match="Attempting to set"):
-        arr[np.array([1, 2]), np.array([1, 2])] = np.array([[-1, -2], [-3, -4]])
+@pytest.mark.parametrize(
+    "pipeline_path",
+    [
+        "zarr.core.codec_pipeline.BatchedCodecPipeline",
+        "zarr.core.codec_pipeline.FusedCodecPipeline",
+    ],
+    ids=["batched", "fused"],
+)
+@pytest.mark.parametrize("shards", [None, (4, 4)], ids=["chunked", "sharded"])
+@pytest.mark.parametrize(
+    ("kind", "selection", "value_shape"),
+    [
+        # GH2469: array-level check, the value has twice the selected elements.
+        pytest.param("vindex", (np.array([1, 2]), np.array([1, 2])), (2, 2), id="coord-2d-value"),
+        # Right element count, wrong rank: a mask takes a flat value.
+        pytest.param("vindex", np.eye(4, dtype=bool), (2, 2), id="mask-2d-value"),
+        # Right element count, an axis the selection does not have.
+        pytest.param(
+            "oindex", (np.array([3, 1, 2]), np.array([0, 2])), (3, 2, 1), id="oindex-extra-axis"
+        ),
+    ],
+)
+def test_set_selection_rejects_value_with_wrong_rank(
+    store: StorePath,
+    kind: str,
+    selection: Any,
+    value_shape: tuple[int, ...],
+    shards: tuple[int, ...] | None,
+    pipeline_path: str,
+) -> None:
+    """These wrong-rank values are rejected on chunked and sharded arrays alike.
+
+    The sharding codec re-derives an indexer from the selection it is handed
+    and ravels the value when it is the selection's broadcast shape minus
+    integer-indexed axes. The cases here pin that a matching element count
+    alone does not make the codec accept a value the chunked path rejects.
+    That is not a general law: storage layout can change which writes are
+    rejected. ``oindex[np.array([3, 1]), np.array([0, 2])]`` with a
+    ``(2, 2, 1)`` value is accepted on a chunked ``(4, 4)`` array with
+    ``(2, 2)`` chunks, because each chunk receives a ``(1, 1, 1)`` piece numpy
+    can broadcast, while the sharded array raises ``ValueError`` and numpy
+    rejects it outright. Only the rejection is asserted: a write that fails
+    inside the chunk merge may already have touched other chunks.
+    """
+    a = np.zeros((4, 4), dtype=np.int32)
+    value = np.arange(np.prod(value_shape), dtype=np.int32).reshape(value_shape)
+    with zarr.config.set({"codec_pipeline.path": pipeline_path}):
+        z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2), shards=shards)
+        with pytest.raises(ValueError, match="Attempting to set|shape mismatch"):
+            getattr(z, kind)[selection] = value
 
 
 def test_iter_chunk_regions():
@@ -2056,7 +2730,7 @@ def test_iter_regions(
         origin_parsed = origin
     if selection_shape is None:
         selection_shape_parsed = tuple(
-            ceildiv(ds, rs) - o
+            ceildiv_int(ds, rs) - o
             for ds, o, rs in zip(domain_shape, origin_parsed, region_shape, strict=True)
         )
     else:
@@ -2193,3 +2867,42 @@ class TestAsync:
 
         with pytest.raises(IndexError):
             await async_zarr.oindex.getitem("invalid_indexer")
+
+
+@given(
+    coordinates=st.lists(st.integers(0, 2**62 - 1), max_size=40),
+    chunk_size=st.integers(1, 100),
+)
+@example(coordinates=[2**62 - 1], chunk_size=3)
+def test_sparse_indexer_projection_reconstructs_coordinates(
+    coordinates: list[int], chunk_size: int
+) -> None:
+    """Projection placement reconstructs arbitrary sparse requests without dense grids."""
+    extent = 2**62
+    coords = np.array(coordinates, dtype=np.intp)
+    grid = ChunkGrid.from_sizes((extent,), (chunk_size,))
+    (dimension,) = grid._dimensions
+    expected_chunks = sorted({c // chunk_size for c in coordinates})
+    for indexer in (
+        CoordinateIndexer((coords,), (extent,), grid),
+        IntArrayDimIndexer(coords, extent, dimension),
+    ):
+        reconstructed = np.empty_like(coords)
+        covered = np.zeros(coords.shape, dtype=np.intp)
+        visited = []
+        for projection in indexer:
+            if isinstance(indexer, CoordinateIndexer):
+                chunk = projection.chunk_coords[0]
+                selection = projection.chunk_selection[0]
+                output = projection.out_selection
+            else:
+                chunk = projection.dim_chunk_ix
+                selection = projection.dim_chunk_sel
+                output = projection.dim_out_sel
+            visited.append(chunk)
+            reconstructed[output] = selection + chunk * chunk_size
+            covered[output] += 1
+        assert visited == expected_chunks
+        assert_array_equal(reconstructed, coords)
+        assert_array_equal(covered, np.ones_like(coords))
+        assert len(indexer.chunk_run_ends) == len(expected_chunks)

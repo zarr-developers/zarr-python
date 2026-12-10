@@ -1,106 +1,86 @@
 """Zarr v3 array metadata types."""
 
 from collections.abc import Mapping
-from typing import Literal, NotRequired
+from typing import Annotated, Final, Literal, NotRequired
 
+from annotated_types import Ge, MinLen
 from typing_extensions import TypedDict
 
 from zarr_metadata._common import JSONValue
-from zarr_metadata.v3._common import MetadataV3
+from zarr_metadata.v3._common import (
+    ZarrV3ChunkGridDeclaration,
+    ZarrV3ChunkKeyEncodingDeclaration,
+    ZarrV3CodecDeclaration,
+    ZarrV3DataTypeDeclaration,
+    ZarrV3ExtensionField,
+    ZarrV3StorageTransformerDeclaration,
+)
 
 
-class ExtensionFieldV3(TypedDict, extra_items=JSONValue):  # type: ignore[call-arg]
-    """
-    Required shape of any extension field on a v3 metadata document.
-
-    The Zarr v3 spec permits extra keys on array and group metadata
-    documents, provided each value is an object with a `must_understand`
-    boolean key. This TypedDict captures that constraint and is used as
-    the `extra_items=` parameter on `ArrayMetadataV3` and `GroupMetadataV3`.
-
-    `must_understand` is typed as `bool` rather than `Literal[False]` so
-    that applications which understand a particular extension can produce
-    or consume it with `must_understand: true` (signalling that readers
-    that don't recognize the extension MUST refuse to open the document).
-    The common case is still `false`, signalling that unknown readers may
-    safely ignore the field.
-
-    Spec interpretation: this type follows the original Zarr v3.0 reading
-    of the spec, under which any object with a `must_understand` key is a
-    valid extension field. The v3.1 spec rewrite added language requiring
-    extension fields to also include a `name: str` key (the "Extension
-    definition" form). Under the strict v3.1 reading, real-world extension
-    fields written by zarr-python and zarrs (notably `consolidated_metadata`,
-    which has no `name` field) are out of spec. The community consensus at
-    the time of writing is that this is a regression to be reverted; this
-    package models the v3.0 / pre-revert interpretation. See
-    https://github.com/zarr-developers/zarr-specs/issues/371 for the
-    ongoing discussion.
-    """
-
-    must_understand: bool
-
-
-class ArrayMetadataV3(TypedDict, extra_items=ExtensionFieldV3):  # type: ignore[call-arg]
+class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
     """
     Zarr v3 array metadata document (the `zarr.json` content for an array).
 
-    Extra keys are permitted if they conform to `ExtensionFieldV3`.
+    Extra keys may contain arbitrary JSON values. Each extension point is
+    annotated with the declaration alias of its kind. For example, `data_type` is
+    a `ZarrV3DataTypeDeclaration`, and each entry of `codecs` is a
+    `ZarrV3CodecDeclaration`. The alias describes the JSON of the declaration,
+    and it tells a scope which kind to read the declaration as.
 
     See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#array-metadata
     """
 
     zarr_format: Literal[3]
+    """The Zarr format version, `3`."""
     node_type: Literal["array"]
-    data_type: MetadataV3
-    shape: tuple[int, ...]
-    chunk_grid: MetadataV3
-    chunk_key_encoding: MetadataV3
+    """The kind of node the document describes, `"array"`."""
+    data_type: ZarrV3DataTypeDeclaration
+    """The data type of the array's elements, e.g. `"float64"`."""
+    shape: tuple[Annotated[int, Ge(0)], ...]
+    """The length of each dimension of the array."""
+    chunk_grid: ZarrV3ChunkGridDeclaration
+    """How the array is divided into chunks, e.g. a `"regular"` grid of one chunk shape."""
+    chunk_key_encoding: ZarrV3ChunkKeyEncodingDeclaration
+    """How a chunk's grid coordinates become its key in the store."""
     fill_value: JSONValue
-    codecs: tuple[MetadataV3, ...]
-    attributes: NotRequired[Mapping[str, JSONValue]]
-    storage_transformers: NotRequired[tuple[MetadataV3, ...]]
-    dimension_names: NotRequired[tuple[str | None, ...]]
+    """The value of an element in a chunk that was never written.
 
-
-class ArrayMetadataV3Partial(TypedDict, total=False, extra_items=ExtensionFieldV3):  # type: ignore[call-arg]
+    Which JSON values it may take depends on `data_type`.
     """
-    Partial form of `ArrayMetadataV3`: every field is `NotRequired`.
+    codecs: Annotated[tuple[ZarrV3CodecDeclaration, ...], MinLen(1)]
+    """The codecs that encode each chunk, in encoding order.
 
-    Field annotations and `extra_items=` mirror `ArrayMetadataV3` exactly.
-    The only difference is `total=False`, which makes every key optional
-    at the type level.
+    Zero or more array -> array codecs, then exactly one array -> bytes codec,
+    then zero or more bytes -> bytes codecs, so the list is never empty
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L974-L983).
+    """
+    attributes: NotRequired[Mapping[str, JSONValue]]
+    """User attributes: arbitrary JSON values by string key."""
+    storage_transformers: NotRequired[tuple[ZarrV3StorageTransformerDeclaration, ...]]
+    """The storage transformers between the array and its store.
 
-    Use this when typing dicts that intentionally hold a subset of a complete
-    v3 array metadata document — e.g. test fixtures that override only a few
-    fields of a base template, or callers that build a fragment to be merged
-    into a complete document elsewhere.
+    Absent means none, as does an empty list.
+    """
+    dimension_names: NotRequired[tuple[str | None, ...]]
+    """A name for each dimension, `null` for an unnamed one.
 
-    The `NotRequired[...]` wrappers on `attributes`, `storage_transformers`,
-    and `dimension_names` are intentional: keeping them preserves byte-identical
-    `__annotations__` with `ArrayMetadataV3` so the `==` check in
-    `tests/test_partial_equivalence.py` passes without special-casing those
-    fields (PEP 655 explicitly permits `NotRequired` inside `total=False`).
-
-    Drift between this type and `ArrayMetadataV3` is prevented by
-    `tests/test_partial_equivalence.py`.
+    As long as `shape`; absent means every dimension is unnamed.
     """
 
-    zarr_format: Literal[3]
-    node_type: Literal["array"]
-    data_type: MetadataV3
-    shape: tuple[int, ...]
-    chunk_grid: MetadataV3
-    chunk_key_encoding: MetadataV3
-    fill_value: JSONValue
-    codecs: tuple[MetadataV3, ...]
-    attributes: NotRequired[Mapping[str, JSONValue]]
-    storage_transformers: NotRequired[tuple[MetadataV3, ...]]
-    dimension_names: NotRequired[tuple[str | None, ...]]
+
+ZarrV3ArrayMetadataStoreKey = Literal["zarr.json"]
+"""Literal type of the store key holding a v3 array's metadata document."""
+
+ZARR_V3_ARRAY_METADATA_STORE_KEY: Final[ZarrV3ArrayMetadataStoreKey] = "zarr.json"
+"""The store key a v3 array's metadata document is persisted under.
+
+v3 uses one key for both node types; the document's `node_type` field
+distinguishes an array from a group.
+"""
 
 
 __all__ = [
-    "ArrayMetadataV3",
-    "ArrayMetadataV3Partial",
-    "ExtensionFieldV3",
+    "ZARR_V3_ARRAY_METADATA_STORE_KEY",
+    "ZarrV3ArrayMetadataJSON",
+    "ZarrV3ArrayMetadataStoreKey",
 ]
