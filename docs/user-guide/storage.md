@@ -223,8 +223,54 @@ store = zarr.storage.FsspecStore(fs, path='noaa-nwm-retro-v2-zarr-pds', read_onl
 print(store)
 ```
 
-When using an S3-compatible service other than AWS, pass the service endpoint to the
-filesystem via `client_kwargs={'endpoint_url': 'https://...'}`.
+#### Authentication
+
+The examples above use anonymous access (`anon=True`) to a public bucket. To read from or write
+to a private bucket, pass your credentials through `storage_options`. These options go to the
+fsspec filesystem that the URL's scheme selects ([`s3fs.S3FileSystem`](https://s3fs.readthedocs.io/en/latest/api.html#s3fs.core.S3FileSystem)
+for `s3://`), so the accepted keys are that filesystem's arguments. For S3 the usual ones are
+`key`, `secret` and `token`:
+
+```python exec="false" reason="requires private S3 credentials not available in the docs build environment"
+store = zarr.storage.FsspecStore.from_url(
+    's3://my-private-bucket/path',
+    storage_options={
+        'key': '<ACCESS_KEY_ID>',
+        'secret': '<SECRET_ACCESS_KEY>',
+        # 'token': '<SESSION_TOKEN>',  # only for temporary credentials
+    },
+)
+group = zarr.open_group(store=store, mode='r')
+```
+
+If you leave the credentials out, s3fs looks for them where other AWS tools do: the
+environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the shared credentials
+file `~/.aws/credentials`, or an instance or role profile.
+
+#### S3-compatible services
+
+For an S3-compatible service other than AWS, such as [MinIO](https://min.io/), keep the
+`s3://` URL that names the bucket, and pass the service's address as `endpoint_url`:
+
+```python exec="false" reason="requires a running S3-compatible server not available in the docs build environment"
+store = zarr.storage.FsspecStore.from_url(
+    's3://my-bucket/path',
+    storage_options={
+        'key': '<ACCESS_KEY_ID>',
+        'secret': '<SECRET_ACCESS_KEY>',
+        'endpoint_url': 'http://localhost:9000',
+    },
+)
+```
+
+!!! note
+    Use the bucket's `s3://` URL, not the server's `http://` address. An `http://` or
+    `https://` URL selects fsspec's HTTP filesystem, which passes `storage_options` it does
+    not recognize to each HTTP request, and the request fails with
+    `TypeError: ClientSession._request() got an unexpected keyword argument 'key'`.
+    Credentials also belong at the top level of `storage_options`: placed inside
+    `client_kwargs`, which s3fs passes to the aiobotocore client, they fail with
+    `TypeError: AioSession._create_client() got an unexpected keyword argument 'key'`.
 
 ### Memory Store
 

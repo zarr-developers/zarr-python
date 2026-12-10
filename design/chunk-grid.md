@@ -303,7 +303,7 @@ RLE compression is used when serializing: runs of identical sizes become `[value
 
 For a single-element `chunk_shapes` tuple like `(10,)`, `RectilinearChunkGridMetadata.to_dict()` serializes it as a bare integer `10`. Per the rectilinear spec, a bare integer is repeated until the sum >= extent, preserving the full codec buffer size for boundary chunks.
 
-**Zero-extent handling:** Regular grids serialize zero-extent dimensions without issue (the format encodes only `chunk_shape`, no edges). Rectilinear grids cannot represent zero-extent dimensions because the spec requires at least one positive-integer edge length per axis.
+**Zero-extent handling:** Regular grids serialize zero-extent dimensions without issue (the format encodes only `chunk_shape`, no edges). Rectilinear grids store a zero-extent dimension with positive edge lengths: the spec requires every edge length to be at least 1, and the array form to list at least one edge length even for an axis of length 0. Those edges describe the chunks the dimension will grow into on `resize` or `append`; while the extent is 0 the dimension has zero chunks.
 
 #### read_chunk_sizes / write_chunk_sizes
 
@@ -321,6 +321,8 @@ The `read_chunk_sizes` and `write_chunk_sizes` properties provide universal acce
 >>> arr.write_chunk_sizes
 ((10, 20, 30), (50, 50))
 ```
+
+One exception to the dask convention: a zero-length dimension reports `()`, where dask uses `(0,)`. That dimension has zero chunks, which matches `nchunks` and `cdata_shape`: a regular grid has ceil(0 / chunk length) = 0 chunks along it (regular grid spec), the rectilinear spec says an integer edge length on an axis of length 0 declares zero chunks, and for the rectilinear array form zarr-python counts only the chunks that overlap the extent. No chunk has length 0. Callers handing these sizes to dask convert `()` to `(0,)` at that boundary.
 
 The underlying `ChunkGrid.chunk_sizes` property (on the grid, not the array) returns the same as `write_chunk_sizes`.
 
@@ -464,7 +466,7 @@ Note: the *dimension* types (`FixedDimension`, `VaryingDimension`) do use a `Dim
 The resolution:
 - `.chunks` is retained for regular grids (returns `tuple[int, ...]` as before)
 - `.chunks` raises `NotImplementedError` for rectilinear grids with a message pointing to `.read_chunk_sizes`/`.write_chunk_sizes`
-- `.read_chunk_sizes` and `.write_chunk_sizes` return `tuple[tuple[int, ...], ...]` (dask convention) for all grids
+- `.read_chunk_sizes` and `.write_chunk_sizes` return `tuple[tuple[int, ...], ...]` (dask convention, except that a zero-length dimension reports `()`) for all grids
 
 @maxrjones noted in review that deprecating `.chunks` for regular grids was not desirable. The current branch does not deprecate it.
 
