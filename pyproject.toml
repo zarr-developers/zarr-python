@@ -111,17 +111,17 @@ homepage = "https://github.com/zarr-developers/zarr-python"
 # pins deliberately, e.g. via dependabot or `uv lock --upgrade`.
 [dependency-groups]
 test = [
-    "coverage==7.17.5",
+    "coverage==7.18.0",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "numpydoc==1.11.0",
-    "hypothesis==6.170.17",
+    "hypothesis==6.170.27",
     "pytest-reportlog==1.0.0",
     "pytest-xdist==3.8.0",
     "pytest-benchmark==5.3.1",
     "pytest-codspeed==5.0.4",
-    "uv==0.13.10",
+    "uv==0.13.12",
 ]
 remote-tests = [
     {include-group = "test"},
@@ -151,7 +151,7 @@ docs = [
     # Optional dependencies to run examples
     "numcodecs[msgpack]",
     "s3fs>=2023.10.0",
-    "astroid==4.3.4",
+    "astroid==4.4.1",
     "pytest==9.2.0",
 ]
 dev = [
