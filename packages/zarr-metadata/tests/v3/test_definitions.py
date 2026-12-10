@@ -7,10 +7,9 @@ import dataclasses
 import math
 import pickle
 import re
-from collections.abc import (
-    Mapping,
-)
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Final, NotRequired, cast
 
 import pytest
@@ -34,7 +33,12 @@ from zarr_metadata.definition import (
     configuration_of,
     resolve,
 )
-from zarr_metadata.definition._definition import item_at, resolve_refined
+from zarr_metadata.definition._definition import (
+    item_at,
+    resolve_refined,
+    with_defaults,
+    without_defaults,
+)
 from zarr_metadata.model import (
     UNSET,
     ZarrV3ArrayMetadata,
@@ -1853,6 +1857,104 @@ def test_error_resolve_refuses_a_kind_of_the_other_format_whatever_the_declarati
     """`resolve` with a kind of one format and a scope of the other raises one `TypeError`, before it reads the declaration. So the message is the same for a declaration with a name that a scope could look up and for a value with no name."""
     with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
         resolve(declaration, kind, context)
+
+
+@pytest.mark.parametrize(
+    ("canonical", "configuration", "expected"),
+    [
+        (without_defaults(checksum=False), {"level": 3, "checksum": False}, {"level": 3}),
+        (without_defaults(checksum=False), {"level": 3, "checksum": True}, None),
+        (without_defaults(checksum=False), {"level": 3}, None),
+        (without_defaults(checksum=False), {"level": 3, "checksum": 0}, None),
+        (without_defaults(a="x", b=None), {"a": "x", "b": None, "c": 1}, {"c": 1}),
+        (without_defaults(a=1), {"a": 1.0}, None),
+    ],
+    ids=[
+        "drops-the-default",
+        "keeps-another-value",
+        "keeps-absent",
+        "zero-is-not-false",
+        "drops-each-default",
+        "an-integer-is-not-a-float",
+    ],
+)
+def test_without_defaults_drops_each_member_written_with_its_default(
+    canonical: Callable[[Mapping[str, JSONValue]], Mapping[str, JSONValue]],
+    configuration: dict[str, JSONValue],
+    expected: dict[str, JSONValue] | None,
+) -> None:
+    """`without_defaults` removes each member written with the value its absence means, and leaves every other member as written. It compares a value as JSON, so `0` is not `False` and `1.0` is not `1`. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither. `expected` is None where the configuration is already canonical."""
+    before = copy.deepcopy(configuration)
+    for given in (configuration, MappingProxyType(configuration)):
+        assert dict(canonical(given)) == (configuration if expected is None else expected)
+        assert configuration == before
+
+
+@pytest.mark.parametrize(
+    ("canonical", "configuration", "expected"),
+    [
+        (with_defaults(level=1), {}, {"level": 1}),
+        (with_defaults(level=1), {"level": 5}, {"level": 5}),
+        (with_defaults(level=0, preset=None), {"level": 2}, {"level": 2, "preset": None}),
+        (with_defaults(level=0, preset=None), {"level": 2, "preset": 1, "x": 0}, None),
+        (
+            with_defaults(level=0, preset=None),
+            {"x": 0, "preset": 1, "level": 2},
+            {"level": 2, "preset": 1, "x": 0},
+        ),
+    ],
+    ids=[
+        "writes-the-default",
+        "keeps-a-written-value",
+        "writes-each-absent-default",
+        "returns-what-is-already-canonical",
+        "orders-the-members",
+    ],
+)
+def test_with_defaults_writes_each_absent_member_with_its_default(
+    canonical: Callable[[Mapping[str, JSONValue]], Mapping[str, JSONValue]],
+    configuration: dict[str, JSONValue],
+    expected: dict[str, JSONValue] | None,
+) -> None:
+    """`with_defaults` writes each absent member with the value its absence means, and leaves every written member as written. The members with a default come first, in the order of the defaults. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither. `expected` is None where the configuration is already canonical: it is then returned as it is, which tells the caller that nothing was written."""
+    before = copy.deepcopy(configuration)
+    for given in (configuration, MappingProxyType(configuration)):
+        found = canonical(given)
+        if expected is None:
+            assert found is given
+        else:
+            assert dict(found) == expected
+            assert list(found) == list(expected)
+        assert configuration == before
+
+
+def test_declared_defaults_are_values() -> None:
+    """Two canonical forms built from the same defaults, given in the same order, are equal and hash equal, so two definitions that hold them are the same definition. The order counts because `with_defaults` writes the members in it, so equal forms write a configuration the same way. They survive a pickle, a copy, and `dataclasses.replace`, which keeps the form in step with its new defaults. A canonical form that drops defaults is not one that writes them, and `0` and `False` are two defaults."""
+    assert without_defaults(a=0, b="x") == without_defaults(a=0, b="x")
+    assert hash(without_defaults(a=0, b="x")) == hash(without_defaults(a=0, b="x"))
+    assert without_defaults(a=0) != without_defaults(a=False)
+    assert without_defaults(a=0) != with_defaults(a=0)
+    assert with_defaults(a=1, b=2) != with_defaults(b=2, a=1)
+    assert list(with_defaults(b=2, a=1)({"c": 0, "a": 5})) == ["b", "a", "c"]
+    for canonical in (without_defaults(a=0, b="x"), with_defaults(a=None)):
+        for again in (pickle.loads(pickle.dumps(canonical)), copy.deepcopy(canonical)):
+            assert again == canonical
+            assert hash(again) == hash(canonical)
+    replaced = dataclasses.replace(cast("Any", without_defaults(a=0)), defaults=(("a", 1),))
+    assert replaced == without_defaults(a=1)
+    assert replaced({"a": 1}) == {}
+
+
+@pytest.mark.parametrize("build", [without_defaults, with_defaults])
+def test_error_a_declared_default_that_is_not_a_scalar_is_refused(
+    build: Callable[..., object],
+) -> None:
+    """A default is a string, a number, a boolean or null. Any other value raises `TypeError` where the definition is written, because a default that is a list or an object could be changed after the definition is built. The value checks its own defaults, so `dataclasses.replace` raises the same error."""
+    refused = r"takes a string, a number, a boolean or null for 'a', got \[1\]"
+    with pytest.raises(TypeError, match=refused):
+        build(a=cast("Any", [1]))
+    with pytest.raises(TypeError, match=refused):
+        dataclasses.replace(cast("Any", build(a=0)), defaults=(("a", [1]),))
 
 
 @pytest.mark.parametrize(

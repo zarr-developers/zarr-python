@@ -623,9 +623,25 @@ _V2_DTYPE_AND_FILL: Final = st.sampled_from(
         ("|b1", False),
         ("<c8", [0, 1.0]),
         ("<c8", [0.0, 1]),
+        ("<f4", 0.1),
+        ("<f4", 0.10000000149011612),
+        ("<f4", 0.2),
+        ("|S3", "YQ=="),
+        ("|S3", "YQAA"),
+        ("|S3", "Yg=="),
+        ("|V2", "AAA="),
+        ("|V2", "AAB="),
+        ("<U2", "ab"),
+        ("<U2", "abc"),
+        ("<U2", "b"),
+        ("<M8[us]", 0),
+        ("<M8[μs]", 0),
+        ("<M8[ms]", 0),
+        ("<m8[us]", "NaT"),
+        ("<m8[μs]", -(2**63)),
     ]
 )
-"""Dtypes and fill values, with spellings of one value in several ways: a one-byte dtype with and without byte order, and a float fill value as an integer, a float, or past the largest float of its width."""
+"""Dtypes and fill values, with spellings of one value in several ways: a one-byte dtype with and without byte order, a time dtype with either spelling of microseconds, a float fill value as an integer, a float, a float64 that the dtype's width rounds, or a number past the largest float of that width, a byte string with and without its padding, two base64 spellings of the same bytes, a string cut to the dtype's size, and not-a-time by name or as ticks."""
 
 _V2_COMPRESSORS: Final = st.sampled_from(
     [
@@ -666,14 +682,33 @@ def _v2_array_documents(draw: st.DrawFn) -> dict[str, Any]:
     return document
 
 
-_ONE_BYTE_ORDERS: Final = {"|i1": "<i1", "<i1": "|i1", "|u1": ">u1", "|b1": "<b1"}
-"""Another spelling of each one-byte dtype, whose byte order says nothing."""
+_SAME_DTYPES: Final = {
+    "|i1": "<i1",
+    "<i1": "|i1",
+    "|u1": ">u1",
+    "|b1": "<b1",
+    "<M8[us]": "<M8[μs]",
+    "<M8[μs]": "<M8[us]",
+    "<m8[us]": "<m8[μs]",
+    "<m8[μs]": "<m8[us]",
+}
+"""Another spelling of a dtype: a one-byte dtype with another byte order, which says nothing, and a time dtype with the other spelling of microseconds."""
 
 _SAME_FILL_VALUES: Final[dict[tuple[str, object], object]] = {
     ("<f4", 1e39): "Infinity",
     ("<f4", "Infinity"): 1e39,
+    ("<f4", 0.1): 0.10000000149011612,
+    ("<f4", 0.10000000149011612): 0.1,
+    ("|S3", "YQ=="): "YQAA",
+    ("|S3", "YQAA"): "YQ==",
+    ("|V2", "AAA="): "AAB=",
+    ("|V2", "AAB="): "AAA=",
+    ("<U2", "ab"): "abc",
+    ("<U2", "abc"): "ab",
+    ("<m8[us]", "NaT"): -(2**63),
+    ("<m8[μs]", -(2**63)): "NaT",
 }
-"""Another spelling of a fill value, by dtype: a float past the largest `float32` reads as the infinity it rounds to."""
+"""Another spelling of a fill value, by dtype, as NumPy stores it: a float past the largest `float32` is the infinity it rounds to, a float64 is the `float32` nearest it, a byte string is padded with null bytes, base64 that differs only in its unused bits holds the same bytes, a string is cut to the dtype's size, and not-a-time is the smallest int64."""
 
 
 def _respelled(document: dict[str, Any], data: st.DataObject) -> dict[str, Any]:
@@ -681,7 +716,7 @@ def _respelled(document: dict[str, Any], data: st.DataObject) -> dict[str, Any]:
     variant = dict(document)
     dtype: str = document["dtype"]
     if data.draw(st.booleans()):
-        variant["dtype"] = _ONE_BYTE_ORDERS.get(dtype, dtype)
+        variant["dtype"] = _SAME_DTYPES.get(dtype, dtype)
     for member, unsaid in (("dimension_separator", "."), ("attributes", {})):
         if data.draw(st.booleans()) and variant.get(member, unsaid) == unsaid:
             # Write the member that says what its absence says, or leave it out.
@@ -697,14 +732,37 @@ def _respelled(document: dict[str, Any], data: st.DataObject) -> dict[str, Any]:
             else {**compressor, "checksum": False}
         )
     fill_value = variant["fill_value"]
-    if data.draw(st.booleans()) and dtype[1] in "fc":
+    if data.draw(st.booleans()):
         if isinstance(fill_value, list):
             variant["fill_value"] = [float(part) for part in fill_value]
-        elif type(fill_value) is int:
+        elif type(fill_value) is int and dtype[1] == "f":
             variant["fill_value"] = float(fill_value)
         else:
             variant["fill_value"] = _SAME_FILL_VALUES.get((dtype, fill_value), fill_value)
     return variant
+
+
+@pytest.mark.parametrize(
+    ("dtype", "fill_value", "same_dtype", "same_fill_value"),
+    [
+        *((dtype, None, same, None) for dtype, same in _SAME_DTYPES.items()),
+        *((dtype, fill, dtype, same) for (dtype, fill), same in _SAME_FILL_VALUES.items()),
+    ],
+)
+def test_each_v2_spelling_of_one_dtype_or_fill_value_canonicalizes_to_one_document(
+    dtype: str, fill_value: object, same_dtype: str, same_fill_value: object
+) -> None:
+    """Each pair of spellings that the property test below may draw is one array: the two models are equal, give one canonical document, and that document reads back as the same model. The property test draws a pair only now and then, so this checks every pair each time."""
+    documents = [
+        {**_V2_ARRAY, "filters": None, "dtype": each_dtype, "fill_value": each_fill}
+        for each_dtype, each_fill in ((dtype, fill_value), (same_dtype, same_fill_value))
+    ]
+    models = [ZarrV2ArrayMetadata.from_json(each, context=_V2_CONTEXT) for each in documents]
+    assert models[0] == models[1]
+    assert hash(models[0]) == hash(models[1])
+    texts = [json_text(_json_of(model.canonicalize())) for model in models]
+    assert texts[0] == texts[1]
+    assert ZarrV2ArrayMetadata.from_json(json.loads(texts[0]), context=_V2_CONTEXT) == models[0]
 
 
 @given(data=st.data())

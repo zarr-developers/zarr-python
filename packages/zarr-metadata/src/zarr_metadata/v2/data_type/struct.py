@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import math
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from zarr_metadata._json import ValidationProblem
+from zarr_metadata._numpy import base64_respelled, base64_spelling
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import AcceptedDeclaration
 from zarr_metadata.v2._definition import STRUCT_NAME, ZarrV2DataTypeDefinition, item_bytes
@@ -50,7 +50,14 @@ def _fill_value_rules(
 def _fill_value_default(configuration: ZarrV2StructConfiguration, nested: Nested) -> str | UNSET:
     """Return one record of null bytes, in base64. `UNSET` when the size of a field is not known."""
     size = _record_size(configuration, nested)
-    return UNSET if size is None else base64.b64encode(bytes(size)).decode("ascii")
+    return UNSET if size is None else base64_spelling(bytes(size))
+
+
+def _fill_value_canonical(
+    configuration: ZarrV2StructConfiguration, nested: Nested, value: ZarrV2Base64FillValue
+) -> ZarrV2Base64FillValue:
+    """Return the record's bytes in base64 again, so `"QR=="` and `"QQ=="`, which decode to the same byte, are one value. zarr-python 2 writes this spelling."""
+    return None if value is None else base64_respelled(value)
 
 
 def _record_size(configuration: ZarrV2StructConfiguration, nested: Nested) -> int | None:
@@ -84,7 +91,8 @@ STRUCT_DATA_TYPE_V2: Final = ZarrV2DataTypeDefinition(
     fill_value=ZarrV2Base64FillValue,
     fill_value_default=_fill_value_default,
     fill_value_rules=_fill_value_rules,
+    fill_value_canonical=_fill_value_canonical,
 )
-"""A structured type: an array of field records. The fill value is base64 of one record (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L191-L193)."""
+"""A structured type: an array of field records. The fill value is base64 of one record (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L192-L194)."""
 
 __all__ = ["STRUCT_DATA_TYPE_V2", "ZarrV2StructConfiguration", "ZarrV2StructRecord"]

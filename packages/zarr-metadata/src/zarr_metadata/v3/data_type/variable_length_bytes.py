@@ -13,6 +13,7 @@ import base64
 from typing import Final
 
 from zarr_metadata._common import EmptyConfiguration
+from zarr_metadata._numpy import base64_spelling
 from zarr_metadata.definition._definition import ConstantFillValue, Nested
 from zarr_metadata.v3._definition import DataTypeDefinition, variable_length
 from zarr_metadata.v3._types.data_type import (
@@ -20,11 +21,7 @@ from zarr_metadata.v3._types.data_type import (
     VariableLengthBytesDataTypeName,
     VariableLengthBytesFillValue,
 )
-from zarr_metadata.v3.data_type._byte import (
-    base64_fill_value_rules,
-    base64_spelling,
-    vlen_bytes_codec,
-)
+from zarr_metadata.v3.data_type._byte import base64_fill_value_rules, vlen_bytes_codec
 
 
 def _fill_value_canonical(

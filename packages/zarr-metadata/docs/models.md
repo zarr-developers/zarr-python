@@ -231,6 +231,15 @@ These are each declaration, and the fill value read against its data type.
   are two codecs. `codec_for_chunk` writes a codec in the spelling that
   is compared, as JSON, which `canonical_of` cannot give, since it reads
   the codec alone.
+- A `cast_value` codec with a `rounding` of `nearest-even` is the same
+  codec without one, because an absent `rounding`
+  [means `nearest-even`](https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/cast_value/README.md?plain=1#L73).
+- A `numpy.datetime64` or `numpy.timedelta64` with a unit of `μs` is the
+  same data type with a unit of `us`. The spec of
+  [`numpy.datetime64`](https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.datetime64/README.md?plain=1#L87-L88)
+  and the spec of
+  [`numpy.timedelta64`](https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.timedelta64/README.md?plain=1#L90-L91)
+  both say the two are equivalent.
 
 A v2 document's
 [dtype](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#data-type-encoding),
@@ -248,6 +257,13 @@ codecs and fill value are compared the same way:
   data. In v3, the
   [blosc spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/blosc/index.html#configuration-parameters)
   says `noshuffle` ignores `typesize`.
+- A v2 fill value is compared as the value NumPy stores for the dtype,
+  because the v2 spec gives the dtype as a NumPy typestr. So for `<f4`,
+  `0.1` equals `0.10000000149011612`. For `|S3`, `"YQ=="` equals
+  `"YQAA"`, which only adds padding. For `<U2`, `"abc"` equals `"ab"`,
+  because an item of a NumPy array holds no more than its size. This
+  differs from v3, where `fixed_length_utf32` refuses a string that is
+  too long.
 - A v2 node with no `.zattrs` equals one with an empty `.zattrs`. The
   [v2 spec](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#attributes)
   says the key "does not have to be present, and if it is absent the
@@ -324,8 +340,10 @@ The canonical document is written from the same parts that `==` compares:
   of `true`. An extra field keeps its `must_understand` as written.
 
 A v2 codec is written with each numcodecs default it leaves out, as its
-definition's `canonical` writes it. So a canonical v2 document can be
-longer than the one it came from.
+definition's `canonical` writes it. A v2 float fill value is written as
+the float64 that equals the value the dtype stores, as zarr-python 2
+writes it: for `<f4`, `0.1` becomes `0.10000000149011612`. So a canonical
+v2 document can be longer than the one it came from.
 
 The order of the members of an object is not part of the spelling, because
 JSON gives it no meaning. Two equal models can give canonical documents

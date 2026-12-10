@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from zarr_metadata._json import ValidationProblem, shown
-from zarr_metadata._numpy import NUMPY_TIME_UNITS, base64_bytes
+from zarr_metadata._json import ValidationProblem
+from zarr_metadata._numpy import NUMPY_TIME_UNITS, base64_decoded, base64_problems
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -141,16 +140,12 @@ def sized_base64_rules(
     """Check that a fill value that is not null is standard-alphabet base64 of exactly `size` bytes, or of at most `size` bytes when `exact` is False. Any size passes when `size` is None, which happens only when the item size is unknown."""
     if value is None:
         return
-    try:
-        base64_bytes(value)
-    except ValueError:
-        yield ValidationProblem(
-            (), f"expected standard-alphabet base64, got {shown(value)}", "invalid_value"
-        )
+    held = base64_decoded(value)
+    if held is None:
+        yield from base64_problems(value)
         return
     if size is None:
         return
-    held = base64.b64decode(value)
     if (len(held) != size) if exact else (len(held) > size):
         bound = "" if exact else "at most "
         yield ValidationProblem(
