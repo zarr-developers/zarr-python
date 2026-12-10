@@ -439,6 +439,21 @@ def test_pickle_codec_read_enabled_via_env_var(
             arr[:]
 
 
+@ignore_pickle_deprecation
+@pytest.mark.usefixtures("allow_numcodecs_unpickle")
+def test_pickle_codec_read_with_non_bool_config_value_raises() -> None:
+    """
+    `config.set` does not validate values, so the opt-in must be the bool `True`: a truthy
+    string such as `"true"` does not enable the pickle codec.
+    """
+    arr = _pickle_compressed_array()
+    with (
+        config.set({"array.allow_unsafe_pickle_decode": "true"}),
+        pytest.raises(PickleCodecDisabledError),
+    ):
+        arr[:]
+
+
 def test_pickle_codec_env_var_that_is_not_a_bool_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     An environment value that does not parse to a bool is rejected when the configuration is

@@ -41,8 +41,11 @@ so environment variables can also select implementations for custom codec names.
 
 Config creation then validates the collected values against the schema and
 applies them to the defaults. Invalid values raise an error identifying the
-field, for example `ZARR_ARRAY__ORDER=Q`. Programmatic `config.set()` validates
-keys but continues to defer value validation to the setting's use site.
+field, for example `ZARR_ARRAY__ORDER=Q`. Environment variable values are parsed as
+Python literals, so a boolean setting must be spelled `True` or `False`:
+`ZARR_ARRAY__WRITE_EMPTY_CHUNKS=false` or `=1` raises an error when zarr is imported.
+Programmatic `config.set()` validates keys but continues to defer value validation
+to the setting's use site.
 
 The configuration can also be read from YAML files. Environment variables and
 YAML files are read by [`donfig`](https://donfig.readthedocs.io/), so zarr uses

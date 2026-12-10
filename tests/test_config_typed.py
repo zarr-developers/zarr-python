@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import inspect
 import os
 import pickle
+import re
 import threading
 import typing
 from concurrent.futures import ThreadPoolExecutor
@@ -888,6 +890,34 @@ def test_concurrent_permanent_sets_to_distinct_keys_all_survive() -> None:
 
     codecs = cfg.get("codecs")
     assert all(codecs.get(f"k{i}") == f"v{i}" for i in range(n))
+
+
+def _leaf_keys(tree: dict[str, object], prefix: str = "") -> set[str]:
+    """Return the dotted keys of every leaf in a nested config dict."""
+    keys: set[str] = set()
+    for name, value in tree.items():
+        key = f"{prefix}{name}"
+        if isinstance(value, dict):
+            keys |= _leaf_keys(value, prefix=f"{key}.")
+        else:
+            keys.add(key)
+    return keys
+
+
+def test_get_overloads_cover_every_schema_leaf() -> None:
+    """
+    Every leaf of the schema has a typed `ZarrConfigManager.get` overload, and every overload
+    names a leaf. The overloads are written by hand, so a new config key needs one.
+    """
+    tree = to_nested_dict(make_default_config())
+    del tree["codecs"]  # an open mapping of codec names, read through the fallback overload
+    overload_keys = set()
+    for overload in typing.get_overloads(ZarrConfigManager.get):
+        annotation = str(inspect.signature(overload).parameters["key"].annotation)
+        match = re.fullmatch(r"Literal\[[\'\"](.+)[\'\"]\]", annotation)
+        if match is not None:
+            overload_keys.add(match.group(1))
+    assert overload_keys == _leaf_keys(tree)
 
 
 # ---------------------------------------------------------------------------
