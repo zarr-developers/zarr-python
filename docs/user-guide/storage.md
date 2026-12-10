@@ -269,7 +269,7 @@ store = zarr.storage.FsspecStore.from_url(
     not recognize to each HTTP request, and the request fails with
     `TypeError: ClientSession._request() got an unexpected keyword argument 'key'`.
     Credentials also belong at the top level of `storage_options`: placed inside
-    `client_kwargs`, which s3fs passes to the botocore client, they fail with
+    `client_kwargs`, which s3fs passes to the aiobotocore client, they fail with
     `TypeError: AioSession._create_client() got an unexpected keyword argument 'key'`.
 
 ### Memory Store
