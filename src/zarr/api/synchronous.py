@@ -627,6 +627,7 @@ def create(
     attributes: dict[str, JSON] | None = None,
     # v3 only
     chunk_shape: ChunksLike | None = None,
+    shards: ShardsLike | None = None,
     chunk_key_encoding: (
         ChunkKeyEncoding
         | tuple[Literal["default"], Literal[".", "/"]]
@@ -730,6 +731,9 @@ def create(
     chunk_shape : ChunksLike, optional
         The shape of the Array's chunks (default is None).
         Zarr format 3 only. Zarr format 2 arrays should use `chunks` instead.
+    shards : ShardsLike, optional
+        The shape of the Array's shards (default is None, which means no sharding).
+        Zarr format 3 only.
     chunk_key_encoding : ChunkKeyEncoding, optional
         A specification of how the chunk keys are represented in storage.
         Zarr format 3 only. Zarr format 2 arrays should use `dimension_separator` instead.
@@ -811,6 +815,7 @@ def create(
                 meta_array=meta_array,
                 attributes=attributes,
                 chunk_shape=chunk_shape,
+                shards=shards,
                 chunk_key_encoding=chunk_key_encoding,
                 codecs=codecs,
                 dimension_names=dimension_names,
