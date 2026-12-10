@@ -288,6 +288,32 @@ def test_generic_filter_quantize() -> None:
     assert np.allclose(data, b[:, :], atol=0.001)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.dtype("float32"), "<f4"])
+def test_filter_numpy_dtype_config(dtype: Any) -> None:
+    """Numpy dtype objects in a codec config are written as dtype strings (gh-3165)."""
+    data = np.linspace(0, 10, 256, dtype="float32").reshape((16, 16))
+
+    a = create_array(
+        {},
+        shape=data.shape,
+        chunks=(16, 16),
+        dtype=data.dtype,
+        fill_value=0,
+        filters=[
+            _numcodecs.Quantize(digits=3, dtype=dtype),
+            _numcodecs.Delta(dtype=dtype, astype=dtype),
+        ],
+    )
+
+    a[:, :] = data.copy()
+    b = open_array(a.store, mode="r")
+    assert np.allclose(data, b[:, :], atol=0.001)
+    assert b.filters == (
+        _numcodecs.Quantize(digits=3, dtype="<f4"),
+        _numcodecs.Delta(dtype="<f4", astype="<f4"),
+    )
+
+
 def test_generic_filter_packbits() -> None:
     data = np.zeros((16, 16), dtype="bool")
     data[0:4, :] = True
