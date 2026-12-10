@@ -497,8 +497,12 @@ class ChunkGrid:
         """Per-dimension chunk sizes, including the final boundary chunk.
 
         Returns the actual data size of each chunk (clipped at the array
-        extent), matching the dask ``Array.chunks`` convention.  Works for
+        extent), matching the dask `Array.chunks` convention.  Works for
         both regular and rectilinear grids.
+
+        A zero-length dimension has zero chunks, so its tuple is empty
+        (`()`), where dask uses `(0,)`.  As in `grid_shape`, only chunks
+        that overlap the array extent are counted, and no chunk has length 0.
 
         Returns
         -------

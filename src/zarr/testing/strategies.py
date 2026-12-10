@@ -1001,7 +1001,8 @@ def block_indices(
     ``Array.blocks`` addresses (the shard grid when sharding is used). For
     example ``(3, 3, 3, 1)`` for a length-10 axis with a regular chunk size of 3,
     or the explicit edges of a rectilinear axis; ``nchunks`` for an axis is
-    ``len(chunk_sizes[axis])``.
+    ``len(chunk_sizes[axis])``. Zero-length axes (``()``, zero chunks) are not
+    supported, since they have no block to select.
 
     The array-space translation uses the cumulative sum of those sizes, matching
     ``BlockIndexer``'s use of ``dim_grid.chunk_offset``. Because the sizes are

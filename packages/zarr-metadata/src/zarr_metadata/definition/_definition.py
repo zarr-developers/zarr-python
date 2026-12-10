@@ -41,7 +41,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -173,6 +173,82 @@ class ConstantFillValue:
     def __hash__(self) -> int:
         """The hash of the value as written."""
         return hash(json_text(self.value))
+
+
+@dataclass(frozen=True, slots=True)
+class _Defaults:
+    """What an absent member of a configuration means, by key. It is a value and not a closure, as `ConstantFillValue` is. Two of the same class compare equal, and hash equal, when their defaults are written the same way and in the same order, so `0` and `False` are two defaults. Two equal values therefore give the same result for a configuration, down to the order of its members."""
+
+    defaults: tuple[tuple[str, JSONValue], ...] = field(compare=False)
+    texts: tuple[tuple[str, str], ...] = field(init=False)
+    """Each key with its default as JSON text, in the order of `defaults`. It is derived from `defaults` when the value is built, so it always agrees with them, and comparing, hashing or calling the value does not encode a default again."""
+
+    def __post_init__(self) -> None:
+        """Check that each default is a JSON scalar, and write it as JSON text. Raises `TypeError` for any other default, however the value is built."""
+        for key, value in self.defaults:
+            if not (value is None or type(value) in (str, int, float, bool)):
+                msg = (
+                    f"a declared default takes a string, a number, a boolean or null for "
+                    f"{key!r}, got {value!r}"
+                )
+                raise TypeError(msg)
+        texts = tuple((key, json_text(value)) for key, value in self.defaults)
+        object.__setattr__(self, "texts", texts)
+
+
+class _WithoutDefaults(_Defaults):
+    __slots__ = ()
+
+    def __call__(self, configuration: T) -> T:
+        """Return `configuration` without each member that is written with its default."""
+        written = cast("Mapping[str, JSONValue]", configuration)
+        redundant = [
+            key for key, text in self.texts if key in written and json_text(written[key]) == text
+        ]
+        if len(redundant) == 0:
+            return configuration
+        return cast("T", {key: value for key, value in written.items() if key not in redundant})
+
+
+class _WithDefaults(_Defaults):
+    __slots__ = ()
+
+    def __call__(self, configuration: T) -> T:
+        """Return `configuration` with each absent member written with its default. A configuration that already starts with every such member, in the order of the defaults, is returned as it is, so the caller can tell that nothing was written."""
+        written = cast("Mapping[str, JSONValue]", configuration)
+        if len(written) >= len(self.defaults) and all(
+            key == default for key, (default, _) in zip(written, self.defaults, strict=False)
+        ):
+            return configuration
+        return cast("T", {**dict(self.defaults), **written})
+
+
+def without_defaults(**defaults: JSONValue) -> Callable[[T], T]:
+    """Return a `canonical` that removes each member written with the value its absence means.
+
+    Each keyword names a member of the configuration and gives the value
+    that an absent member means. A configuration that writes that value
+    and one that leaves the member out describe the same thing, so the
+    canonical form leaves it out: `without_defaults(checksum=False)` reads
+    `{"level": 3, "checksum": False}` as `{"level": 3}`. A value is
+    compared as JSON, so `0` is not `False`. A default is a string, a
+    number, a boolean or null.
+    """
+    return _WithoutDefaults(tuple(defaults.items()))
+
+
+def with_defaults(**defaults: JSONValue) -> Callable[[T], T]:
+    """Return a `canonical` that writes each absent member with the value its absence means.
+
+    This is `without_defaults` the other way round, for a format whose
+    writers write every member: `with_defaults(level=1)` reads `{}` as
+    `{"level": 1}`. The members that have a default come first, in the
+    order the defaults are given, and then every other member as written.
+    A configuration that is already written that way is returned as it
+    is, and a `canonical` that returns what it received is not checked
+    again. A default is a string, a number, a boolean or null.
+    """
+    return _WithDefaults(tuple(defaults.items()))
 
 
 _DECLARATION_KINDS: Final[dict[TypeAliasType, type[Definition[Any]]]] = {}
@@ -2278,6 +2354,8 @@ __all__ = [
     "spelled_canonically",
     "typed_document",
     "unchanged",
+    "with_defaults",
     "with_problems",
+    "without_defaults",
     "written_json",
 ]
