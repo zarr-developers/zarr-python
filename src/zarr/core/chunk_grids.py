@@ -3,20 +3,29 @@ from __future__ import annotations
 import bisect
 import itertools
 import math
-import numbers
 import operator
 import warnings
 from dataclasses import dataclass, field
 from functools import reduce
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeGuard, cast, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Literal,
+    NamedTuple,
+    Protocol,
+    SupportsIndex,
+    cast,
+    runtime_checkable,
+)
 
 import numpy as np
 import numpy.typing as npt
+from typing_extensions import TypeIs
 
 import zarr
 from zarr.core.common import (
     ShapeLike,
-    ceildiv,
+    ceildiv_int,
     parse_shapelike,
 )
 from zarr.errors import ZarrUserWarning
@@ -25,7 +34,15 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
 
     from zarr.core.array import ShardsLike
+    from zarr.core.common import ChunksLike
     from zarr.core.metadata import ArrayMetadata
+
+SHARDED_INNER_CHUNK_MAX_BYTES: int = 1048576
+"""Target ceiling in bytes for the auto-chunking heuristic when sharding is active (1 MiB).
+
+Applied when `chunks` is left to auto-chunking (`None` or `"auto"`) and `shards`
+is not `None`. Explicit chunk sizes are not affected by this value.
+"""
 
 
 @dataclass(frozen=True)
@@ -33,20 +50,17 @@ class FixedDimension:
     """Uniform chunk size. Boundary chunks contain less data but are
     encoded at full size by the codec pipeline."""
 
-    size: int  # chunk edge length (>= 0)
-    extent: int  # array dimension length
+    size: int  # chunk edge length (>= 1)
+    extent: int  # array dimension length (>= 0)
     nchunks: int = field(init=False, repr=False)
     ngridcells: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if self.size < 0:
-            raise ValueError(f"FixedDimension size must be >= 0, got {self.size}")
+        if self.size < 1:
+            raise ValueError(f"FixedDimension size must be >= 1, got {self.size}")
         if self.extent < 0:
             raise ValueError(f"FixedDimension extent must be >= 0, got {self.extent}")
-        if self.size == 0:
-            n = 0
-        else:
-            n = ceildiv(self.extent, self.size)
+        n = ceildiv_int(self.extent, self.size)
         object.__setattr__(self, "nchunks", n)
         object.__setattr__(self, "ngridcells", n)
 
@@ -55,8 +69,6 @@ class FixedDimension:
             raise IndexError(f"Negative index {idx} is not allowed")
         if idx >= self.extent:
             raise IndexError(f"Index {idx} is out of bounds for extent {self.extent}")
-        if self.size == 0:
-            return 0
         return idx // self.size
 
     def chunk_offset(self, chunk_ix: int) -> int:
@@ -81,8 +93,6 @@ class FixedDimension:
         Does not validate *chunk_ix* — callers must ensure it is in
         ``[0, nchunks)``. Use ``ChunkGrid.__getitem__`` for safe access.
         """
-        if self.size == 0:
-            return 0
         return max(0, min(self.size, self.extent - chunk_ix * self.size))
 
     @property
@@ -96,8 +106,6 @@ class FixedDimension:
         return (self.size,)
 
     def indices_to_chunks(self, indices: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]:
-        if self.size == 0:
-            return np.zeros_like(indices)
         return indices // self.size
 
     def with_extent(self, new_extent: int) -> FixedDimension:
@@ -300,23 +308,77 @@ class ChunkSpec:
 # list of ints (explicit edges), or mixed RLE (e.g. [[10, 3], 5]).
 
 
-def _is_rectilinear_chunks(chunks: Any) -> TypeGuard[Sequence[Sequence[int]]]:
-    """Check if chunks is a nested sequence (e.g. [[10, 20], [5, 5]]).
+def _is_auto(spec: object) -> TypeIs[Literal["auto"]]:
+    """Check whether a chunk or shard specification is the ``"auto"`` sentinel.
 
-    Returns True for inputs like [[10, 20], [5, 5]] or [(10, 20), (5, 5)].
-    Returns False for flat sequences like (10, 10) or [10, 10].
+    Specifications may be numpy arrays, whose ``==`` against a string is
+    elementwise and cannot be used in a boolean context, so the string check
+    must be guarded by ``isinstance``.
     """
-    if isinstance(chunks, (str, int, ChunkGrid)):
-        return False
-    if not hasattr(chunks, "__iter__"):
-        return False
+    return isinstance(spec, str) and spec == "auto"
+
+
+def _is_keep(spec: object) -> TypeIs[Literal["keep"]]:
+    """Check whether a chunk or shard specification is the ``"keep"`` sentinel.
+
+    See `_is_auto` for why this is not a bare ``==`` comparison.
+    """
+    return isinstance(spec, str) and spec == "keep"
+
+
+def _chunk_int(value: object) -> int | None:
+    """Return `value` as an `int` if it is an integer chunk size, else `None`.
+
+    This is the chunk normalizer's one integer test. An integer is anything
+    Python's integer protocol (`__index__`) accepts: `int`, numpy integer
+    scalars and 0-d integer arrays. Floats and arrays with dimensions are not
+    integers, nor are numpy booleans; a Python `bool` is an `int`, read as 0 or 1.
+    """
+    if getattr(value, "dtype", None) == np.bool_:
+        # NumPy before 2.3 still takes a NumPy boolean as an index, with a DeprecationWarning.
+        return None
     try:
-        first_elem = next(iter(chunks), None)
-        if first_elem is None:
+        return operator.index(cast("SupportsIndex", value))
+    except TypeError:
+        # Not an integer; numpy arrays define `__index__` but only 0-d integer arrays honour it.
+        return None
+
+
+def _chunk_list(chunks: object) -> list[Any]:
+    """Return the elements of a chunk specification that is not an integer, or raise
+    a `TypeError` naming it (a float, `None`, a 0-d non-integer array)."""
+    try:
+        # `list` also takes a sequence with only `__getitem__` and `__len__`, which
+        # `Iterable` does not recognize.
+        return list(cast("Iterable[Any]", chunks))
+    except TypeError:
+        # Not iterable, or a 0-d numpy array, whose iteration raises.
+        raise TypeError(
+            f"Chunk specification must be an integer or an iterable of integers; got "
+            f"{chunks!r} of type {type(chunks).__name__}."
+        ) from None
+
+
+def is_regular_1d(dim_chunks: Sequence[int]) -> bool:
+    """Check if a single dimension's chunk sizes represent a regular grid.
+
+    A regular dimension has either all chunks the same size, or all
+    but the last chunk the same size with the last chunk smaller
+    (boundary chunk).
+    """
+    if len(dim_chunks) <= 1:
+        return True
+    first = dim_chunks[0]
+    for c in dim_chunks[1:-1]:
+        if c != first:
             return False
-        return hasattr(first_elem, "__iter__") and not isinstance(first_elem, (str, bytes, int))
-    except (TypeError, StopIteration):
-        return False
+    # Last chunk must be the same size or a smaller boundary chunk
+    return dim_chunks[-1] <= first
+
+
+def is_regular_nd(chunks: Iterable[Sequence[int]]) -> bool:
+    """Check if an N-dimensional chunk specification represents a regular grid."""
+    return all(is_regular_1d(d) for d in chunks)
 
 
 @dataclass(frozen=True)
@@ -382,9 +444,9 @@ class ChunkGrid:
             Per-dimension chunk sizes. Each element is either:
 
             - An ``int`` — regular (fixed) chunk size for that dimension.
-            - A ``Sequence[int]`` — explicit per-chunk edge lengths. If all
-              edges are identical and cover the extent, the dimension is
-              stored as ``FixedDimension``; otherwise as ``VaryingDimension``.
+            - A ``Sequence[int]`` — explicit per-chunk edge lengths, kept as a
+              ``VaryingDimension`` even when the edges are uniform: the spec
+              form declares the grid kind, as in `normalize_chunks_1d`.
         """
         extents = parse_shapelike(array_shape)
         if len(extents) != len(chunk_sizes):
@@ -397,21 +459,15 @@ class ChunkGrid:
             if isinstance(dim_spec, int):
                 dims.append(FixedDimension(size=dim_spec, extent=extent))
             else:
-                edges_list = list(dim_spec)
-                if not edges_list:
-                    raise ValueError("Each dimension must have at least one chunk")
-                edge_sum = sum(edges_list)
-                if (
-                    edges_list[0] > 0
-                    and all(e == edges_list[0] for e in edges_list)
-                    and (extent == edge_sum or len(edges_list) == ceildiv(extent, edges_list[0]))
-                ):
-                    dims.append(FixedDimension(size=edges_list[0], extent=extent))
-                else:
-                    dims.append(VaryingDimension(edges_list, extent=extent))
+                dims.append(VaryingDimension(dim_spec, extent=extent))
         return cls(dimensions=tuple(dims))
 
     # -- Properties --
+
+    @property
+    def dimensions(self) -> tuple[DimensionGrid, ...]:
+        """The per-dimension grids (`FixedDimension` or `VaryingDimension`)."""
+        return self._dimensions
 
     @property
     def ndim(self) -> int:
@@ -441,8 +497,12 @@ class ChunkGrid:
         """Per-dimension chunk sizes, including the final boundary chunk.
 
         Returns the actual data size of each chunk (clipped at the array
-        extent), matching the dask ``Array.chunks`` convention.  Works for
+        extent), matching the dask `Array.chunks` convention.  Works for
         both regular and rectilinear grids.
+
+        A zero-length dimension has zero chunks, so its tuple is empty
+        (`()`), where dask uses `(0,)`.  As in `grid_shape`, only chunks
+        that overlap the array extent are counted, and no chunk has length 0.
 
         Returns
         -------
@@ -495,6 +555,12 @@ class ChunkGrid:
         selection_shape : Sequence[int] | None
             The number of chunks per dimension to iterate. Defaults to the
             remaining extent from origin.
+
+        Raises
+        ------
+        IndexError
+            If the selection extends past the grid shape (matching the bounds
+            check of `zarr.core.indexing._iter_grid`).
         """
         if origin is None:
             origin_parsed = (0,) * self.ndim
@@ -506,9 +572,15 @@ class ChunkGrid:
             )
         else:
             selection_shape_parsed = tuple(selection_shape)
-        ranges = tuple(
-            range(o, o + s) for o, s in zip(origin_parsed, selection_shape_parsed, strict=True)
-        )
+        ranges: tuple[range, ...] = ()
+        for idx, (o, g, s) in enumerate(
+            zip(origin_parsed, self.grid_shape, selection_shape_parsed, strict=True)
+        ):
+            if o + s > g:
+                raise IndexError(
+                    f"Invalid selection shape ({s}) for origin ({o}) and grid shape ({g}) at axis {idx}."
+                )
+            ranges += (range(o, o + s),)
         return itertools.product(*ranges)
 
     def iter_chunk_regions(
@@ -565,7 +637,35 @@ class ChunkGrid:
         return ChunkGrid(dimensions=dims)
 
 
-def _guess_chunks(
+class ChunkLayout(NamedTuple):
+    """Result of resolving user `chunks`/`shards` into grid metadata inputs.
+
+    outer_chunks
+        Chunk grid for the chunk grid metadata.  When sharding is active
+        this holds the shard sizes; otherwise it holds the user's chunk sizes.
+    inner
+        Recursive sub-structure inside each chunk.  `None` means the chunk is
+        opaque (no sharding).  When present, `inner.outer_chunks` gives the
+        sub-chunk sizes passed to `ShardingCodec`, and `inner.inner` gives
+        the next level of nesting (for nested sharding), or `None`.
+    """
+
+    outer_chunks: ChunkGrid
+    inner: ChunkLayout | None = None
+
+
+def full_span_chunk_size(span: int, unit: int = 1) -> int:
+    """The edge length of one chunk spanning an axis of length `span`.
+
+    This is the smallest positive multiple of `unit` that covers `span`, so a
+    zero-length axis gets a chunk of size `unit` and zero chunks. `unit` is the
+    size the chunk must be a multiple of: the inner chunk size for a shard, 1
+    otherwise.
+    """
+    return unit * max(1, ceildiv_int(span, unit))
+
+
+def _guess_regular_chunks(
     shape: tuple[int, ...] | int,
     typesize: int,
     *,
@@ -601,12 +701,12 @@ def _guess_chunks(
     if isinstance(shape, int):
         shape = (shape,)
 
+    # Start from one chunk spanning each axis, then halve axes until the chunk is small enough.
+    chunks = np.array([full_span_chunk_size(s) for s in shape], dtype="=f8")
     if typesize == 0:
-        return shape
+        return tuple(int(x) for x in chunks)
 
     ndims = len(shape)
-    # require chunks to have non-zero length for all dimensions
-    chunks = np.maximum(np.array(shape, dtype="=f8"), 1)
 
     # Determine the optimal chunk size in bytes using a PyTables expression.
     # This is kept as a float.
@@ -641,53 +741,145 @@ def _guess_chunks(
     return tuple(int(x) for x in chunks)
 
 
-def normalize_chunks(chunks: Any, shape: tuple[int, ...], typesize: int) -> tuple[int, ...]:
-    """Convenience function to normalize the `chunks` argument for an array
-    with the given `shape`."""
+def normalize_chunks_1d(chunks: int | Iterable[object], span: int, unit: int = 1) -> DimensionGrid:
+    """
+    Normalize a one-dimensional chunk specification into a dimension grid:
+    `FixedDimension` for scalar chunk sizes, `VaryingDimension` for explicit
+    per-chunk size lists. Both variants bind the chunk sizes to
+    the span, and the uniform form is O(1) in the number of chunks — a
+    dimension with `2**62` chunks must not materialize one entry per chunk.
 
-    # N.B., expect shape already normalized
+    `-1` means "one chunk covering the entire span", sized by
+    `full_span_chunk_size(span, unit)`.
+    Explicit chunk size lists must sum to the span exactly and always produce
+    `VaryingDimension`, even when the sizes happen to be uniform: the input
+    syntax declares the grid kind, so a per-chunk list is preserved as a
+    rectilinear dimension rather than silently collapsed to a regular one,
+    which would change how the dimension grows on resize. For scalar sizes
+    the last chunk may overhang the span. On a zero-length span any non-empty
+    list of positive sizes is kept: the chunks the axis grows into.
+    """
+    chunk_size = _chunk_int(chunks)
+    if chunk_size is not None:
+        if chunk_size < -1 or chunk_size == 0:
+            raise ValueError(f"Chunk size must be positive or -1, got {chunk_size}")
+        if chunk_size == -1:
+            return FixedDimension(size=full_span_chunk_size(span, unit), extent=span)
+        return FixedDimension(size=chunk_size, extent=span)
+    else:
+        chunk_list = _chunk_list(chunks)
+        if not chunk_list:
+            raise ValueError("Chunk specification must not be empty")
+        as_ints = [_chunk_int(c) for c in chunk_list]
+        non_int = [
+            (idx, c)
+            for idx, (c, i) in enumerate(zip(chunk_list, as_ints, strict=True))
+            if i is None
+        ]
+        if non_int:
+            non_int_idxs, non_int_vals = [*zip(*non_int, strict=False)]
+            raise TypeError(
+                f"Each chunk size must be an integer; got non-integer element(s) {non_int_vals!r} "
+                f"at indices {non_int_idxs!r}. Chunk sizes must be declared as a flat sequence of "
+                f"positive integers (e.g. [3, 3, 1])."
+            )
+        ints = [i for i in as_ints if i is not None]
+        if any(c <= 0 for c in ints):
+            raise ValueError(f"All chunk sizes must be positive, got {ints}")
+        if span > 0 and sum(ints) != span:
+            raise ValueError(f"Chunk sizes {ints} do not sum to span {span}")
+        return VaryingDimension(ints, extent=span)
 
-    # handle auto-chunking
+
+def normalize_chunks_nd(
+    chunks: ChunksLike | None,
+    shape: tuple[int, ...],
+    unit: tuple[int, ...] | None = None,
+) -> ChunkGrid:
+    """
+    Normalize a chunk specification into a `ChunkGrid`.
+
+    This is a mechanical transformation — no heuristics, no guessing.
+    Handles `False` ("all data in one chunk"), scalar ints, `-1` sentinels (one chunk
+    per dimension covering the full span), and explicit per-dimension lists
+    of chunk sizes (regular or rectilinear).
+
+    This is the strict parser for user-supplied chunk specifications. Stored
+    chunk grid metadata (`RegularChunkGridMetadata` /
+    `RectilinearChunkGridMetadata`) is accepted as well and is normalized under
+    the tolerant `ChunkGrid.from_sizes` rules instead (e.g. trailing edges
+    beyond the array extent, as left behind by a shrinking resize).
+
+    For auto-chunking, use `guess_chunks` which returns a
+    `ChunkGrid` directly. `chunks=None` and `chunks=True` are rejected
+    here — the caller is responsible for choosing between explicit sizes
+    and auto-chunking.
+
+    `unit` gives, per axis, the size a chunk must be a multiple of (the inner
+    chunk shape, when normalizing a shard shape); it only affects the chunks
+    that `-1` and `False` derive from the span.
+    """
+    from zarr.core.metadata.v3 import RectilinearChunkGridMetadata, RegularChunkGridMetadata
+
+    if isinstance(chunks, RegularChunkGridMetadata):
+        return ChunkGrid.from_sizes(shape, tuple(chunks.chunk_shape))
+    if isinstance(chunks, RectilinearChunkGridMetadata):
+        return ChunkGrid.from_sizes(shape, chunks.chunk_shapes)
+
     if chunks is None or chunks is True:
-        return _guess_chunks(shape, typesize)
-
-    # handle no chunking
-    if chunks is False:
-        return shape
-
-    # handle 1D convenience form
-    if isinstance(chunks, numbers.Integral):
-        chunks = tuple(int(chunks) for _ in shape)
-
-    # handle dask-style chunks (iterable of iterables)
-    if all(isinstance(c, (tuple, list)) for c in chunks):
-        for i, c in enumerate(chunks):
-            if any(x != y for x, y in itertools.pairwise(c[:-1])) or (len(c) > 1 and c[-1] > c[0]):
-                raise ValueError(
-                    f"Irregular chunk sizes in dimension {i}: {tuple(c)}. "
-                    "Only uniform chunks (with an optional smaller final chunk) are supported."
-                )
-        chunks = tuple(c[0] for c in chunks)
-
-    # handle bad dimensionality
-    if len(chunks) > len(shape):
-        raise ValueError("too many dimensions in chunks")
-
-    # handle underspecified chunks
-    if len(chunks) < len(shape):
-        # assume chunks across remaining dimensions
-        chunks += shape[len(chunks) :]
-
-    # handle None or -1 in chunks
-    if -1 in chunks or None in chunks:
-        chunks = tuple(
-            s if c == -1 or c is None else int(c) for s, c in zip(shape, chunks, strict=False)
+        raise ValueError(
+            f'{chunks!r} is not a valid chunk input. Use chunks=None or chunks="auto" from the top-level API for auto-chunking, or pass an int / tuple of ints.'
         )
 
-    if not all(isinstance(c, numbers.Integral) for c in chunks):
-        raise TypeError("non integer value in chunks")
+    # handle no chunking: one chunk covering every axis.
+    if chunks is False:
+        chunks = -1
 
-    return tuple(int(c) for c in chunks)
+    # handle 1D convenience form: one integer applies to every dimension.
+    chunk_size = _chunk_int(chunks)
+    chunks = (chunk_size,) * len(shape) if chunk_size is not None else _chunk_list(chunks)
+
+    # handle bad dimensionality
+    if len(chunks) != len(shape):
+        raise ValueError(
+            f"chunks has {len(chunks)} dimensions but shape has {len(shape)} dimensions"
+        )
+
+    if unit is None:
+        unit = (1,) * len(shape)
+    return ChunkGrid(
+        dimensions=tuple(
+            normalize_chunks_1d(c, span=s, unit=u)
+            for c, s, u in zip(chunks, shape, unit, strict=True)
+        )
+    )
+
+
+def guess_chunks(
+    shape: tuple[int, ...], typesize: int, *, max_bytes: int | None = None
+) -> ChunkGrid:
+    """
+    Heuristically determine chunk sizes for an array.
+
+    This is the policy function — it makes opinionated choices about
+    chunk sizes based on array shape and element size, and returns a
+    normalized `ChunkGrid`.
+
+    Parameters
+    ----------
+    shape : tuple[int, ...]
+        Array shape.
+    typesize : int
+        Size of one element in bytes.
+    max_bytes : int or None
+        Target maximum chunk size in bytes. If None, uses the default
+        heuristic from `_guess_regular_chunks`.
+    """
+    if max_bytes is not None:
+        flat = _guess_regular_chunks(shape, typesize, max_bytes=max_bytes)
+    else:
+        flat = _guess_regular_chunks(shape, typesize)
+    return normalize_chunks_nd(flat, shape)
 
 
 def _guess_num_chunks_per_axis_shard(
@@ -697,7 +889,10 @@ def _guess_num_chunks_per_axis_shard(
 
     For example, for a (2,2,2) chunk size and item size 4, maximum bytes of 256 would return 2.
     In other words the shard would be a (2,2,2) grid of (2,2,2) chunks
-    i.e., prod(chunk_shape) * (returned_val * len(chunk_shape)) * item_size = 256 bytes.
+    i.e., prod(chunk_shape) * (returned_val ** len(chunk_shape)) * item_size = 256 bytes.
+
+    Degenerate inputs — a 0-dimensional chunk shape, or a zero-byte chunk — return 1,
+    as the search loop's stopping conditions can never be met.
 
     Parameters
     ----------
@@ -714,10 +909,14 @@ def _guess_num_chunks_per_axis_shard(
     -------
         The number of chunks per axis.
     """
-    bytes_per_chunk = np.prod(chunk_shape) * item_size
+    bytes_per_chunk = math.prod(chunk_shape) * item_size
     if max_bytes < bytes_per_chunk:
         return 1
     num_axes = len(chunk_shape)
+    # For a 0-dimensional chunk shape or a zero-byte chunk, both loop conditions
+    # below are constant, so the loop would never terminate.
+    if num_axes == 0 or bytes_per_chunk == 0:
+        return 1
     chunks_per_shard = 1
     # First check for byte size, second check to make sure we don't go bigger than the array shape
     while (bytes_per_chunk * ((chunks_per_shard + 1) ** num_axes)) <= max_bytes and all(
@@ -727,62 +926,72 @@ def _guess_num_chunks_per_axis_shard(
     return chunks_per_shard
 
 
-def _auto_partition(
+def resolve_outer_and_inner_chunks(
     *,
     array_shape: tuple[int, ...],
-    chunk_shape: tuple[int, ...] | Literal["auto"],
+    chunks: ChunkGrid,
     shard_shape: ShardsLike | None,
     item_size: int,
-) -> tuple[tuple[int, ...] | None, tuple[int, ...]]:
-    """
-    Automatically determine the shard shape and chunk shape for an array, given the shape and dtype of the array.
-    If `shard_shape` is `None` and the chunk_shape is "auto", the chunks will be set heuristically based
-    on the dtype and shape of the array.
-    If `shard_shape` is "auto", then the shard shape will be set heuristically from the dtype and shape
-    of the array; if the `chunk_shape` is also "auto", then the chunks will be set heuristically as well,
-    given the dtype and shard shape. Otherwise, the chunks will be returned as-is.
+) -> ChunkLayout:
+    """Resolve user `chunks`/`shards` into outer and inner chunk specs.
+
+    Parameters
+    ----------
+    array_shape
+        The array shape.
+    chunks
+        Normalized chunk grid (the user's `chunks=`).
+    shard_shape
+        Raw shard specification (the user's `shards=`).
+        `None` means no sharding, `"auto"` triggers heuristic inference,
+        a nested sequence is treated as rectilinear shard boundaries,
+        and anything else is used as a regular shard shape.
+    item_size
+        Element size in bytes.
+
+    Returns
+    -------
+    ChunkLayout
+        `outer_chunks` is the `ChunkGrid` for chunk grid
+        metadata.  `inner` holds the sub-chunk structure for
+        `ShardingCodec`, or is `None` when sharding is not active.
     """
     if shard_shape is None:
-        _shards_out: None | tuple[int, ...] = None
-        if chunk_shape == "auto":
-            _chunks_out = _guess_chunks(array_shape, item_size)
-        else:
-            _chunks_out = chunk_shape
+        return ChunkLayout(outer_chunks=chunks)
+
+    shard_spec: ChunksLike
+    if _is_auto(shard_shape):
+        # Extract the flat chunk shape (uniform size per dimension) for arithmetic.
+        chunk_shape_flat = chunks.chunk_shape
+        warnings.warn(
+            "Automatic shard shape inference is experimental and may change without notice.",
+            ZarrUserWarning,
+            stacklevel=2,
+        )
+        _shards_out: tuple[int, ...] = ()
+        target_shard_size_bytes = zarr.config.get("array.target_shard_size_bytes", None)
+        num_chunks_per_shard_axis = (
+            _guess_num_chunks_per_axis_shard(
+                chunk_shape=chunk_shape_flat,
+                item_size=item_size,
+                max_bytes=target_shard_size_bytes,
+                array_shape=array_shape,
+            )
+            if (has_auto_shard := (target_shard_size_bytes is not None))
+            else 2
+        )
+        for a_shape, c_shape in zip(array_shape, chunk_shape_flat, strict=True):
+            can_shard_axis = a_shape // c_shape > 8 if not has_auto_shard else True
+            if can_shard_axis:
+                _shards_out += (c_shape * num_chunks_per_shard_axis,)
+            else:
+                _shards_out += (c_shape,)
+        shard_spec = _shards_out
+    elif isinstance(shard_shape, dict):
+        shard_spec = shard_shape["shape"]
     else:
-        if chunk_shape == "auto":
-            # aim for a 1MiB chunk
-            _chunks_out = _guess_chunks(array_shape, item_size, max_bytes=1048576)
-        else:
-            _chunks_out = chunk_shape
+        shard_spec = shard_shape
 
-        if shard_shape == "auto":
-            warnings.warn(
-                "Automatic shard shape inference is experimental and may change without notice.",
-                ZarrUserWarning,
-                stacklevel=2,
-            )
-            _shards_out = ()
-            target_shard_size_bytes = zarr.config.get("array.target_shard_size_bytes", None)
-            num_chunks_per_shard_axis = (
-                _guess_num_chunks_per_axis_shard(
-                    chunk_shape=_chunks_out,
-                    item_size=item_size,
-                    max_bytes=target_shard_size_bytes,
-                    array_shape=array_shape,
-                )
-                if (has_auto_shard := (target_shard_size_bytes is not None))
-                else 2
-            )
-            for a_shape, c_shape in zip(array_shape, _chunks_out, strict=True):
-                # The previous heuristic was `a_shape // c_shape > 8` and now, with target_shard_size_bytes, we only check that the shard size is less than the array size.
-                can_shard_axis = a_shape // c_shape > 8 if not has_auto_shard else True
-                if can_shard_axis:
-                    _shards_out += (c_shape * num_chunks_per_shard_axis,)
-                else:
-                    _shards_out += (c_shape,)
-        elif isinstance(shard_shape, dict):
-            _shards_out = tuple(shard_shape["shape"])
-        else:
-            _shards_out = cast("tuple[int, ...]", shard_shape)
-
-    return _shards_out, _chunks_out
+    # Regular and rectilinear shard specifications go through the one normalizer.
+    outer = normalize_chunks_nd(shard_spec, array_shape, unit=chunks.chunk_shape)
+    return ChunkLayout(outer_chunks=outer, inner=ChunkLayout(outer_chunks=chunks))

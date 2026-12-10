@@ -2,8 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = [
 #   "zarr @ git+https://github.com/zarr-developers/zarr-python.git@main",
-#   "ml_dtypes==0.5.1",
-#   "pytest==8.4.1"
+#   "ml_dtypes==0.5.4"
 # ]
 # ///
 #
@@ -13,23 +12,17 @@ Demonstrate how to extend Zarr Python by defining a new data type
 """
 
 import json
-import sys
+import tempfile
 from pathlib import Path
 from typing import ClassVar, Literal, Self, TypeGuard, overload
 
 import ml_dtypes  # necessary to add extra dtypes to NumPy
 import numpy as np
-import pytest
 
 import zarr
-from zarr.core.common import JSON, ZarrFormat
-from zarr.core.dtype import ZDType, data_type_registry
-from zarr.core.dtype.common import (
-    DataTypeValidationError,
-    DTypeConfig_V2,
-    DTypeJSON,
-    check_dtype_spec_v2,
-)
+from zarr.dtype import ZDType, check_dtype_spec_no_object_codec_v2, data_type_registry
+from zarr.errors import DataTypeValidationError
+from zarr.types import JSON, DTypeConfig_V2, DTypeJSON, ZarrFormat
 
 # This is the int2 array data type
 int2_dtype_cls = type(np.dtype("int2"))
@@ -84,9 +77,7 @@ class Int2(ZDType[int2_dtype_cls, int2_scalar_cls]):
 
         See the Zarr docs for more information about the JSON encoding for data types.
         """
-        return (
-            check_dtype_spec_v2(data) and data["name"] == "int2" and data["object_codec_id"] is None
-        )
+        return check_dtype_spec_no_object_codec_v2(data) and data["name"] == "int2"
 
     @classmethod
     def _check_json_v3(cls, data: DTypeJSON) -> TypeGuard[Literal["int2"]]:
@@ -120,7 +111,7 @@ class Int2(ZDType[int2_dtype_cls, int2_scalar_cls]):
         msg = f"Invalid JSON representation of {cls.__name__}. Got {data!r}, expected the string {cls._zarr_v3_name!r}"
         raise DataTypeValidationError(msg)
 
-    @overload  # type: ignore[override]
+    @overload
     def to_json(self, zarr_format: Literal[2]) -> DTypeConfig_V2[Literal["int2"], None]: ...
 
     @overload
@@ -145,7 +136,7 @@ class Int2(ZDType[int2_dtype_cls, int2_scalar_cls]):
         """
         if zarr_format == 2:
             return {"name": "int2", "object_codec_id": None}
-        elif zarr_format == 3:
+        if zarr_format == 3:
             return self._zarr_v3_name
         raise ValueError(f"zarr_format must be 2 or 3, got {zarr_format}")  # pragma: no cover
 
@@ -191,9 +182,11 @@ class Int2(ZDType[int2_dtype_cls, int2_scalar_cls]):
         """
         # We could add a type check here, but we don't need to for this example
         val: int = int(data)  # type: ignore[call-overload]
-        if val not in (-2, -1, 0, 1):
-            raise ValueError("Invalid value. Expected -2, -1, 0, or 1.")
-        return val
+
+        if val in {-2, -1, 0, 1}:
+            return val
+
+        raise ValueError("Invalid value. Expected -2, -1, 0, or 1.")
 
     def from_json_scalar(self, data: JSON, *, zarr_format: ZarrFormat) -> ml_dtypes.int2:
         """
@@ -215,31 +208,35 @@ class Int2(ZDType[int2_dtype_cls, int2_scalar_cls]):
 data_type_registry.register(Int2._zarr_v3_name, Int2)
 
 
-# this parametrized function will create arrays in zarr v2 and v3 using our new data type
-@pytest.mark.parametrize("zarr_format", [2, 3])
-def test_custom_dtype(tmp_path: Path, zarr_format: ZarrFormat) -> None:
+# this function creates an array in the given zarr format using our new data type
+def create_and_read_int2_array(store_path: Path, zarr_format: ZarrFormat) -> None:
     # create array and write values
     z_w = zarr.create_array(
-        store=tmp_path, shape=(4,), dtype="int2", zarr_format=zarr_format, compressors=None
+        store=store_path,
+        shape=(4,),
+        dtype="int2",
+        zarr_format=zarr_format,
+        compressors=None,
     )
     z_w[:] = [-1, -2, 0, 1]
 
     # open the array
-    z_r = zarr.open_array(tmp_path, mode="r")
+    z_r = zarr.open_array(store_path, mode="r")
 
     print(z_r.info_complete())
 
     # look at the array metadata
-    if zarr_format == 2:
-        meta_file = tmp_path / ".zarray"
-    else:
-        meta_file = tmp_path / "zarr.json"
+    meta_file = store_path / (".zarray" if zarr_format == 2 else "zarr.json")
     print(json.dumps(json.loads(meta_file.read_text()), indent=2))
 
 
+def main() -> None:
+    # create an array in zarr v2 and in zarr v3, each in its own temporary directory
+    zarr_formats: tuple[ZarrFormat, ...] = (2, 3)
+    for zarr_format in zarr_formats:
+        with tempfile.TemporaryDirectory() as store_dir:
+            create_and_read_int2_array(Path(store_dir), zarr_format)
+
+
 if __name__ == "__main__":
-    # Run the example with printed output, and a dummy pytest configuration file specified.
-    # Without the dummy configuration file, at test time pytest will attempt to use the
-    # configuration file in the project root, which will error because Zarr is using some
-    # plugins that are not installed in this example.
-    sys.exit(pytest.main(["-s", __file__, f"-c {__file__}"]))
+    main()

@@ -7,10 +7,14 @@ __all__ = [
     "ContainsArrayAndGroupError",
     "ContainsArrayError",
     "ContainsGroupError",
+    "DataTypeValidationError",
     "GroupNotFoundError",
     "MetadataValidationError",
     "NegativeStepError",
     "NodeTypeValidationError",
+    "PickleCodecDisabledError",
+    "URLPipelineError",
+    "UnknownCodecError",
     "UnstableSpecificationWarning",
     "VindexInvalidSelectionError",
     "ZarrDeprecationWarning",
@@ -84,6 +88,9 @@ class ContainsArrayAndGroupError(BaseZarrError):
     )
 
 
+class DataTypeValidationError(ValueError): ...
+
+
 class MetadataValidationError(BaseZarrError):
     """Raised when the Zarr metadata is invalid in some way"""
 
@@ -93,6 +100,21 @@ class MetadataValidationError(BaseZarrError):
 class UnknownCodecError(BaseZarrError):
     """
     Raised when an unknown codec was used.
+    """
+
+
+class PickleCodecDisabledError(BaseZarrError):
+    """
+    Raised when reading data encoded with the pickle codec without opting in.
+
+    Unpickling can execute arbitrary code, so decoding with the pickle codec is
+    disabled unless the ``array.allow_unsafe_pickle_decode`` configuration option is set to ``True``.
+    """
+
+
+class URLPipelineError(BaseZarrError):
+    """
+    Raised when a URL pipeline cannot be parsed or resolved.
     """
 
 

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import itertools
 import numbers
-import operator
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from functools import lru_cache, reduce
+from functools import lru_cache
 from types import EllipsisType
 from typing import (
     TYPE_CHECKING,
@@ -22,7 +21,8 @@ from typing import (
 import numpy as np
 import numpy.typing as npt
 
-from zarr.core.common import ceildiv, product
+from zarr.core.chunk_grids import FixedDimension
+from zarr.core.common import ceildiv_int, product
 from zarr.core.metadata.v2 import ArrayV2Metadata
 from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.errors import (
@@ -206,7 +206,7 @@ def _iter_regions(
     # ((slice(0, 1, 1), slice(0, 2, 1)), (slice(1, 2, 1), slice(0, 2, 1)))
     ```
     """
-    grid_shape = tuple(itertools.starmap(ceildiv, zip(domain_shape, region_shape, strict=True)))
+    grid_shape = tuple(itertools.starmap(ceildiv_int, zip(domain_shape, region_shape, strict=True)))
     for grid_position in _iter_grid(
         grid_shape=grid_shape, origin=origin, selection_shape=selection_shape, order=order
     ):
@@ -414,7 +414,7 @@ class SliceDimIndexer:
 
         object.__setattr__(self, "dim_len", dim_len)
         object.__setattr__(self, "dim_grid", dim_grid)
-        object.__setattr__(self, "nitems", max(0, ceildiv((stop - start), step)))
+        object.__setattr__(self, "nitems", max(0, ceildiv_int((stop - start), step)))
         object.__setattr__(self, "nchunks", dim_grid.nchunks)
 
     def __iter__(self) -> Iterator[ChunkDimProjection]:
@@ -440,7 +440,7 @@ class SliceDimIndexer:
                 if remainder:
                     dim_chunk_sel_start += self.step - remainder
                 # compute number of previous items, provides offset into output array
-                dim_out_offset = ceildiv((dim_offset - self.start), self.step)
+                dim_out_offset = ceildiv_int((dim_offset - self.start), self.step)
             else:
                 # selection starts within current chunk
                 dim_chunk_sel_start = self.start - dim_offset
@@ -454,7 +454,7 @@ class SliceDimIndexer:
                 dim_chunk_sel_stop = self.stop - dim_offset
 
             dim_chunk_sel = slice(dim_chunk_sel_start, dim_chunk_sel_stop, self.step)
-            dim_chunk_nitems = ceildiv((dim_chunk_sel_stop - dim_chunk_sel_start), self.step)
+            dim_chunk_nitems = ceildiv_int((dim_chunk_sel_stop - dim_chunk_sel_start), self.step)
 
             # If there are no elements on the selection within this chunk, then skip
             if dim_chunk_nitems == 0:
@@ -484,13 +484,15 @@ def replace_ellipsis(selection: Any, shape: tuple[int, ...]) -> SelectionNormali
 
     elif n_ellipsis == 1:
         # locate the ellipsis, count how many items to left and right
-        n_items_l = selection.index(Ellipsis)  # items to left of ellipsis
+        # compare by identity: `==` against a numpy array in the selection is
+        # elementwise and can't be used as a bool
+        n_items_l = next(i for i, item in enumerate(selection) if item is Ellipsis)
         n_items_r = len(selection) - (n_items_l + 1)  # items to right of ellipsis
         n_items = len(selection) - 1  # all non-ellipsis items
 
         if n_items >= len(shape):
             # ellipsis does nothing, just remove it
-            selection = tuple(i for i in selection if i != Ellipsis)
+            selection = tuple(i for i in selection if i is not Ellipsis)
 
         else:
             # replace ellipsis with as many slices are needed for number of dims
@@ -511,7 +513,8 @@ def replace_ellipsis(selection: Any, shape: tuple[int, ...]) -> SelectionNormali
 
 def replace_lists(selection: SelectionNormalized) -> SelectionNormalized:
     return tuple(
-        np.asarray(dim_sel) if isinstance(dim_sel, list) else dim_sel for dim_sel in selection
+        cast("ArrayOfIntOrBool", np.asarray(dim_sel)) if isinstance(dim_sel, list) else dim_sel
+        for dim_sel in selection
     )
 
 
@@ -713,8 +716,8 @@ class Order(Enum):
 
     @staticmethod
     def check(a: npt.NDArray[Any]) -> Order:
-        diff = np.diff(a)
-        diff_positive = diff >= 0
+        # compare, don't subtract: np.diff wraps on unsigned dtypes
+        diff_positive = a[1:] >= a[:-1]
         n_diff_positive = np.count_nonzero(diff_positive)
         all_increasing = n_diff_positive == len(diff_positive)
         any_increasing = n_diff_positive > 0
@@ -727,16 +730,88 @@ class Order(Enum):
         return order
 
 
-def wraparound_indices(x: npt.NDArray[Any], dim_len: int) -> None:
+def wraparound_indices(x: npt.NDArray[Any], dim_len: int) -> npt.NDArray[Any]:
+    """Normalize negative indices, copying only when normalization is needed."""
     loc_neg = x < 0
     if np.any(loc_neg):
+        x = x.copy()
         x[loc_neg] += dim_len
+    return x
 
 
 def boundscheck_indices(x: npt.NDArray[Any], dim_len: int) -> None:
     if np.any(x < 0) or np.any(x >= dim_len):
         msg = f"index out of bounds for dimension with length {dim_len}"
         raise BoundsCheckError(msg)
+
+
+def sorted_run_ends(
+    a: npt.NDArray[Any],
+) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]:
+    """Group a sorted 1-D integer array into runs of equal values.
+
+    Returns `(values, run_ends)` where `values` holds the distinct values in order and
+    `run_ends[i]` is the exclusive end offset of run `i` in `a`. Cost is O(len(a)),
+    independent of the range of values — unlike a dense `np.bincount` histogram, which
+    allocates O(max value) memory (see gh-4174).
+    """
+    if a.size == 0:
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp)
+    run_starts = np.concatenate(([0], np.nonzero(np.diff(a))[0] + 1))
+    run_ends = np.append(run_starts[1:], a.size).astype(np.intp, copy=False)
+    return a[run_starts].astype(np.intp, copy=False), run_ends
+
+
+# Below this many items per 16-bit pass, NumPy's stable sort of the full-width indices is
+# faster than radix-sorting them.
+_RADIX_SORT_MIN_ITEMS_PER_PASS = 128
+
+
+def argsort_chunk_indices(
+    chunk_indices: npt.NDArray[np.intp], nchunks: int
+) -> npt.NDArray[np.intp]:
+    """Return the indices that sort `chunk_indices`, each in `range(nchunks)`.
+
+    NumPy sorts integers of at most 16 bits with a radix sort, several times faster than
+    its default sort, so the indices are sorted 16 bits at a time, lowest bits first.
+    With more than 2**16 chunks, each index is first offset by the smallest one, so the
+    number of passes follows the range of chunks the selection touches rather than the
+    size of the grid. For a few indices the plain stable sort is faster and is used
+    instead. Either way the sort is stable, so items that share a chunk keep their
+    order. That order is an implementation detail: the value stored for a repeated index
+    is unspecified.
+    """
+    lowest = 0
+    n_passes = _radix_passes(nchunks - 1)
+    # finding the range costs a few percent of a pass, so only look when it can save one
+    # and the radix sort may still run
+    if n_passes > 1 and chunk_indices.size >= _RADIX_SORT_MIN_ITEMS_PER_PASS:
+        smallest, largest = int(chunk_indices.min()), int(chunk_indices.max())
+        n_passes = _radix_passes(largest)
+        # offsetting costs a subtraction per pass, so only offset when it saves a pass
+        if _radix_passes(largest - smallest) < n_passes:
+            lowest = smallest
+            n_passes = _radix_passes(largest - smallest)
+    if chunk_indices.size < _RADIX_SORT_MIN_ITEMS_PER_PASS * n_passes:
+        return np.argsort(chunk_indices, kind="stable")
+    low_digit = chunk_indices.astype(np.uint16)
+    if lowest:
+        # the low 16 bits of an offset depend only on the low 16 bits of the index and
+        # of `lowest`, and uint16 subtraction wraps
+        low_digit -= np.uint16(lowest & 0xFFFF)
+    order = np.argsort(low_digit, kind="stable")
+    for shift in range(16, 16 * n_passes, 16):
+        offsets = chunk_indices[order]
+        if lowest:
+            offsets -= lowest
+        digit = (offsets >> shift).astype(np.uint16)
+        order = order[np.argsort(digit, kind="stable")]
+    return order
+
+
+def _radix_passes(largest: int) -> int:
+    """Return how many 16-bit radix passes sort non-negative integers up to `largest`."""
+    return max(1, -(largest.bit_length() // -16))
 
 
 @dataclass(frozen=True)
@@ -750,9 +825,12 @@ class IntArrayDimIndexer:
     order: Order
     dim_sel: npt.NDArray[np.intp]
     dim_out_sel: npt.NDArray[np.intp]
-    chunk_nitems: int
+    # Dense compatibility arrays are populated on first access, not during indexing.
+    chunk_nitems: npt.NDArray[np.intp] = field(repr=False)
     dim_chunk_ixs: npt.NDArray[np.intp]
-    chunk_nitems_cumsum: npt.NDArray[np.intp]
+    chunk_nitems_cumsum: npt.NDArray[np.intp] = field(repr=False)
+    # end offset of each occupied chunk's run of selected items, aligned with dim_chunk_ixs
+    chunk_run_ends: npt.NDArray[np.intp]
 
     def __init__(
         self,
@@ -767,6 +845,11 @@ class IntArrayDimIndexer:
         dim_sel = np.asanyarray(dim_sel)
         if not is_integer_array(dim_sel, 1):
             raise IndexError("integer arrays in an orthogonal selection must be 1-dimensional only")
+        # Check unsigned values before narrowing: uint64 can wrap to a valid negative index.
+        if boundscheck and dim_sel.dtype.kind == "u":
+            boundscheck_indices(dim_sel, dim_len)
+        # uint64 promotes to float against the signed chunk offset
+        dim_sel = dim_sel.astype(np.intp, copy=False)
 
         nitems = len(dim_sel)
         g = dim_grid
@@ -774,7 +857,7 @@ class IntArrayDimIndexer:
 
         # handle wraparound
         if wraparound:
-            wraparound_indices(dim_sel, dim_len)
+            dim_sel = wraparound_indices(dim_sel, dim_len)
 
         # handle out of bounds
         if boundscheck:
@@ -792,23 +875,21 @@ class IntArrayDimIndexer:
 
         if order == Order.INCREASING:
             dim_out_sel = None
+            dim_sel_chunk_sorted = dim_sel_chunk
         elif order == Order.DECREASING:
             dim_sel = dim_sel[::-1]
             # TODO should be possible to do this without creating an arange
             dim_out_sel = np.arange(nitems - 1, -1, -1)
+            dim_sel_chunk_sorted = dim_sel_chunk[::-1]
         else:
             # sort indices to group by chunk
-            dim_out_sel = np.argsort(dim_sel_chunk)
+            dim_out_sel = argsort_chunk_indices(dim_sel_chunk, nchunks)
             dim_sel = np.take(dim_sel, dim_out_sel)
+            dim_sel_chunk_sorted = dim_sel_chunk[dim_out_sel]
 
-        # precompute number of selected items for each chunk
-        chunk_nitems = np.bincount(dim_sel_chunk, minlength=nchunks)
-
-        # find chunks that we need to visit
-        dim_chunk_ixs = np.nonzero(chunk_nitems)[0]
-
-        # compute offsets into the output array
-        chunk_nitems_cumsum = np.cumsum(chunk_nitems)
+        # the chunks to visit and, per occupied chunk, the end offset of its run of
+        # selected items — O(nitems), never O(nchunks)
+        dim_chunk_ixs, chunk_run_ends = sorted_run_ends(dim_sel_chunk_sorted)
 
         # store attributes
         object.__setattr__(self, "dim_len", dim_len)
@@ -818,21 +899,32 @@ class IntArrayDimIndexer:
         object.__setattr__(self, "order", order)
         object.__setattr__(self, "dim_sel", dim_sel)
         object.__setattr__(self, "dim_out_sel", dim_out_sel)
-        object.__setattr__(self, "chunk_nitems", chunk_nitems)
         object.__setattr__(self, "dim_chunk_ixs", dim_chunk_ixs)
-        object.__setattr__(self, "chunk_nitems_cumsum", chunk_nitems_cumsum)
+        object.__setattr__(self, "chunk_run_ends", chunk_run_ends)
+
+    def __getattr__(self, name: str) -> npt.NDArray[np.intp]:
+        if name not in ("chunk_nitems", "chunk_nitems_cumsum"):
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        dense = np.zeros(self.nchunks, dtype=np.intp)
+        dense[self.dim_chunk_ixs] = np.diff(self.chunk_run_ends, prepend=0)
+        if name == "chunk_nitems_cumsum":
+            np.cumsum(dense, out=dense)
+        object.__setattr__(self, name, dense)
+        return dense
 
     def __iter__(self) -> Iterator[ChunkDimProjection]:
         g = self.dim_grid
+        dense_cumsum = self.__dict__.get("chunk_nitems_cumsum")
 
-        for dim_chunk_ix in self.dim_chunk_ixs:
+        for i, dim_chunk_ix in enumerate(self.dim_chunk_ixs):
             dim_out_sel: slice | npt.NDArray[np.intp]
             # find region in output
-            if dim_chunk_ix == 0:
-                start = 0
+            if dense_cumsum is None:
+                start = 0 if i == 0 else self.chunk_run_ends[i - 1]
+                stop = self.chunk_run_ends[i]
             else:
-                start = self.chunk_nitems_cumsum[dim_chunk_ix - 1]
-            stop = self.chunk_nitems_cumsum[dim_chunk_ix]
+                start = 0 if dim_chunk_ix == 0 else dense_cumsum[dim_chunk_ix - 1]
+                stop = dense_cumsum[dim_chunk_ix]
             if self.order == Order.INCREASING:
                 dim_out_sel = slice(start, stop)
             else:
@@ -1170,7 +1262,11 @@ class CoordinateIndexer(Indexer):
     sel_shape: tuple[int, ...]
     selection: CoordinateSelectionNormalized
     sel_sort: npt.NDArray[np.intp] | None
-    chunk_nitems_cumsum: npt.NDArray[np.intp]
+    # Exclude the lazy dense field from repr to keep inspection sparse.
+    chunk_nitems_cumsum: npt.NDArray[np.intp] = field(repr=False)
+    cdata_shape: tuple[int, ...]
+    # end offset of each occupied chunk's run of selected points, aligned with chunk_rixs
+    chunk_run_ends: npt.NDArray[np.intp]
     chunk_rixs: npt.NDArray[np.intp]
     chunk_mixs: tuple[npt.NDArray[np.intp], ...]
     shape: tuple[int, ...]
@@ -1187,12 +1283,11 @@ class CoordinateIndexer(Indexer):
             cdata_shape = (1,)
         else:
             cdata_shape = tuple(g.nchunks for g in dim_grids)
-        nchunks = reduce(operator.mul, cdata_shape, 1)
 
         # some initial normalization
         selection_normalized = cast("CoordinateSelectionNormalized", ensure_tuple(selection))
         selection_normalized = tuple(
-            np.asarray([i]) if is_integer(i) else i for i in selection_normalized
+            np.asarray([i], dtype=np.intp) if is_integer(i) else i for i in selection_normalized
         )
         selection_normalized = cast(
             "CoordinateSelectionNormalized", replace_lists(selection_normalized)
@@ -1205,13 +1300,75 @@ class CoordinateIndexer(Indexer):
                 "(coordinate) array per dimension of the target array, "
                 f"got {selection!r}"
             )
-
-        # handle wraparound, boundscheck
+        # Check unsigned values before narrowing can turn an out-of-bounds value negative.
         for dim_sel, dim_len in zip(selection_normalized, shape, strict=True):
-            # handle wraparound
-            wraparound_indices(dim_sel, dim_len)
+            if dim_sel.dtype.kind == "u":
+                boundscheck_indices(dim_sel, dim_len)
+        # keep indices integral: uint64 against a signed offset promotes to float
+        selection_normalized = cast(
+            "CoordinateSelectionNormalized",
+            tuple(np.asarray(s, dtype=np.intp) for s in selection_normalized),
+        )
 
-            # handle out of bounds
+        # Optimization for a single sorted, in-bounds, 1-D integer coordinate array over a
+        # regular (fixed-size) chunk grid. The general path below makes several full passes over
+        # the flat selection. For sufficiently dense selections, locating the internal chunk
+        # boundaries with searchsorted is cheaper.
+        if len(selection_normalized) == 1:
+            (coords,) = selection_normalized
+            g0 = dim_grids[0]
+            # coords is an integer ndarray here: is_coordinate_selection() validated above, and
+            # the normalization turned ints/lists into arrays. Only the sorted-1D-over-regular-grid
+            # shape is special-cased; everything else falls through to the general path below.
+            if (
+                isinstance(g0, FixedDimension)
+                and g0.size > 0  # guard the divide below
+                and coords.ndim == 1
+                and coords.size > 0
+                and coords[0] >= 0
+                and coords[-1] < shape[0]
+                and coords[0] <= coords[-1]
+            ):
+                size = g0.size
+                first = int(coords[0]) // size
+                last = int(coords[-1]) // size
+                chunk_span = last - first + 1
+                # searchsorted does O(log n) work per chunk in the spanned range. Fall through
+                # when directly processing the coordinates is expected to be cheaper.
+                if (
+                    chunk_span * coords.size.bit_length() < coords.size
+                    and bool((coords[:-1] <= coords[1:]).all())  # sorted -> grouped by chunk
+                ):
+                    # Search only internal boundaries. Derive the first and last counts from the
+                    # selection bounds so that the boundary after the last chunk cannot overflow.
+                    if first == last:
+                        counts = np.array([coords.size], dtype=np.intp)
+                    else:
+                        edges = np.arange(first + 1, last + 1, dtype=coords.dtype) * size
+                        cuts = np.searchsorted(coords, edges)
+                        counts = np.diff(cuts, prepend=0, append=coords.size)
+                    occupied = np.nonzero(counts)[0]
+                    chunk_rixs = (first + occupied).astype(np.intp)
+                    chunk_run_ends = np.cumsum(counts[occupied])
+
+                    object.__setattr__(self, "sel_shape", coords.shape)
+                    object.__setattr__(self, "selection", (coords,))
+                    object.__setattr__(self, "sel_sort", None)
+                    object.__setattr__(self, "cdata_shape", cdata_shape)
+                    object.__setattr__(self, "chunk_run_ends", chunk_run_ends)
+                    object.__setattr__(self, "chunk_rixs", chunk_rixs)
+                    object.__setattr__(self, "chunk_mixs", (chunk_rixs,))
+                    object.__setattr__(self, "dim_grids", dim_grids)
+                    object.__setattr__(self, "shape", coords.shape)
+                    object.__setattr__(self, "drop_axes", ())
+                    return
+
+        # Normalize each axis independently without modifying caller-owned index arrays.
+        selection_normalized = tuple(
+            wraparound_indices(dim_sel, dim_len)
+            for dim_sel, dim_len in zip(selection_normalized, shape, strict=True)
+        )
+        for dim_sel, dim_len in zip(selection_normalized, shape, strict=True):
             boundscheck_indices(dim_sel, dim_len)
 
         # compute chunk index for each point in the selection
@@ -1241,18 +1398,17 @@ class CoordinateIndexer(Indexer):
         # group points by chunk
         if np.any(np.diff(chunks_raveled_indices) < 0):
             # optimisation, only sort if needed
-            sel_sort = np.argsort(chunks_raveled_indices)
+            sel_sort = argsort_chunk_indices(chunks_raveled_indices, product(cdata_shape))
             selection_broadcast = tuple(dim_sel[sel_sort] for dim_sel in selection_broadcast)
+            chunks_raveled_indices = chunks_raveled_indices[sel_sort]
         else:
             sel_sort = None
 
         shape = selection_broadcast[0].shape or (1,)
 
-        # precompute number of selected items for each chunk
-        chunk_nitems = np.bincount(chunks_raveled_indices, minlength=nchunks)
-        chunk_nitems_cumsum = np.cumsum(chunk_nitems)
-        # locate the chunks we need to process
-        chunk_rixs = np.nonzero(chunk_nitems)[0]
+        # the chunks to visit and, per occupied chunk, the end offset of its run of
+        # selected points — O(npoints), never O(nchunks)
+        chunk_rixs, chunk_run_ends = sorted_run_ends(chunks_raveled_indices)
 
         # unravel chunk indices
         chunk_mixs = np.unravel_index(chunk_rixs, cdata_shape)
@@ -1260,22 +1416,35 @@ class CoordinateIndexer(Indexer):
         object.__setattr__(self, "sel_shape", sel_shape)
         object.__setattr__(self, "selection", selection_broadcast)
         object.__setattr__(self, "sel_sort", sel_sort)
-        object.__setattr__(self, "chunk_nitems_cumsum", chunk_nitems_cumsum)
+        object.__setattr__(self, "cdata_shape", cdata_shape)
+        object.__setattr__(self, "chunk_run_ends", chunk_run_ends)
         object.__setattr__(self, "chunk_rixs", chunk_rixs)
         object.__setattr__(self, "chunk_mixs", chunk_mixs)
         object.__setattr__(self, "dim_grids", dim_grids)
         object.__setattr__(self, "shape", shape)
         object.__setattr__(self, "drop_axes", ())
 
+    def __getattr__(self, name: str) -> npt.NDArray[np.intp]:
+        if name != "chunk_nitems_cumsum":
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        dense = np.zeros(product(self.cdata_shape), dtype=np.intp)
+        dense[self.chunk_rixs] = np.diff(self.chunk_run_ends, prepend=0)
+        np.cumsum(dense, out=dense)
+        object.__setattr__(self, name, dense)
+        return dense
+
     def __iter__(self) -> Iterator[ChunkProjection]:
+        dense_cumsum = self.__dict__.get("chunk_nitems_cumsum")
         # iterate over chunks
-        for i, chunk_rix in enumerate(self.chunk_rixs):
+        for i in range(len(self.chunk_rixs)):
             chunk_coords = tuple(m[i] for m in self.chunk_mixs)
-            if chunk_rix == 0:
-                start = 0
+            if dense_cumsum is None:
+                start = 0 if i == 0 else self.chunk_run_ends[i - 1]
+                stop = self.chunk_run_ends[i]
             else:
-                start = self.chunk_nitems_cumsum[chunk_rix - 1]
-            stop = self.chunk_nitems_cumsum[chunk_rix]
+                chunk_rix = self.chunk_rixs[i]
+                start = 0 if chunk_rix == 0 else dense_cumsum[chunk_rix - 1]
+                stop = dense_cumsum[chunk_rix]
             out_selection: slice | npt.NDArray[np.intp]
             if self.sel_sort is None:
                 out_selection = slice(start, stop)
@@ -1405,7 +1574,8 @@ def check_fields(fields: Fields | None, dtype: np.dtype[Any]) -> np.dtype[Any]:
         raise IndexError(
             f"'fields' argument must be a string or list of strings; found {type(fields)!r}"
         )
-    if fields:
+    # an empty string names a field (one that cannot exist); an empty sequence names none
+    if isinstance(fields, str) or fields:
         if dtype.names is None:
             raise IndexError("invalid 'fields' argument, array does not have any fields")
         try:
@@ -1423,12 +1593,12 @@ def check_fields(fields: Fields | None, dtype: np.dtype[Any]) -> np.dtype[Any]:
         return dtype
 
 
-def check_no_multi_fields(fields: Fields | None) -> Fields | None:
-    if isinstance(fields, list):
-        if len(fields) == 1:
-            return fields[0]
-        elif len(fields) > 1:
+def check_no_multi_fields(fields: Fields | None) -> str | None:
+    if isinstance(fields, list | tuple):
+        if len(fields) > 1:
             raise IndexError("multiple fields are not supported for this operation")
+        # an empty sequence selects no fields, i.e. the whole record
+        return fields[0] if fields else None
     return fields
 
 
@@ -1521,19 +1691,19 @@ def decode_morton_vectorized(
 
 
 @lru_cache(maxsize=16)
-def _morton_order(chunk_shape: tuple[int, ...]) -> npt.NDArray[np.intp]:
-    n_total = product(chunk_shape)
-    n_dims = len(chunk_shape)
+def _morton_order(shape: tuple[int, ...]) -> npt.NDArray[np.intp]:
+    n_total = product(shape)
+    n_dims = len(shape)
     if n_total == 0:
         out = np.empty((0, n_dims), dtype=np.intp)
         out.flags.writeable = False
         return out
 
     # Ceiling hypercube: smallest power-of-2 hypercube whose Morton codes span
-    # all valid coordinates in chunk_shape. (c-1).bit_length() gives the number
+    # all valid coordinates in shape. (c-1).bit_length() gives the number
     # of bits needed to index c values (0 for singleton dims). n_z = 2**total_bits
     # is the size of this hypercube.
-    total_bits = sum((c - 1).bit_length() for c in chunk_shape)
+    total_bits = sum((c - 1).bit_length() for c in shape)
     n_z = 1 << total_bits if total_bits > 0 else 1
 
     # Decode all Morton codes in the ceiling hypercube, then filter to valid coords.
@@ -1544,8 +1714,8 @@ def _morton_order(chunk_shape: tuple[int, ...]) -> npt.NDArray[np.intp]:
         # Ceiling strategy: decode all n_z codes vectorized, filter in-bounds.
         # Works well when the overgeneration ratio n_z/n_total is small (≤4).
         z_values = np.arange(n_z, dtype=np.intp)
-        all_coords = decode_morton_vectorized(z_values, chunk_shape)
-        shape_arr = np.array(chunk_shape, dtype=np.intp)
+        all_coords = decode_morton_vectorized(z_values, shape)
+        shape_arr = np.array(shape, dtype=np.intp)
         valid_mask = np.all(all_coords < shape_arr, axis=1)
         order = all_coords[valid_mask]
     else:
@@ -1554,11 +1724,11 @@ def _morton_order(chunk_shape: tuple[int, ...]) -> npt.NDArray[np.intp]:
         # larger overgeneration penalty for near-miss shapes like (33,33,33).
         # Cost: O(n_total * bits) encode + O(n_total log n_total) sort,
         # vs O(n_z * bits) = O(8 * n_total * bits) for ceiling.
-        grids = np.meshgrid(*[np.arange(c, dtype=np.intp) for c in chunk_shape], indexing="ij")
+        grids = np.meshgrid(*[np.arange(c, dtype=np.intp) for c in shape], indexing="ij")
         all_coords = np.stack([g.ravel() for g in grids], axis=1)
 
         # Encode all coordinates to Morton codes (vectorized).
-        bits_per_dim = tuple((c - 1).bit_length() for c in chunk_shape)
+        bits_per_dim = tuple((c - 1).bit_length() for c in shape)
         max_coord_bits = max(bits_per_dim)
         z_codes = np.zeros(n_total, dtype=np.intp)
         output_bit = 0
@@ -1576,16 +1746,56 @@ def _morton_order(chunk_shape: tuple[int, ...]) -> npt.NDArray[np.intp]:
 
 
 @lru_cache(maxsize=16)
-def _morton_order_keys(chunk_shape: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
-    return tuple(tuple(int(x) for x in row) for row in _morton_order(chunk_shape))
+def morton_order_coords(shape: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
+    # The grid coordinates in Morton (Z) order, as a cached sequence. The
+    # coordinate set of a finite grid has a known length and is reused in full on
+    # every shard write, so it is built once (vectorized, via `_morton_order`) and
+    # cached per shape rather than recomputed. Indexable and `len`-able; iterate it
+    # directly where an iterator is needed.
+    #
+    # `.tolist()` converts the whole array to native Python ints in one C-level
+    # call; building the tuples row-by-row with `int(x)` is ~9x slower.
+    return tuple(map(tuple, _morton_order(shape).tolist()))
 
 
-def morton_order_iter(chunk_shape: tuple[int, ...]) -> Iterator[tuple[int, ...]]:
-    return iter(_morton_order_keys(tuple(chunk_shape)))
+@lru_cache(maxsize=16)
+def _lexicographic_order(shape: tuple[int, ...]) -> npt.NDArray[np.intp]:
+    # Lexicographic (C-order) coordinates, computed vectorized and cached so that
+    # the sharding codec's per-shard chunk grid is not rebuilt on every call.
+    # Equivalent to `np.array(list(np.ndindex(shape)))` but without the
+    # Python-level iteration over every coordinate.
+    n_dims = len(shape)
+    if n_dims == 0:
+        # A 0-d shard holds a single chunk addressed by the empty coordinate, so
+        # the coordinate array has one row and zero columns. np.indices(()) cannot
+        # express this, so build it directly. Matches list(np.ndindex(())) == [()].
+        order = np.empty((1, 0), dtype=np.intp)
+    else:
+        order = np.indices(shape, dtype=np.intp).reshape(n_dims, -1).T
+    order.flags.writeable = False
+    return order
 
 
-def c_order_iter(chunks_per_shard: tuple[int, ...]) -> Iterator[tuple[int, ...]]:
-    return itertools.product(*(range(x) for x in chunks_per_shard))
+@lru_cache(maxsize=16)
+def lexicographic_order_coords(shape: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
+    # The grid coordinates in lexicographic (row-major / C) order, as a cached
+    # sequence. The coordinate set of a finite grid has a known length and is
+    # reused in full on every shard write, so it is built once (vectorized, via
+    # `_lexicographic_order`) and cached per shape. Indexable and `len`-able;
+    # iterate it directly where an iterator is needed.
+    #
+    # `.tolist()` converts the whole array to native Python ints in one C-level
+    # call; building the tuples row-by-row with `int(x)` is ~9x slower.
+    return tuple(map(tuple, _lexicographic_order(shape).tolist()))
+
+
+@lru_cache(maxsize=16)
+def colexicographic_order_coords(shape: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
+    # The grid coordinates in colexicographic (column-major / F) order, as a cached
+    # sequence: the first axis varies fastest. Equivalent to reversing each axis,
+    # taking lexicographic order, and reversing the coordinates back. Cached per
+    # shape like its siblings so shard writes don't rebuild it.
+    return tuple(c[::-1] for c in lexicographic_order_coords(shape[::-1]))
 
 
 def get_indexer(

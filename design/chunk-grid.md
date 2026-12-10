@@ -162,9 +162,9 @@ class DimensionGrid(Protocol):
     @property
     def extent(self) -> int: ...
     def index_to_chunk(self, idx: int) -> int: ...
-    def chunk_offset(self, chunk_ix: int) -> int: ...     # raises IndexError if OOB
-    def chunk_size(self, chunk_ix: int) -> int: ...        # raises IndexError if OOB
-    def data_size(self, chunk_ix: int) -> int: ...         # raises IndexError if OOB
+    def chunk_offset(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
+    def chunk_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
+    def data_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
     def indices_to_chunks(self, indices: NDArray[np.intp]) -> NDArray[np.intp]: ...
     @property
     def unique_edge_lengths(self) -> Iterable[int]: ...
@@ -181,8 +181,8 @@ The protocol is `@runtime_checkable`, enabling polymorphic handling of both dime
 ```python
 @dataclass(frozen=True)
 class ChunkSpec:
-    slices: tuple[slice, ...]        # valid data region in array coordinates
-    codec_shape: tuple[int, ...]     # buffer shape for codec processing
+    slices: tuple[slice, ...]  # valid data region in array coordinates
+    codec_shape: tuple[int, ...]  # buffer shape for codec processing
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -199,34 +199,34 @@ For interior chunks, `shape == codec_shape`. For boundary chunks of a regular gr
 
 ```python
 # Creating arrays
-arr = zarr.create_array(shape=(100, 200), chunks=(10, 20))                          # regular
-arr = zarr.create_array(shape=(60, 100), chunks=[[10, 20, 30], [25, 25, 25, 25]])   # rectilinear
+arr = zarr.create_array(shape=(100, 200), chunks=(10, 20))  # regular
+arr = zarr.create_array(shape=(60, 100), chunks=[[10, 20, 30], [25, 25, 25, 25]])  # rectilinear
 
 # ChunkGrid as a collection
-grid = arr._chunk_grid            # ChunkGrid (bound to array shape)
-grid.grid_shape                   # (10, 10) — number of chunks per dimension
-grid.ndim                         # 2
-grid.is_regular                   # True if all dimensions are Fixed
+grid = arr._chunk_grid  # ChunkGrid (bound to array shape)
+grid.grid_shape  # (10, 10) — number of chunks per dimension
+grid.ndim  # 2
+grid.is_regular  # True if all dimensions are Fixed
 
-spec = grid[0, 1]                 # ChunkSpec for chunk at grid position (0, 1)
-spec.slices                       # (slice(0, 10), slice(20, 40))
-spec.shape                        # (10, 20) — data shape
-spec.codec_shape                  # (10, 20) — same for interior chunks
+spec = grid[0, 1]  # ChunkSpec for chunk at grid position (0, 1)
+spec.slices  # (slice(0, 10), slice(20, 40))
+spec.shape  # (10, 20) — data shape
+spec.codec_shape  # (10, 20) — same for interior chunks
 
-boundary = grid[9, 0]             # boundary chunk (extent=100, size=10)
-boundary.shape                    # (10, 20) — data shape
-boundary.codec_shape              # (10, 20) — codec sees full buffer
+boundary = grid[9, 0]  # boundary chunk (extent=100, size=10)
+boundary.shape  # (10, 20) — data shape
+boundary.codec_shape  # (10, 20) — codec sees full buffer
 
-grid[99, 99]                      # None — out of bounds
+grid[99, 99]  # None — out of bounds
 
-for spec in grid:                 # iterate all chunks
+for spec in grid:  # iterate all chunks
     ...
 
 # .chunks property: retained for regular grids, raises NotImplementedError for rectilinear
-arr.chunks                         # (10, 20)
+arr.chunks  # (10, 20)
 
 # .read_chunk_sizes / .write_chunk_sizes: works for all grids (dask-style)
-arr.write_chunk_sizes              # ((10, 10, ..., 10), (20, 20, ..., 20))
+arr.write_chunk_sizes  # ((10, 10, ..., 10), (20, 20, ..., 20))
 ```
 
 `ChunkGrid.__getitem__` constructs `ChunkSpec` using `chunk_size` for `codec_shape` and `data_size` for `slices`:
@@ -274,7 +274,10 @@ When `extent < sum(edges)`, the dimension is always stored as `VaryingDimension`
 {"name": "regular", "configuration": {"chunk_shape": [10, 20]}}
 
 # Rectilinear grid (with RLE compression and "kind" field):
-{"name": "rectilinear", "configuration": {"kind": "inline", "chunk_shapes": [[10, 20, 30], [[25, 4]]]}}
+{
+    "name": "rectilinear",
+    "configuration": {"kind": "inline", "chunk_shapes": [[10, 20, 30], [[25, 4]]]},
+}
 ```
 
 Both names deserialize to the same `ChunkGrid` class. The serialized form does not include the array extent — that comes from `shape` in array metadata and is combined with the chunk grid when constructing a `ChunkGrid` via `ChunkGrid.from_metadata()`.
@@ -300,7 +303,7 @@ RLE compression is used when serializing: runs of identical sizes become `[value
 
 For a single-element `chunk_shapes` tuple like `(10,)`, `RectilinearChunkGridMetadata.to_dict()` serializes it as a bare integer `10`. Per the rectilinear spec, a bare integer is repeated until the sum >= extent, preserving the full codec buffer size for boundary chunks.
 
-**Zero-extent handling:** Regular grids serialize zero-extent dimensions without issue (the format encodes only `chunk_shape`, no edges). Rectilinear grids cannot represent zero-extent dimensions because the spec requires at least one positive-integer edge length per axis.
+**Zero-extent handling:** Regular grids serialize zero-extent dimensions without issue (the format encodes only `chunk_shape`, no edges). Rectilinear grids store a zero-extent dimension with positive edge lengths: the spec requires every edge length to be at least 1, and the array form to list at least one edge length even for an axis of length 0. Those edges describe the chunks the dimension will grow into on `resize` or `append`; while the extent is 0 the dimension has zero chunks.
 
 #### read_chunk_sizes / write_chunk_sizes
 
@@ -319,14 +322,16 @@ The `read_chunk_sizes` and `write_chunk_sizes` properties provide universal acce
 ((10, 20, 30), (50, 50))
 ```
 
+One exception to the dask convention: a zero-length dimension reports `()`, where dask uses `(0,)`. That dimension has zero chunks, which matches `nchunks` and `cdata_shape`: a regular grid has ceil(0 / chunk length) = 0 chunks along it (regular grid spec), the rectilinear spec says an integer edge length on an axis of length 0 declares zero chunks, and for the rectilinear array form zarr-python counts only the chunks that overlap the extent. No chunk has length 0. Callers handing these sizes to dask convert `()` to `(0,)` at that boundary.
+
 The underlying `ChunkGrid.chunk_sizes` property (on the grid, not the array) returns the same as `write_chunk_sizes`.
 
 #### Resize
 
 ```python
-arr.resize((80, 100))       # re-binds extent; FixedDimension stays fixed
-arr.resize((200, 100))      # VaryingDimension grows by appending a new chunk
-arr.resize((30, 100))       # VaryingDimension shrinks: preserves all edges, re-binds extent
+arr.resize((80, 100))  # re-binds extent; FixedDimension stays fixed
+arr.resize((200, 100))  # VaryingDimension grows by appending a new chunk
+arr.resize((30, 100))  # VaryingDimension shrinks: preserves all edges, re-binds extent
 ```
 
 Resize uses `ChunkGrid.update_shape(new_shape)`, which delegates to each dimension's `.resize()` method:
@@ -363,8 +368,8 @@ When `chunks="keep"`, the logic checks `data._chunk_grid.is_regular`:
 The indexing pipeline is coupled to regular grid assumptions — every per-dimension indexer takes a scalar `dim_chunk_len: int` and uses `//` and `*`:
 
 ```python
-dim_chunk_ix = self.dim_sel // self.dim_chunk_len          # IntDimIndexer
-dim_offset = dim_chunk_ix * self.dim_chunk_len             # SliceDimIndexer
+dim_chunk_ix = self.dim_sel // self.dim_chunk_len  # IntDimIndexer
+dim_offset = dim_chunk_ix * self.dim_chunk_len  # SliceDimIndexer
 ```
 
 Replace `dim_chunk_len: int` with the dimension object (`FixedDimension | VaryingDimension`). The shared interface means the indexer code structure stays the same — `dim_sel // dim_chunk_len` becomes `dim_grid.index_to_chunk(dim_sel)`. O(1) for regular, binary search for varying.
@@ -461,7 +466,7 @@ Note: the *dimension* types (`FixedDimension`, `VaryingDimension`) do use a `Dim
 The resolution:
 - `.chunks` is retained for regular grids (returns `tuple[int, ...]` as before)
 - `.chunks` raises `NotImplementedError` for rectilinear grids with a message pointing to `.read_chunk_sizes`/`.write_chunk_sizes`
-- `.read_chunk_sizes` and `.write_chunk_sizes` return `tuple[tuple[int, ...], ...]` (dask convention) for all grids
+- `.read_chunk_sizes` and `.write_chunk_sizes` return `tuple[tuple[int, ...], ...]` (dask convention, except that a zero-length dimension reports `()`) for all grids
 
 @maxrjones noted in review that deprecating `.chunks` for regular grids was not desirable. The current branch does not deprecate it.
 
@@ -590,14 +595,18 @@ If cubed needs to support both old and new zarr-python:
 def _create_zarr_indexer(selection, shape, chunks):
     if zarr.__version__[0] == "3":
         from zarr.core.indexing import OrthogonalIndexer
+
         try:
             from zarr.core.chunk_grids import ChunkGrid
+
             return OrthogonalIndexer(selection, shape, ChunkGrid.from_sizes(shape, chunks))
         except ImportError:
             from zarr.core.chunk_grids import RegularChunkGrid
+
             return OrthogonalIndexer(selection, shape, RegularChunkGrid(chunk_shape=chunks))
     else:
         from zarr.indexing import OrthogonalIndexer
+
         return OrthogonalIndexer(selection, ZarrArrayIndexingAdaptor(shape, chunks))
 ```
 
@@ -625,13 +634,15 @@ def _resolve_chunk_grid(chunk_grid, shape):
     """Coerce ChunkGridMetadata to runtime ChunkGrid if needed."""
     from zarr.core.chunk_grids import ChunkGrid as _ChunkGrid
     from zarr.core.metadata.v3 import ChunkGridMetadata
+
     if isinstance(chunk_grid, _ChunkGrid):
         return chunk_grid
     if isinstance(chunk_grid, ChunkGridMetadata):
         warnings.warn(
             "Passing ChunkGridMetadata to indexers is deprecated. "
             "Use ChunkGrid.from_sizes() instead.",
-            DeprecationWarning, stacklevel=2,
+            DeprecationWarning,
+            stacklevel=2,
         )
         if hasattr(chunk_grid, "chunk_shape"):
             return _ChunkGrid.from_sizes(shape, tuple(chunk_grid.chunk_shape))
