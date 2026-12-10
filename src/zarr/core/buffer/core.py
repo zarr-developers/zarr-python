@@ -572,6 +572,12 @@ def _array_all_equal(data: NDArrayLike, other: Any, equal_nan: bool) -> bool:
         return bool(np.array_equal(_data.view(bitwise_dtype), other.view(bitwise_dtype)))
     # use array_equal to obtain equal_nan=True functionality
     _data, other = np.broadcast_arrays(data, other)
+    if equal_nan and _data.dtype.kind == "c":
+        # NumPy treats a NaN in either component as a NaN for the whole value.
+        return bool(
+            np.array_equal(_data.real, other.real, equal_nan=True)
+            and np.array_equal(_data.imag, other.imag, equal_nan=True)
+        )
     return bool(
         np.array_equal(
             _data,
