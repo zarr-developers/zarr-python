@@ -28,8 +28,10 @@ def write_into(
     The source must expose ``shape``, a NumPy-compatible ``dtype``, and basic
     integer/slice assignment. Values are snapshotted and converted before the
     first mutation, so source aliases and conversion failures are safe. Extra
-    leading singleton value axes are accepted, as in NumPy assignment. Repeated
-    source coordinates receive the last value in C order of the view.
+    leading singleton value axes are accepted, as in NumPy assignment. A source
+    coordinate the view addresses more than once receives one of the values
+    written to it, whole, but which one is unspecified; deduplicate the
+    selection first to control it.
 
     Independent affine maps use one basic assignment. Other selections are
     scattered in bulk: a NumPy source receives one fancy assignment, and a
@@ -123,8 +125,7 @@ def _write_affine(source: Any, transform: IndexTransform, broadcast: Any) -> boo
         output.input_dimension for output in transform.output if isinstance(output, DimensionMap)
     ]
     if (
-        any(isinstance(output, ArrayMap) for output in transform.output)
-        or len(set(axes)) != len(axes)
+        len(set(axes)) != len(axes)
         or any(shape[axis] != 1 for axis in range(len(shape)) if axis not in axes)
         or any(
             isinstance(output, DimensionMap) and output.stride == 0 for output in transform.output
@@ -134,19 +135,21 @@ def _write_affine(source: Any, transform: IndexTransform, broadcast: Any) -> boo
     selection: list[int | slice] = []
     reverse_axes: list[int] = []
     for output in transform.output:
+        if isinstance(output, ArrayMap):
+            # An index array is a gather, not one basic assignment.
+            return False
         if isinstance(output, ConstantMap):
             selection.append(output.offset)
+            continue
+        axis = output.input_dimension
+        start = output.offset + output.stride * transform.domain.inclusive_min[axis]
+        if output.stride < 0:
+            reverse_axes.append(axes.index(axis))
+            selection.append(
+                slice(start + output.stride * (shape[axis] - 1), start + 1, -output.stride)
+            )
         else:
-            assert isinstance(output, DimensionMap)
-            axis = output.input_dimension
-            start = output.offset + output.stride * transform.domain.inclusive_min[axis]
-            if output.stride < 0:
-                reverse_axes.append(axes.index(axis))
-                selection.append(
-                    slice(start + output.stride * (shape[axis] - 1), start + 1, -output.stride)
-                )
-            else:
-                selection.append(slice(start, start + output.stride * shape[axis], output.stride))
+            selection.append(slice(start, start + output.stride * shape[axis], output.stride))
     unused = tuple(axis for axis in range(len(shape)) if axis not in axes)
     squeezed = np.squeeze(broadcast, axis=unused)
     remaining = sorted(axes)
@@ -166,19 +169,11 @@ def _domain_cells(shape: tuple[int, ...]) -> np.ndarray[Any, np.dtype[np.intp]]:
     return np.indices(shape, dtype=np.intp).reshape(len(shape), -1).T
 
 
-def _last_occurrences(flat: np.ndarray[Any, Any]) -> np.ndarray[Any, np.dtype[np.intp]]:
-    """Positions to keep so that repeated flat indices take their last value."""
-    _, first_in_reversed = np.unique(flat[::-1], return_index=True)
-    return np.asarray(len(flat) - 1 - first_in_reversed, dtype=np.intp)
-
-
 def _scatter_numpy(source: np.ndarray[Any, Any], transform: IndexTransform, broadcast: Any) -> None:
     """One fancy assignment: NumPy sources need no read-modify-write."""
     positions = _domain_cells(transform.domain.shape)
     coords = transform.apply_many(positions + np.asarray(transform.domain.inclusive_min))
-    flat = np.asarray(np.ravel_multi_index(tuple(coords.T), source.shape), dtype=np.intp)
-    keep = _last_occurrences(flat)
-    source[tuple(coords[keep].T)] = broadcast[tuple(positions[keep].T)]
+    source[tuple(coords.T)] = broadcast[tuple(positions.T)]
 
 
 def _scatter_planned(
@@ -204,8 +199,7 @@ def _scatter_planned(
         flat = np.asarray(
             np.ravel_multi_index(tuple((local - hull_min).T), hull_shape), dtype=np.intp
         )
-        keep = _last_occurrences(flat)
-        np.put(block, flat[keep], np.asarray(broadcast[tuple(positions[keep].T)]))
+        np.put(block, flat, np.asarray(broadcast[tuple(positions.T)]))
         source[box] = block
 
 

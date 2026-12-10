@@ -100,8 +100,55 @@ print(group)
    group = zarr.open_group(UPath('s3://noaa-nwm-retro-v2-zarr-pds', anon=True), mode='r')
    ```
 
+- a [`URLPipeline`][zarr.storage.URLPipeline], the parsed form of a
+  [URL pipeline](#user-guide-url-pipelines) such as `s3://bucket/data.zip|zip:`, which
+  is resolved through registered adapters.
+
 - a [`Store`][zarr.abc.store.Store] or [`StorePath`][zarr.storage.StorePath] -
   see explicit store creation below.
+
+## URL Pipelines {#user-guide-url-pipelines}
+
+Zarr supports [URL pipelines](https://github.com/jbms/url-pipeline): `|`-chained URLs
+read left to right. The first sub-URL locates a resource with a conventional URL; each
+later sub-URL names an *adapter* that reinterprets everything to its left (e.g.
+`s3://bucket/data.zip|zip:|zarr3:`). Adapters are provided by packages; see
+[custom URL pipeline adapters](extending.md#custom-url-pipeline-adapters).
+
+Parse a pipeline with [`URLPipeline.from_url`][zarr.storage.URLPipeline.from_url] and
+pass it to any function that accepts a `StoreLike`. At present, this is the only way a string is
+read as a pipeline: a plain string store specification currently maintains its existing meaning, so a
+local path containing `|` still names a directory.
+
+```python exec="true" session="storage" source="above" result="ansi"
+from zarr.storage import URLPipeline
+
+pipeline = URLPipeline.from_url("memory://pipeline-demo|zarr2:")
+group = zarr.open_group(pipeline, mode="w")
+print(zarr.open_group(pipeline, mode="r").metadata.zarr_format)
+```
+
+A trailing `zarr2:` or `zarr3:` *format segment* selects the zarr format,
+and its body (`zarr3:path/to/node`) is the node path; `zarr:` gives a node path and
+detects the format. A conflicting `zarr_format` argument raises `ValueError`, including
+the default `zarr_format=3` of `zarr.create_array`, `Group.open`, `Group.from_store` and
+`Array.open`.
+
+The root sub-URL must carry a scheme, so a local path is spelled as an absolute `file:`
+URL (`file:/data/x.zarr`, with at most a `localhost` authority). Every `memory:` root
+addresses one managed in-memory store, and its body is a path within it (`memory:a` ≡
+`memory:/a` ≡ `memory://a`); data lives only while some store object refers to it.
+Neither root accepts `.` or `..` path components, and drive letters are only special on
+Windows. No percent-escape is decoded anywhere in a pipeline. Other roots, such as
+`s3://...`, are opened exactly as the same plain string would be.
+
+`storage_options` configure the root sub-URL, and every adapter in the pipeline can
+see them. When a pipeline may come from an untrusted source, keep credentials out of
+`storage_options` unless you trust every installed adapter, and don't accept `memory:`
+roots in a process that serves several users: the in-memory store is process-wide.
+
+For complex store configurations, explicit store creation, as described below, may be
+required.
 
 ## Explicit Store Creation
 
@@ -176,8 +223,54 @@ store = zarr.storage.FsspecStore(fs, path='noaa-nwm-retro-v2-zarr-pds', read_onl
 print(store)
 ```
 
-When using an S3-compatible service other than AWS, pass the service endpoint to the
-filesystem via `client_kwargs={'endpoint_url': 'https://...'}`.
+#### Authentication
+
+The examples above use anonymous access (`anon=True`) to a public bucket. To read from or write
+to a private bucket, pass your credentials through `storage_options`. These options go to the
+fsspec filesystem that the URL's scheme selects ([`s3fs.S3FileSystem`](https://s3fs.readthedocs.io/en/latest/api.html#s3fs.core.S3FileSystem)
+for `s3://`), so the accepted keys are that filesystem's arguments. For S3 the usual ones are
+`key`, `secret` and `token`:
+
+```python exec="false" reason="requires private S3 credentials not available in the docs build environment"
+store = zarr.storage.FsspecStore.from_url(
+    's3://my-private-bucket/path',
+    storage_options={
+        'key': '<ACCESS_KEY_ID>',
+        'secret': '<SECRET_ACCESS_KEY>',
+        # 'token': '<SESSION_TOKEN>',  # only for temporary credentials
+    },
+)
+group = zarr.open_group(store=store, mode='r')
+```
+
+If you leave the credentials out, s3fs looks for them where other AWS tools do: the
+environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the shared credentials
+file `~/.aws/credentials`, or an instance or role profile.
+
+#### S3-compatible services
+
+For an S3-compatible service other than AWS, such as [MinIO](https://min.io/), keep the
+`s3://` URL that names the bucket, and pass the service's address as `endpoint_url`:
+
+```python exec="false" reason="requires a running S3-compatible server not available in the docs build environment"
+store = zarr.storage.FsspecStore.from_url(
+    's3://my-bucket/path',
+    storage_options={
+        'key': '<ACCESS_KEY_ID>',
+        'secret': '<SECRET_ACCESS_KEY>',
+        'endpoint_url': 'http://localhost:9000',
+    },
+)
+```
+
+!!! note
+    Use the bucket's `s3://` URL, not the server's `http://` address. An `http://` or
+    `https://` URL selects fsspec's HTTP filesystem, which passes `storage_options` it does
+    not recognize to each HTTP request, and the request fails with
+    `TypeError: ClientSession._request() got an unexpected keyword argument 'key'`.
+    Credentials also belong at the top level of `storage_options`: placed inside
+    `client_kwargs`, which s3fs passes to the aiobotocore client, they fail with
+    `TypeError: AioSession._create_client() got an unexpected keyword argument 'key'`.
 
 ### Memory Store
 

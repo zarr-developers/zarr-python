@@ -46,14 +46,13 @@ from zarr.core.chunk_utils import (
 )
 from zarr.core.common import (
     ShapeLike,
+    parse_chunk_shape,
     parse_named_configuration,
     parse_shapelike,
     product,
 )
 from zarr.core.config import config as zarr_config
-from zarr.core.dtype.common import HasEndianness
 from zarr.core.dtype.npy.int import UInt64
-from zarr.core.dtype.npy.structured import Struct
 from zarr.core.indexing import (
     BasicIndexer,
     ChunkProjection,
@@ -355,7 +354,7 @@ class _ShardReader(ShardMapping):
 
     def __getitem__(self, chunk_coords: tuple[int, ...]) -> Buffer:
         chunk_byte_slice = self.index.get_chunk_slice(chunk_coords)
-        if chunk_byte_slice:
+        if chunk_byte_slice is not None:
             return self.buf[chunk_byte_slice[0] : chunk_byte_slice[1]]
         raise KeyError
 
@@ -422,6 +421,27 @@ def _drops_only_unit_axes(shape: tuple[int, ...], full: tuple[int, ...]) -> bool
     return all(full_size == 1 for full_size in remaining)
 
 
+def _check_index_codecs_fixed_size(index_codecs: tuple[Codec, ...]) -> None:
+    """Reject index codecs whose encoded size is not fixed.
+
+    The spec forbids variable-size codecs (such as compressors) in `index_codecs`:
+    the shard index is located by its byte size, which must be known before the
+    index is read.
+    """
+    variable_size = [codec for codec in index_codecs if not codec.is_fixed_size]
+    if variable_size:
+        raise ValueError(
+            "Sharding `index_codecs` must produce a fixed-size encoding, but these codecs "
+            f"do not: {variable_size}. Compression codecs cannot be used for the shard index."
+        )
+
+
+def _parse_inner_chunk_shape(data: ShapeLike) -> tuple[int, ...]:
+    """Parse the inner chunk shape of a sharding codec: a shape (see `parse_shapelike`)
+    whose every size is a chunk edge length, so at least 1 (see `parse_chunk_shape`)."""
+    return parse_chunk_shape(parse_shapelike(data))
+
+
 @dataclass(frozen=True)
 class ShardingCodec(
     ArrayBytesCodec, ArrayBytesCodecPartialDecodeMixin, ArrayBytesCodecPartialEncodeMixin
@@ -445,14 +465,18 @@ class ShardingCodec(
         self,
         *,
         chunk_shape: ShapeLike,
-        codecs: Iterable[Codec | dict[str, JSON]] = (BytesCodec(),),
-        index_codecs: Iterable[Codec | dict[str, JSON]] = (BytesCodec(), Crc32cCodec()),
+        codecs: Iterable[Codec | dict[str, JSON]] = (BytesCodec(endian="little"),),
+        index_codecs: Iterable[Codec | dict[str, JSON]] = (
+            BytesCodec(endian="little"),
+            Crc32cCodec(),
+        ),
         index_location: ShardingCodecIndexLocation | IndexLocation = "end",
         subchunk_write_order: SubchunkWriteOrder = "morton",
     ) -> None:
-        chunk_shape_parsed = parse_shapelike(chunk_shape)
+        chunk_shape_parsed = _parse_inner_chunk_shape(chunk_shape)
         codecs_parsed = parse_codecs(codecs)
         index_codecs_parsed = parse_codecs(index_codecs)
+        _check_index_codecs_fixed_size(index_codecs_parsed)
         index_location_coerced = _coerce_enum_input(
             index_location, "index_location", "ShardingCodec"
         )
@@ -488,7 +512,7 @@ class ShardingCodec(
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         config = state["configuration"]
-        object.__setattr__(self, "chunk_shape", parse_shapelike(config["chunk_shape"]))
+        object.__setattr__(self, "chunk_shape", _parse_inner_chunk_shape(config["chunk_shape"]))
         object.__setattr__(self, "codecs", parse_codecs(config["codecs"]))
         object.__setattr__(self, "index_codecs", parse_codecs(config["index_codecs"]))
         object.__setattr__(self, "index_location", _parse_index_location(config["index_location"]))
@@ -616,6 +640,28 @@ class ShardingCodec(
                         f"Chunk edge length {edge} in dimension {i} is not "
                         f"divisible by the shard's inner chunk size {inner}."
                     )
+        self._validate_inner_codecs(dtype)
+
+    def _validate_inner_codecs(self, dtype: ZDType[TBaseDType, TBaseScalar]) -> None:
+        """Validate the codecs that encode each inner chunk, as array metadata validates
+        its codecs: each against the chunk the codecs before it leave it, a regular
+        grid of one inner chunk. A sharding codec among them is thereby checked against
+        the chunk it splits, which `validate` of the outer codec alone does not see.
+        """
+        spec = ArraySpec(
+            shape=self.chunk_shape,
+            dtype=dtype,
+            fill_value=dtype.default_scalar(),
+            config=ArrayConfig.from_dict({}),
+            prototype=default_buffer_prototype(),
+        )
+        for codec in self.codecs:
+            codec.validate(
+                shape=spec.shape,
+                dtype=spec.dtype,
+                chunk_grid=RegularChunkGridMetadata(chunk_shape=spec.shape),
+            )
+            spec = codec.resolve_metadata(spec)
 
     def _get_inner_chunk_transform(self, shard_spec: ArraySpec) -> Any:
         """The synchronous transform for the inner codec chain.
@@ -648,6 +694,7 @@ class ShardingCodec(
         self, index_bytes: Buffer, chunks_per_shard: tuple[int, ...]
     ) -> _ShardIndex:
         """Decode shard index synchronously using ChunkTransform."""
+        self._check_shard_index_size(index_bytes, chunks_per_shard)
         index_transform = self._get_index_chunk_transform(chunks_per_shard)
         index_spec = self._get_index_chunk_spec(chunks_per_shard)
         index_array = index_transform.decode_chunk(index_bytes, index_spec)
@@ -1138,8 +1185,6 @@ class ShardingCodec(
           dtype/endian view with no reordering. A trailing crc32c is NOT accepted
           (the bulk path can't verify per-chunk checksums, so crc shards keep the
           per-chunk path's corruption detection);
-        - the data type is not structured (the byte-order handling below has no
-          `Struct` branch);
         - `indexer` is an identity full-shard read (`_is_identity_full_read`);
         - the stored index is dense (every chunk present, equal fixed length,
           exactly tiling the data section) so the data section is a regular
@@ -1148,7 +1193,8 @@ class ShardingCodec(
         Chunk positions are read from the stored index, so this is correct for
         any `subchunk_write_order` (morton / lexicographic / colexicographic /
         unordered). The on-disk byte order is taken from the BytesCodec's
-        `endian`, so big- and little-endian shards both decode correctly.
+        `endian` (`BytesCodec._stored_dtype`), so big- and little-endian shards,
+        structured ones included, decode as they do on the per-chunk path.
         """
         # --- gate on a trivial, fixed-size inner codec chain ---
         if not self._inner_codecs_fixed_size:
@@ -1162,12 +1208,6 @@ class ShardingCodec(
         if len(self.codecs) != 1 or not isinstance(self.codecs[0], BytesCodec):
             return None
         ab_codec = self.codecs[0]
-
-        # The byte-order handling below lacks the structured-dtype branch of
-        # `BytesCodec._decode_sync` (which applies `newbyteorder` to multi-byte
-        # struct fields), so structured dtypes must take the per-chunk path.
-        if isinstance(shard_spec.dtype, Struct):
-            return None
 
         chunks_per_shard = self._get_chunks_per_shard(shard_spec)
         chunk_spec = self._get_chunk_spec(shard_spec)
@@ -1208,21 +1248,16 @@ class ShardingCodec(
         # a dense, crc-free, fixed-size layout the payload length is exactly the
         # encoded item-bytes of one chunk.
         native_dtype = shard_spec.dtype.to_native_dtype()
-        raw = shard_bytes.as_numpy_array().view(np.uint8)
+        # `as_array_like`, not `as_numpy_array`: the payloads must stay in the
+        # buffer's own memory (a CuPy array under `zarr.config.enable_gpu()`), or
+        # assigning them into a device `out` below fails.
+        raw = shard_bytes.as_array_like()
         payload = chunk_byte_length
         cs = self.chunk_shape
-
         # On-disk byte order is carried by the BytesCodec's `endian`, NOT by the
-        # data type (zarr v3). Build the read-view dtype from the codec's endian
-        # exactly as BytesCodec._decode_sync does, so a big-endian shard read on a
-        # little-endian host (or vice versa) is interpreted correctly. Assigning
-        # into the native-dtype `out` then performs any needed byteswap. `endian`
-        # is now a plain Literal['little', 'big'] | None string (no longer an enum).
-        endian_str = ab_codec.endian
-        if isinstance(chunk_spec.dtype, HasEndianness):
-            stored_dtype = replace(chunk_spec.dtype, endianness=endian_str).to_native_dtype()  # type: ignore[call-arg]
-        else:
-            stored_dtype = chunk_spec.dtype.to_native_dtype()
+        # data type (zarr v3). Assigning the stored-order view into the
+        # native-dtype `out` performs any needed byteswap.
+        stored_dtype = ab_codec._stored_dtype(chunk_spec.dtype)
 
         offsets = index.offsets_and_lengths[..., 0].reshape(-1)  # localized coords, C-order
         coords_c = list(np.ndindex(chunks_per_shard))
@@ -1231,7 +1266,7 @@ class ShardingCodec(
         )
         for flat, coord in enumerate(coords_c):
             start = int(offsets[flat])
-            chunk = raw[start : start + payload].view(stored_dtype).reshape(cs)
+            chunk = raw[start : start + payload].view(stored_dtype).reshape(cs)  # type: ignore[attr-defined]
             sel = tuple(slice(c * s, c * s + s) for c, s in zip(coord, cs, strict=True))
             out[sel] = chunk
         return out
@@ -1384,7 +1419,8 @@ class ShardingCodec(
                 prototype=chunk_spec.prototype,
                 chunks_per_shard=chunks_per_shard,
             )
-            shard_reader = shard_reader or _ShardReader.create_empty(chunks_per_shard)
+            if shard_reader is None:
+                shard_reader = _ShardReader.create_empty(chunks_per_shard)
             # Use vectorized lookup for better performance. The lexicographic
             # coordinate array and keys are cached, so neither is rebuilt on
             # every write.
@@ -1528,6 +1564,7 @@ class ShardingCodec(
         # the synchronous read paths cannot use but this async path still can.
         if self._index_codecs_sync_capable():
             return self._decode_shard_index_sync(index_bytes, chunks_per_shard)
+        self._check_shard_index_size(index_bytes, chunks_per_shard)
         index_array = next(
             iter(
                 await get_pipeline_class()
@@ -1561,6 +1598,23 @@ class ShardingCodec(
         if index_bytes is None:
             raise RuntimeError("Encoding the shard index produced no bytes.")
         return index_bytes
+
+    def _check_shard_index_size(
+        self, index_bytes: Buffer, chunks_per_shard: tuple[int, ...]
+    ) -> None:
+        """Raise if `index_bytes` is shorter than the encoded shard index.
+
+        A stored shard always holds its index, so a shorter read means the
+        stored value is truncated (a zero-length value included). Every read
+        and write path decodes the index through here, so they all reject it
+        alike. zarrs and tensorstore also reject such a shard.
+        """
+        expected = self._shard_index_size(chunks_per_shard)
+        if len(index_bytes) < expected:
+            raise ValueError(
+                f"The stored shard is too short to hold its index: read {len(index_bytes)} "
+                f"bytes of index, expected {expected}. The shard is truncated or corrupt."
+            )
 
     def _shard_index_size(self, chunks_per_shard: tuple[int, ...]) -> int:
         return (
@@ -1650,7 +1704,7 @@ class ShardingCodec(
 
         return (
             await _ShardReader.from_bytes(shard_bytes, self, chunks_per_shard)
-            if shard_bytes
+            if shard_bytes is not None
             else None
         )
 

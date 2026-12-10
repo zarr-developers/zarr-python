@@ -7,7 +7,7 @@ Documentation: <https://zarr-http-server.readthedocs.io/>
 `zarr-http-server` exposes a Zarr `Store`, `Array`, or `Group` over HTTP via an
 ASGI app, so any HTTP-capable client — including zarr-python itself, via
 `FsspecStore` or `ObjectStore` — can read the data. The app is built on
-[Starlette](https://www.starlette.io/) and can be run with any ASGI server;
+[Starlette](https://starlette.dev/) and can be run with any ASGI server;
 the `serve` / `serve_background` helpers run it with
 [Uvicorn](https://uvicorn.dev/).
 
@@ -30,7 +30,7 @@ store = zarr.storage.MemoryStore()
 array = zarr.create_array(store, shape=(100,), chunks=(10,), dtype="float64")
 
 with serve_background(node_app(array)) as server:
-    print(server.url)   # e.g. http://127.0.0.1:8000
+    print(server.url)  # e.g. http://127.0.0.1:8000
 ```
 
 Building an app and running it are separate steps, and either app works with

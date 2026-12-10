@@ -142,6 +142,9 @@ class ArraySettings(_ConfigNode):
     rectilinear_chunks: bool = False
     sharding_coalesce_max_gap_bytes: int = 1 << 20
     sharding_coalesce_max_bytes: int = 16 << 20
+    # Decoding data with the pickle codec can execute arbitrary code,
+    # so it must be explicitly enabled.
+    allow_unsafe_pickle_decode: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -628,6 +631,8 @@ class ZarrConfigManager:
     def get(self, key: Literal["array.sharding_coalesce_max_gap_bytes"]) -> int: ...
     @overload
     def get(self, key: Literal["array.sharding_coalesce_max_bytes"]) -> int: ...
+    @overload
+    def get(self, key: Literal["array.allow_unsafe_pickle_decode"]) -> bool: ...
     @overload
     def get(self, key: Literal["async.concurrency"]) -> int: ...
     @overload

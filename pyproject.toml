@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.29.0", "hatch-vcs"]
+requires = ["hatchling>=1.29.0", "hatch-vcs", "setuptools-scm>=9"]
 build-backend = "hatchling.build"
 
 # An allowlist, not a blocklist: anything new — a subpackage under `packages/`, a
@@ -19,6 +19,8 @@ include = [
   "/examples",
   "/mkdocs.yml",
   "/mkdocs_hooks.py",
+  "/Justfile",
+  "/ci",
 ]
 
 [project]
@@ -43,9 +45,10 @@ maintainers = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    'packaging>=22.0',
+    'packaging>=24.0',
     'numpy>=2',
-    'numcodecs>=0.14',
+    # 0.16.6 and 0.17.1 refuse to unpickle untrusted data (GHSA-jqc8-qjfv-5m6r); 0.17.0 does not.
+    'numcodecs>=0.16.6,!=0.17.0',
     'google-crc32c>=1.5',
     'typing_extensions>=4.14',
     'donfig>=0.8',
@@ -67,6 +70,7 @@ classifiers = [
     'Programming Language :: Python :: 3.12',
     'Programming Language :: Python :: 3.13',
     'Programming Language :: Python :: 3.14',
+    'Programming Language :: Python :: 3.15',
 ]
 license = "MIT"
 license-files = ["LICENSE.txt"]
@@ -81,7 +85,7 @@ remote = [
 gpu = [
     "cupy-cuda12x; sys_platform != 'darwin'",
 ]
-cast-value-rs = ["cast-value-rs>=0.4.2"]
+cast-value-rs = ["cast-value-rs>=0.5.1"]
 cli = ["typer"]
 optional = ["universal-pathlib"]
 
@@ -107,19 +111,17 @@ homepage = "https://github.com/zarr-developers/zarr-python"
 # pins deliberately, e.g. via dependabot or `uv lock --upgrade`.
 [dependency-groups]
 test = [
-    "coverage==7.16.0",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "coverage==7.18.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
-    "pytest-accept==0.3.0",
-    "numpydoc==1.10.0",
-    "hypothesis==6.167.1",
+    "numpydoc==1.11.0",
+    "hypothesis==6.170.27",
     "pytest-reportlog==1.0.0",
     "pytest-xdist==3.8.0",
-    "pytest-benchmark==5.3.0",
-    "pytest-codspeed==5.0.3",
-    "tomlkit==0.15.1",
-    "uv==0.12.9",
+    "pytest-benchmark==5.3.1",
+    "pytest-codspeed==5.0.4",
+    "uv==0.13.12",
 ]
 remote-tests = [
     {include-group = "test"},
@@ -127,37 +129,37 @@ remote-tests = [
     "obstore>=0.5.1",
     "botocore",
     "s3fs>=2023.10.0",
-    "moto[s3,server]==5.2.3",
+    "moto[s3,server]==5.2.6",
     "requests==2.34.2",
 ]
 release = [
-    "towncrier==25.8.0",
+    "towncrier==26.9.0",
 ]
 docs = [
     # Doc building
-    "mkdocs-material[imaging]==9.7.7",
+    "mkdocs-material[imaging]==9.8.2",
     "mkdocs==1.6.1",
-    "mkdocstrings==1.0.6",
-    "mkdocstrings-python==2.0.8",
+    "mkdocstrings==1.0.8",
+    "mkdocstrings-python==2.0.11",
     "mike==2.2.0",
     "mkdocs-redirects==1.2.3",
-    "markdown-exec[ansi]==1.12.3",
-    "griffe-inherited-docstrings==1.1.3",
-    "ruff==0.16.5",
+    "markdown-exec[ansi]==1.14.0",
+    "griffe-inherited-docstrings==1.1.4",
+    "ruff==0.17.6",
     # Changelog generation
     {include-group = "release"},
     # Optional dependencies to run examples
     "numcodecs[msgpack]",
     "s3fs>=2023.10.0",
-    "astroid==4.3.1",
-    "pytest==9.1.1",
+    "astroid==4.4.1",
+    "pytest==9.2.0",
 ]
 dev = [
     {include-group = "test"},
     {include-group = "remote-tests"},
     {include-group = "docs"},
     "universal-pathlib",
-    "mypy==2.3.1",
+    "mypy==2.4.1",
 ]
 
 [tool.coverage.report]
@@ -177,7 +179,7 @@ version.source = "vcs"
 # including the `zarr_metadata-v*` and `zarr_http_server-v*` tags used to
 # release the subpackages under `packages/` — which would make a from-source
 # build report e.g. a `0.2.x` version instead of `3.x`.
-version.raw-options = { git_describe_command = "git describe --dirty --tags --long --match v*" }
+version.raw-options = { scm = { git = { describe_command = "git describe --dirty --tags --long --match v*" } } }
 
 [tool.hatch.build]
 hooks.vcs.version-file = "src/zarr/_version.py"
@@ -191,7 +193,7 @@ dependency-groups = ["test"]
 [tool.hatch.envs.test.env-vars]
 
 [[tool.hatch.envs.test.matrix]]
-python = ["3.12", "3.13", "3.14"]
+python = ["3.12", "3.13", "3.14", "3.15"]
 deps = ["minimal", "optional"]
 
 [tool.hatch.envs.test.overrides]
@@ -204,25 +206,6 @@ matrix.deps.features = [
 matrix.deps.dependency-groups = [
   {value = "remote-tests", if = ["optional"]},
 ]
-
-[tool.hatch.envs.test.scripts]
-run-coverage = [
-    "coverage run --source=src -m pytest --ignore tests/benchmarks --junitxml=junit.xml -o junit_family=legacy {args:}",
-    "coverage xml",
-]
-run-coverage-html = [
-    "coverage run --source=src -m pytest --ignore tests/benchmarks {args:}",
-    "coverage html",
-]
-run = "pytest --ignore tests/benchmarks"
-run-verbose = "run-coverage --verbose"
-run-hypothesis = [
-    "coverage run --source=src -m pytest -nauto --run-slow-hypothesis tests/test_properties.py tests/test_store/test_stateful* {args:}",
-    "coverage xml",
-]
-run-benchmark = "pytest --benchmark-enable tests/benchmarks"
-serve-coverage-html = "python -m http.server -d htmlcov 8000"
-list-env = "pip list"
 
 [tool.hatch.envs.gputest]
 template = "test"
@@ -237,13 +220,6 @@ features = ["gpu"]
 
 [[tool.hatch.envs.gputest.matrix]]
 python = ["3.12", "3.13"]
-
-[tool.hatch.envs.gputest.scripts]
-run-coverage = [
-    "coverage run --source=src -m pytest -m gpu --junitxml=junit.xml -o junit_family=legacy --ignore tests/benchmarks {args:}",
-    "coverage xml",
-]
-run = "pytest -m gpu --ignore tests/benchmarks"
 
 [tool.hatch.envs.upstream]
 template = 'test'
@@ -274,9 +250,9 @@ python = "3.12"
 features = ["remote"]
 dependency-groups = ["remote-tests"]
 extra-dependencies = [
-    'packaging==22.*',
+    'packaging==24.*',
     'numpy==2.0.*',
-    'numcodecs==0.14.*',  # 0.14 needed for zarr3 codecs
+    'numcodecs==0.16.*',
     'fsspec==2023.10.0',
     's3fs==2023.10.0',
     'universal_pathlib==0.2.0',
@@ -289,20 +265,6 @@ extra-dependencies = [
 [tool.hatch.envs.default]
 installer = "uv"
 
-[tool.hatch.envs.docs]
-features = ['remote']
-dependency-groups = ['docs']
-
-[tool.hatch.envs.docs.env-vars]
-DISABLE_MKDOCS_2_WARNING = "true"
-NO_MKDOCS_2_WARNING = "true"
-
-[tool.hatch.envs.docs.scripts]
-serve = "mkdocs serve --watch src"
-build = "mkdocs build"
-check = "mkdocs build --strict"
-readthedocs = "rm -rf $READTHEDOCS_OUTPUT/html && cp -r site $READTHEDOCS_OUTPUT/html"
-
 [tool.hatch.envs.doctest]
 description = "Test environment for validating executable code blocks in documentation"
 features = ['remote']
@@ -310,10 +272,6 @@ dependency-groups = ['remote-tests']
 extra-dependencies = [
     "pytest-examples",
 ]
-
-[tool.hatch.envs.doctest.scripts]
-test = "pytest tests/test_docs.py -v"
-list-env = "pip list"
 
 [tool.ruff]
 line-length = 100
@@ -343,6 +301,7 @@ extend-exclude = [
 [tool.ruff.lint]
 extend-select = [
     "ANN",  # flake8-annotations
+    "ASYNC",  # flake8-async
     "B",    # flake8-bugbear
     "C4",   # flake8-comprehensions
     "EXE",  # flake8-executable
@@ -371,7 +330,6 @@ extend-select = [
 ]
 ignore = [
     "ANN401",
-    "PT011",  # TODO: apply this rule
     "RET505",
     "RET506",
     "RUF005",
@@ -402,8 +360,6 @@ ignore = [
 "**/tests/**" = ["S101"]
 "**/examples/**" = ["S101"]
 "**/testing/**" = ["S101"]
-# zarr-indexing still has asserts in runtime code; tracked as a separate change.
-"packages/zarr-indexing/src/**" = ["S101"]
 
 [tool.mypy]
 files = ["src", "tests"]
@@ -417,30 +373,9 @@ strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "truthy-iterable"]
 
+# TODO: fix the type errors in these modules and remove them from this list
 [[tool.mypy.overrides]]
 module = [
-    "tests.package_with_entrypoint.*",
-    "zarr.testing.stateful",
-    "tests.test_codecs.test_transpose",
-    "tests.test_config",
-    "tests.test_store.test_zip",
-    "tests.test_store.test_local",
-    "tests.test_store.test_memory",
-    "tests.test_codecs.test_codecs",
-    "tests.test_metadata.*",
-    "tests.test_store.test_core",
-    "tests.test_store.test_logging",
-    "tests.test_store.test_object",
-    "tests.test_store.test_stateful",
-    "tests.test_store.test_wrapper",
-]
-strict = false
-
-# TODO: Move the next modules up to the strict = false section
-# and fix the errors
-[[tool.mypy.overrides]]
-module = [
-    "tests.test_store.test_fsspec",
     "tests.test_group",
     "tests.test_indexing",
     "tests.test_properties",
@@ -485,10 +420,13 @@ filterwarnings = [
     "error",
     "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
     "ignore:Numcodecs codecs are not in the Zarr version 3 specification.*:UserWarning",
+    # "(in|while)" and "(in|on|while)" below: an error in a finalizer is reported as
+    # "Exception ignored in: ..." up to Python 3.13, and as "Exception ignored while ..." from 3.14.
+    # Weakref callbacks, which s3fs uses, can also say "Exception ignored on calling ..." from 3.14.
     # s3fs finalizers can fail during session cleanup when aiobotocore sessions are garbage
     # collected without being entered. This is a known issue in s3fs/aiobotocore, and pytest
     # per-test filterwarnings markers can't catch it (https://github.com/pytest-dev/pytest/issues/14096).
-    "ignore:Exception ignored ((on calling weakref callback)|(in[\\s\\S]*Session was never entered)):pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|on|while)[\\s\\S]*Session was never entered:pytest.PytestUnraisableExceptionWarning",
     # pytest-asyncio implicitly creates an event loop in _get_event_loop_no_warn during
     # fixture setup/teardown and never closes it (allocation site verified with
     # PYTHONTRACEMALLOC: pytest_asyncio/plugin.py). When the garbage collector reclaims
@@ -498,14 +436,16 @@ filterwarnings = [
     # pipeline suites. The message contains only the __del__ repr, so these patterns cannot
     # scope to pytest-asyncio specifically: a loop/socketpair leak in zarr's own sync
     # machinery would also be silenced. Accepted tradeoff — revisit if zarr.core.sync grows
-    # loop-lifecycle changes.
-    "ignore:Exception ignored in[\\s\\S]*<function BaseEventLoop.__del__:pytest.PytestUnraisableExceptionWarning",
-    "ignore:Exception ignored in[\\s\\S]*<socket.socket fd=\\d+, family=(1|2), type=1:pytest.PytestUnraisableExceptionWarning",
+    # loop-lifecycle changes. From Python 3.14, _get_event_loop_no_warn raises instead of creating
+    # a loop, so there the patterns only cover loops and sockets left open elsewhere.
+    "ignore:Exception ignored (in|while)[\\s\\S]*<function BaseEventLoop.__del__:pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|while)[\\s\\S]*<socket.socket fd=\\d+, family=(1|2), type=1:pytest.PytestUnraisableExceptionWarning",
 ]
 markers = [
     "gpu: mark a test as requiring CuPy and GPU",
     "s3: mark a test as requiring a (mock) S3 backend via moto",
     "slow_hypothesis: slow hypothesis tests",
+    "examples: runs a script in examples/; skipped unless --run-examples is passed",
 ]
 
 [tool.repo-review]

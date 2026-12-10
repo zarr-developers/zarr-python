@@ -29,12 +29,14 @@ resolves the transform against the chunk grid via intersect + translate.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
 from zarr_indexing._affine import checked_affine
+from zarr_indexing._labels import carried_labels, flattened_dimension
 from zarr_indexing._selector import as_scalar_index, require_index
 from zarr_indexing.boundary import validate_advanced_selection
 from zarr_indexing.domain import IndexDomain
@@ -398,43 +400,33 @@ class IndexTransform:
                 f"{self.input_rank} and {self.output_rank}"
             )
 
+        # Nothing below touches `self`, so validating and building in one pass
+        # leaves no partial state behind when a map is rejected.
         referenced: set[int] = set()
+        inverse_min: list[int] = []
+        inverse_max: list[int] = []
+        inverse_output: dict[int, OutputIndexMap] = {}
         for output_dimension, output_map in enumerate(self.output):
             if isinstance(output_map, ArrayMap):
                 raise ValueError(  # noqa: TRY004 - valid map, invalid inverse
                     f"cannot invert transform: output[{output_dimension}] is an ArrayMap"
                 )
-            if isinstance(output_map, DimensionMap):
-                if output_map.stride not in (-1, 1):
-                    raise ValueError(
-                        "cannot invert transform: DimensionMap stride must be +1 or -1, "
-                        f"got {output_map.stride} for output[{output_dimension}]"
-                    )
-                if output_map.input_dimension in referenced:
-                    raise ValueError(
-                        "cannot invert transform: input dimension "
-                        f"{output_map.input_dimension} is referenced more than once"
-                    )
-                referenced.add(output_map.input_dimension)
-
-        for input_dimension, extent in enumerate(self.domain.shape):
-            if input_dimension not in referenced and extent != 1:
-                raise ValueError(
-                    "cannot invert transform: unreferenced input dimension "
-                    f"{input_dimension} has extent {extent}, not 1"
-                )
-
-        inverse_min: list[int] = []
-        inverse_max: list[int] = []
-        inverse_output: dict[int, OutputIndexMap] = {}
-        for output_dimension, output_map in enumerate(self.output):
             if isinstance(output_map, ConstantMap):
                 inverse_min.append(output_map.offset)
                 inverse_max.append(output_map.offset + 1)
                 continue
-
-            assert isinstance(output_map, DimensionMap)
+            if output_map.stride not in (-1, 1):
+                raise ValueError(
+                    "cannot invert transform: DimensionMap stride must be +1 or -1, "
+                    f"got {output_map.stride} for output[{output_dimension}]"
+                )
             input_dimension = output_map.input_dimension
+            if input_dimension in referenced:
+                raise ValueError(
+                    "cannot invert transform: input dimension "
+                    f"{input_dimension} is referenced more than once"
+                )
+            referenced.add(input_dimension)
             lower = self.domain.inclusive_min[input_dimension]
             upper = self.domain.exclusive_max[input_dimension]
             if output_map.stride == 1:
@@ -453,9 +445,17 @@ class IndexTransform:
                     stride=-1,
                 )
 
-        for input_dimension, lower in enumerate(self.domain.inclusive_min):
-            if input_dimension not in referenced:
-                inverse_output[input_dimension] = ConstantMap(lower)
+        for input_dimension, (lower, extent) in enumerate(
+            zip(self.domain.inclusive_min, self.domain.shape, strict=True)
+        ):
+            if input_dimension in referenced:
+                continue
+            if extent != 1:
+                raise ValueError(
+                    "cannot invert transform: unreferenced input dimension "
+                    f"{input_dimension} has extent {extent}, not 1"
+                )
+            inverse_output[input_dimension] = ConstantMap(lower)
 
         return IndexTransform(
             domain=IndexDomain(tuple(inverse_min), tuple(inverse_max)),
@@ -812,7 +812,6 @@ class IndexTransform:
             full_rank_index_array,
             lower_bound,
             lower_index_array,
-            lower_labels,
         )
         from zarr_indexing.messages import NdselError, normalize_ndsel
 
@@ -837,7 +836,7 @@ class IndexTransform:
                 lower_bound(b, f"input_exclusive_max[{i}]")
                 for i, b in enumerate(body["input_exclusive_max"])
             ),
-            labels=lower_labels(body["input_labels"]),
+            labels=tuple(body["input_labels"]),
         )
 
         output: list[OutputIndexMap] = []
@@ -1038,6 +1037,7 @@ def _intersect_orthogonal(
     new_domain = IndexDomain(
         inclusive_min=tuple(new_min),
         exclusive_max=tuple(new_max),
+        labels=transform.domain.labels,
     )
     result = IndexTransform(domain=new_domain, output=tuple(new_output))
 
@@ -1164,14 +1164,12 @@ def _intersect_general(
     broadcast_shape = block.broadcast_shape
 
     # Joint bounds mask over the broadcast block.
-    combined: np.ndarray[Any, np.dtype[np.bool_]] | None = None
+    combined = np.ones(math.prod(broadcast_shape), dtype=np.bool_)
     for out_dim in correlated_dims:
         storage = block.flat_storage[out_dim]
         lo = output_domain.inclusive_min[out_dim]
         hi = output_domain.exclusive_max[out_dim]
-        mask = (storage >= lo) & (storage < hi)
-        combined = mask if combined is None else (combined & mask)
-    assert combined is not None
+        combined &= (storage >= lo) & (storage < hi)
     surviving = np.flatnonzero(combined).astype(np.intp)
     if surviving.size == 0:
         return None
@@ -1207,6 +1205,7 @@ def _intersect_general(
     # the domain, of every index array, and of `out_indices` is present only when
     # there was a block to collapse.
     points_shape = (n_points,) if len(broadcast_shape) > 0 else ()
+    block_dims = [flattened_dimension(broadcast_axes)] if len(broadcast_shape) > 0 else []
 
     # New domain: the collapsed broadcast axis if there is one, then one axis per
     # residual slice.
@@ -1217,24 +1216,27 @@ def _intersect_general(
         new_min.append(nlo)
         new_max.append(nhi)
         new_input_dim_of[d] = new_axis
-    new_domain = IndexDomain(inclusive_min=tuple(new_min), exclusive_max=tuple(new_max))
+    new_domain = IndexDomain(
+        inclusive_min=tuple(new_min),
+        exclusive_max=tuple(new_max),
+        labels=carried_labels(transform.domain.labels, [*block_dims, *(d for d, *_ in slice_dims)]),
+    )
 
     corr_shape = points_shape + (1,) * n_slice
     new_output: list[OutputIndexMap] = []
     for out_dim, m in enumerate(transform.output):
-        if out_dim in correlated_dims:
-            corr = cast("ArrayMap", m)
+        if isinstance(m, ArrayMap):
+            # `correlated_dims` is exactly the ArrayMap output dimensions.
             new_output.append(
                 ArrayMap(
                     index_array=corr_values[out_dim].reshape(corr_shape),
-                    offset=corr.offset,
-                    stride=corr.stride,
+                    offset=m.offset,
+                    stride=m.stride,
                 )
             )
         elif isinstance(m, ConstantMap):
             new_output.append(m)
         else:
-            assert isinstance(m, DimensionMap)
             new_output.append(
                 DimensionMap(
                     input_dimension=new_input_dim_of[m.input_dimension],
@@ -1431,6 +1433,7 @@ def _apply_basic_indexing(transform: IndexTransform, selection: Any) -> IndexTra
     new_dim_idx = 0
     old_to_new_dim: dict[int, int] = {}
     dropped_dims: set[int] = set()
+    kept_dims: list[int | None] = []  # per new dim: the old dim it keeps, or None for newaxis
 
     # Per old-dim: the slice parameters (for computing new output maps)
     dim_slice_params: dict[int, tuple[int, int, int]] = {}  # old_dim -> (start, stop, step)
@@ -1441,6 +1444,7 @@ def _apply_basic_indexing(transform: IndexTransform, selection: Any) -> IndexTra
             # newaxis: add a size-1 dimension
             new_inclusive_min.append(0)
             new_exclusive_max.append(1)
+            kept_dims.append(None)
             new_dim_idx += 1
         elif isinstance(sel, int):
             # Integer index: drop this input dimension.
@@ -1471,12 +1475,14 @@ def _apply_basic_indexing(transform: IndexTransform, selection: Any) -> IndexTra
             new_exclusive_max.append(origin + size)
             dim_slice_params[old_dim] = (start, step, origin)
             old_to_new_dim[old_dim] = new_dim_idx
+            kept_dims.append(old_dim)
             new_dim_idx += 1
             old_dim += 1
 
     new_domain = IndexDomain(
         inclusive_min=tuple(new_inclusive_min),
         exclusive_max=tuple(new_exclusive_max),
+        labels=carried_labels(transform.domain.labels, kept_dims),
     )
 
     # Now update output maps
@@ -1639,6 +1645,10 @@ def _apply_oindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     new_domain = IndexDomain(
         inclusive_min=tuple(new_inclusive_min),
         exclusive_max=tuple(new_exclusive_max),
+        labels=carried_labels(
+            transform.domain.labels,
+            [None if isinstance(sel, np.ndarray) else d for d, sel in enumerate(normalized)],
+        ),
     )
 
     new_output: list[OutputIndexMap] = []
@@ -1780,7 +1790,7 @@ def _apply_vindex(transform: IndexTransform, selection: Any) -> IndexTransform:
 
     # Separate array dims and slice dims
     array_dims: list[int] = []
-    slice_dims: list[int] = []
+    slices: dict[int, slice] = {}
     arrays: list[np.ndarray[Any, np.dtype[np.intp]]] = []
 
     for i, sel in enumerate(processed):
@@ -1791,7 +1801,8 @@ def _apply_vindex(transform: IndexTransform, selection: Any) -> IndexTransform:
             array_dims.append(i)
             arrays.append(sel)
         else:
-            slice_dims.append(i)
+            slices[i] = sel
+    slice_dims = list(slices)
 
     # Determine the shared domain without expanding the index arrays: their
     # singleton axes describe independent dependencies during grid partitioning.
@@ -1800,12 +1811,10 @@ def _apply_vindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     # Slice dimensions (preserved-domain literal semantics, like basic indexing)
     slice_dim_params: dict[int, tuple[int, int, int]] = {}
     slice_bounds: list[tuple[int, int]] = []
-    for old_dim in slice_dims:
-        sel = processed[old_dim]
-        assert isinstance(sel, slice)
+    for old_dim, sl in slices.items():
         lo = transform.domain.inclusive_min[old_dim]
         hi = transform.domain.exclusive_max[old_dim]
-        start, step, origin, size = _resolve_slice_ts(sel, old_dim, lo, hi)
+        start, step, origin, size = _resolve_slice_ts(sl, old_dim, lo, hi)
         slice_bounds.append((origin, origin + size))
         slice_dim_params[old_dim] = (start, step, origin)
 
@@ -1824,6 +1833,10 @@ def _apply_vindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     new_domain = IndexDomain(
         inclusive_min=tuple(new_inclusive_min),
         exclusive_max=tuple(new_exclusive_max),
+        labels=carried_labels(
+            transform.domain.labels,
+            [*slice_dims[:n_before], *[None] * len(broadcast_shape), *slice_dims[n_before:]],
+        ),
     )
 
     # Build output maps

@@ -1,5 +1,6 @@
 import inspect
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 from unittest import mock
@@ -55,6 +56,7 @@ def test_config_defaults_set() -> None:
             "rectilinear_chunks": False,
             "sharding_coalesce_max_gap_bytes": 1 << 20,
             "sharding_coalesce_max_bytes": 16 << 20,
+            "allow_unsafe_pickle_decode": False,
         },
         "async": {"concurrency": 10, "timeout": None},
         "threading": {"max_workers": None},
@@ -442,6 +444,6 @@ def test_deprecated_config(key: str) -> None:
     data type category
     """
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=re.escape(f"Configuration key {key!r} has been removed")):
         with zarr.config.set({key: "foo"}):
             pass

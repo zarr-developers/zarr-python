@@ -7,50 +7,37 @@ by appending `c<sep>k<sep>j<sep>i...` (where `<sep>` is `separator`).
 See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#chunk-key-encoding
 """
 
-from typing import Final, Literal, NotRequired
+from typing import Final
 
-from typing_extensions import TypedDict
+from zarr_metadata.definition._definition import without_defaults
+from zarr_metadata.v3._definition import ChunkKeyEncodingDefinition
+from zarr_metadata.v3._types.chunk_key_encoding import (
+    DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR,
+    DEFAULT_CHUNK_KEY_ENCODING_NAME,
+    DEFAULT_CHUNK_KEY_ENCODING_SEPARATOR,
+    DefaultChunkKeyEncodingConfiguration,
+    DefaultChunkKeyEncodingMetadata,
+    DefaultChunkKeyEncodingName,
+    DefaultChunkKeyEncodingObject,
+    DefaultChunkKeyEncodingSeparator,
+)
 
-DEFAULT_CHUNK_KEY_ENCODING_NAME: Final = "default"
-"""The `name` field value of the default chunk key encoding."""
+DEFAULT_CHUNK_KEY_ENCODING: Final = ChunkKeyEncodingDefinition(
+    name=DEFAULT_CHUNK_KEY_ENCODING_NAME,
+    configuration=DefaultChunkKeyEncodingConfiguration,
+    canonical=without_defaults(separator=DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR),
+)
+"""The `default` chunk key encoding. The type of `separator` already restricts its values, so the encoding has no rules of its own.
 
-DefaultChunkKeyEncodingName = Literal["default"]
-"""Literal type of the `name` field of the default chunk key encoding."""
-
-DefaultChunkKeyEncodingSeparator = Literal["/", "."]
-"""Literal type of permitted `separator` values for the default chunk key encoding.
-
-Defaults to `"/"` if absent.
+A `separator` of `/` and an absent `separator` describe the same encoding:
+"If not specified, `separator` defaults to `/`"
+(https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/default/index.rst#L27-L29).
 """
 
-DEFAULT_CHUNK_KEY_ENCODING_SEPARATOR: Final = ("/", ".")
-"""Tuple of permitted values for the `separator` field of the default chunk key encoding."""
-
-
-class DefaultChunkKeyEncodingConfiguration(TypedDict):
-    """Configuration for the default chunk key encoding.
-
-    `separator` is optional and defaults to `"/"` per spec.
-    """
-
-    separator: NotRequired[DefaultChunkKeyEncodingSeparator]
-
-
-class DefaultChunkKeyEncodingObject(TypedDict):
-    """Default chunk key encoding metadata in object form."""
-
-    name: DefaultChunkKeyEncodingName
-    configuration: NotRequired[DefaultChunkKeyEncodingConfiguration]
-
-
-DefaultChunkKeyEncodingMetadata = DefaultChunkKeyEncodingObject | DefaultChunkKeyEncodingName
-"""Permitted JSON shapes for the default chunk-key encoding metadata.
-
-The configuration has no required keys (`separator` defaults to `"/"`),
-so the short-hand-name form is permitted in addition to the object form.
-"""
 
 __all__ = [
+    "DEFAULT_CHUNK_KEY_ENCODING",
+    "DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR",
     "DEFAULT_CHUNK_KEY_ENCODING_NAME",
     "DEFAULT_CHUNK_KEY_ENCODING_SEPARATOR",
     "DefaultChunkKeyEncodingConfiguration",
