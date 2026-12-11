@@ -271,8 +271,8 @@ class ZarrV3GroupMetadata(Keyed):
     ) -> Mapping[ZarrV3GroupMetadataStoreKey, bytes]:
         """The document as a store holds it: JSON bytes at `zarr.json`, spelled by `writer`, a `JSONWriter` or a mapping of its settings.
 
-        `NaN`, `Infinity` and `-Infinity` are written as bare tokens, as
-        zarr-python writes them. A strict JSON parser rejects these tokens.
+        How a float that is NaN or an infinity is written is up to the
+        writer: `JSONWriter.encode` says what it writes.
         """
         writes = JSONWriter.from_dict(writer)
         return {ZARR_V3_GROUP_METADATA_STORE_KEY: writes.encode(self._document)}
