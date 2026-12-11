@@ -119,7 +119,8 @@ strict JSON parser rejects.
   reads a number too large for a float, such as `1e999`, as an infinity,
   although that text is JSON.
 - **What the package writes.** `to_key_value` writes each of those floats
-  back as the bare token. The writer has no setting that refuses them.
+  back as the bare token, unless the writer's `allow_nan` setting is off.
+  Then it raises `ValueError` and writes nothing.
 - **How to refuse them.** Parse the text yourself and give the value to
   a reader or to `from_json`. With `json.loads`, pass a `parse_constant`
   that raises, which refuses the tokens, and a `parse_float` that raises

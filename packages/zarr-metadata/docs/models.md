@@ -144,8 +144,8 @@ To change a model, use one of these methods:
 
 `to_key_value` writes a model's document as the JSON bytes a store holds.
 A `JSONWriter` decides how those bytes are spelled: `indent`, `sort_keys`,
-`ensure_ascii` and `trailing_newline`. Its defaults are those of
-`json.dumps`. `to_key_value` takes a `JSONWriter` or a mapping of its
+`ensure_ascii`, `allow_nan` and `trailing_newline`. Its defaults are those
+of `json.dumps`. `to_key_value` takes a `JSONWriter` or a mapping of its
 settings, so you do not need to import the class to change one:
 
 ```python test="true" session="models"
@@ -171,7 +171,20 @@ into a writer, and `to_dict` turns a writer back into a mapping.
 The package accepts a float that is NaN or an infinity in some members,
 such as an attribute. If a document holds a `NaN` there, the bytes hold
 the bare token `NaN`, which is
-[not JSON](validation-rules.md#non-finite-numbers).
+[not JSON](validation-rules.md#non-finite-numbers). To refuse to write
+one, turn `allow_nan` off. `to_key_value` then raises `ValueError` for a
+document that holds such a float:
+
+```python test="true" session="models"
+nan = ZarrV3GroupMetadata.create_default(attributes={"a": float("nan")})
+print(nan.to_key_value()["zarr.json"].decode())
+# {"zarr_format": 3, "node_type": "group", "attributes": {"a": NaN}}
+try:
+    nan.to_key_value({"allow_nan": False})
+except ValueError as error:
+    print(type(error).__name__)
+# ValueError
+```
 
 ## Extra fields
 

@@ -54,7 +54,7 @@ schema for the core classes.
 The models do not check that a number is finite: they accept a float
 that is NaN or an infinity, for example in `attributes`, and write it as
 the bare token `NaN`, `Infinity` or `-Infinity`, as Python's `json`
-module does by default.
+module does by default, unless the `JSONWriter` is told to refuse it.
 (A float fill value that is NaN or an infinity is written as a string,
 such as `"NaN"`, and is not affected.) Pydantic writes JSON by its own
 rules, and by default writes such a number as `null`, which changes the

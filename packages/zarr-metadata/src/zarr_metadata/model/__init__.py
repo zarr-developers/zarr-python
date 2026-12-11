@@ -54,7 +54,8 @@ that every equal model gives, apart from the order of the members of an
 object. `to_key_value` writes
 the model as it is, with a `JSONWriter`, or a mapping of its settings, deciding how
 the bytes are spelled (indentation, key order, ASCII escaping, trailing
-newline); the default is that of `json.dumps`. A v3 group reads its
+newline) and whether a float that is NaN or an infinity is written; the
+default is that of `json.dumps`. A v3 group reads its
 `consolidated_metadata` as an envelope and does not read the documents
 it lists, because consolidated
 metadata is a convention of the reference implementation, not core

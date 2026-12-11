@@ -38,8 +38,9 @@ building a `TypeAdapter`; a bare recursive `TypeAlias` raises
 A `float` here may be NaN or an infinity, though JSON has no such
 number: RFC 8259 does not permit them, and Python's `json` module reads
 and writes them as the bare tokens `NaN`, `Infinity` and `-Infinity`
-unless told not to. The package does not check that a number is finite;
-to refuse such a float, do it where the text is parsed.
+unless told not to. The package does not check that a number is finite.
+To refuse such a float, do it where the text is parsed, or where it is
+written, with the `allow_nan` setting of a `JSONWriter`.
 """
 
 

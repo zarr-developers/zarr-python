@@ -5,6 +5,9 @@ whatever its settings, the bytes decode to the same document and
 `from_key_value` reads them back to an equal model. The default writer
 spells the document exactly as `json.dumps` does with its own defaults.
 `to_key_value` takes a `JSONWriter` or a mapping of its settings.
+
+One setting, `allow_nan`, decides whether a document is written at all:
+off, a document that holds a float that is NaN or an infinity is refused.
 """
 
 from __future__ import annotations
@@ -59,11 +62,59 @@ WRITERS: list[JSONWriterLike] = [
     JSONWriter(sort_keys=True),
     JSONWriter(ensure_ascii=False),
     JSONWriter(trailing_newline=True),
-    JSONWriter(indent=4, sort_keys=True, ensure_ascii=False, trailing_newline=True),
+    JSONWriter(allow_nan=False),
+    JSONWriter(
+        indent=4, sort_keys=True, ensure_ascii=False, allow_nan=False, trailing_newline=True
+    ),
     {},
     {"indent": 2},
-    {"indent": 4, "sort_keys": True, "ensure_ascii": False, "trailing_newline": True},
+    {"allow_nan": False},
+    {
+        "indent": 4,
+        "sort_keys": True,
+        "ensure_ascii": False,
+        "allow_nan": False,
+        "trailing_newline": True,
+    },
 ]
+
+# Each float that is not finite, by the bare token `json.dumps` writes for it.
+NON_FINITE = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")}
+# The key of the document that holds a model's attributes, by the model's id.
+ATTRIBUTES_KEY = {
+    "v3-array": "zarr.json",
+    "v3-group": "zarr.json",
+    "v2-array": ".zattrs",
+    "v2-group": ".zattrs",
+    "v2-consolidated": ".zmetadata",
+}
+
+
+def _holding(value: float) -> dict[str, object]:
+    """One model of each kind, by id, with `value` as an attribute."""
+    attributes: dict[str, JSONValue] = {"a": value}
+    return {
+        "v3-array": ZarrV3ArrayMetadata.create_default(shape=(4,), attributes=attributes),
+        "v3-group": ZarrV3GroupMetadata.create_default(attributes=attributes),
+        "v2-array": ZarrV2ArrayMetadata.create_default(shape=(4,), attributes=attributes),
+        "v2-group": ZarrV2GroupMetadata.create_default(attributes=attributes),
+        "v2-consolidated": ZarrV2ConsolidatedMetadata.from_json(
+            {
+                "zarr_consolidated_format": 1,
+                "metadata": {".zgroup": {"zarr_format": 2}, ".zattrs": attributes},
+            }
+        ),
+    }
+
+
+def _filled(token: str) -> list[object]:
+    """A float array of each format whose fill value is the float `token` names."""
+    return [
+        ZarrV3ArrayMetadata.create_default(shape=(4,)).replace(
+            data_type="float64", fill_value=token
+        ),
+        ZarrV2ArrayMetadata.create_default(shape=(4,)).replace(dtype="<f8", fill_value=token),
+    ]
 
 
 def _decoded(written: Mapping[str, bytes]) -> dict[str, object]:
@@ -88,6 +139,7 @@ def test_writer_governs_spelling_and_round_trips(model: object, given: JSONWrite
             indent=writer.indent,
             sort_keys=writer.sort_keys,
             ensure_ascii=writer.ensure_ascii,
+            allow_nan=writer.allow_nan,
         )
         assert text == expected, key
     assert _decoded(written) == _decoded(held.to_key_value())
@@ -107,7 +159,9 @@ def test_default_writer_writes_what_json_dumps_writes(model: object) -> None:
     "writer",
     [
         JSONWriter(),
-        JSONWriter(indent="  ", sort_keys=True, ensure_ascii=False, trailing_newline=True),
+        JSONWriter(
+            indent="  ", sort_keys=True, ensure_ascii=False, allow_nan=False, trailing_newline=True
+        ),
     ],
     ids=repr,
 )
@@ -120,6 +174,21 @@ def test_from_dict_returns_a_writer_and_round_trips_its_settings(writer: JSONWri
 def test_schema_names_every_setting_of_the_writer() -> None:
     """`JSONWriterSchema` and `JSONWriter` declare the same settings, so every setting can be given as a mapping."""
     assert set(JSONWriterSchema.__annotations__) == {each.name for each in fields(JSONWriter)}
+
+
+@pytest.mark.parametrize("token", NON_FINITE)
+def test_allow_nan_on_writes_a_float_that_is_not_finite_as_a_bare_token(token: str) -> None:
+    """With `allow_nan` on, as it is by default, an attribute that is NaN or an infinity is written as the bare token `json.dumps` writes, in the document that holds the attributes. The setting does not reach a fill value: a document holds that float by name, so it is written the same with `allow_nan` off."""
+    for kind, model in _holding(NON_FINITE[token]).items():
+        held = cast("Any", model)
+        written: Mapping[str, bytes] = held.to_key_value()
+        assert written == held.to_key_value({"allow_nan": True}), kind
+        assert f'"a": {token}'.encode() in written[ATTRIBUTES_KEY[kind]], kind
+    for model in _filled(token):
+        filled = cast("Any", model)
+        written = filled.to_key_value({"allow_nan": False})
+        assert written == filled.to_key_value()
+        assert any(f'"fill_value": "{token}"'.encode() in raw for raw in written.values())
 
 
 def test_ensure_ascii_off_escapes_only_a_lone_surrogate() -> None:
@@ -174,7 +243,18 @@ def test_error_writer_refuses_an_indent_that_is_not_json_whitespace() -> None:
         JSONWriter(indent="x")
 
 
-@pytest.mark.parametrize("name", ["sort_keys", "ensure_ascii", "trailing_newline"])
+@pytest.mark.parametrize("token", NON_FINITE)
+@pytest.mark.parametrize("kind", MODEL_IDS)
+def test_error_writer_with_allow_nan_off_refuses_a_float_that_is_not_finite(
+    kind: str, token: str
+) -> None:
+    """With `allow_nan` off, a document with an attribute that is NaN or an infinity is not written: `to_key_value` raises the `ValueError` that `json.dumps` raises."""
+    held = cast("Any", _holding(NON_FINITE[token])[kind])
+    with pytest.raises(ValueError, match="not JSON compliant"):
+        held.to_key_value({"allow_nan": False})
+
+
+@pytest.mark.parametrize("name", ["sort_keys", "ensure_ascii", "allow_nan", "trailing_newline"])
 def test_error_writer_refuses_a_flag_that_is_not_a_bool(name: str) -> None:
     """Each flag takes only a `bool`: a truthy value such as `1` is refused."""
     with pytest.raises(TypeError, match=f"{name} must be a bool, got int"):
