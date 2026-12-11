@@ -255,8 +255,9 @@ def _apply_codec_class_map(
     """`metadata` with each codec that `codec_class_map` names, and that is not an instance of
     the class the map gives for it, read again from its JSON form with that class (see
     `parse_codecs`). Settings that are not in a codec's JSON form, such as the sharding codec's
-    `subchunk_write_order`, take their defaults in the codec read again. Codecs the map does
-    not name, and codecs nested in another codec's configuration, are kept as they are."""
+    `subchunk_write_order`, take their defaults in the codec read again, and the codecs nested
+    in its configuration are read again through the codec registry. Codecs the map does not
+    name are kept as they are."""
     if len(codec_class_map) == 0:
         return metadata
     codecs: list[Codec] = []

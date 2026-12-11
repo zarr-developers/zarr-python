@@ -286,8 +286,9 @@ def test_codec_class_map_hash_after_unpickling_in_another_process() -> None:
         [sys.executable, "-c", code],
         input=pickle.dumps(CodecClassMap({"gzip": GzipCodec})),
         capture_output=True,
-        check=True,
+        check=False,
     )
+    assert result.returncode == 0, result.stderr.decode()
     assert result.stdout.decode().strip() == "True"
 
 
