@@ -8,13 +8,13 @@ import json
 import re
 import warnings
 import zipfile
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 import numpy as np
 import pytest
 
 import zarr
-from zarr.codecs import ShardingCodec
+from zarr.codecs import BytesCodec, GzipCodec, ShardingCodec
 from zarr.codecs.numcodecs import Quantize
 from zarr.core.array import AsyncArray
 from zarr.core.group import ConsolidatedMetadata
@@ -680,6 +680,52 @@ def test_write_stores_repaired_metadata_first(
         warnings.simplefilter("error", ZarrUserWarning)
         reopened = zarr.open_array(store=path, mode="r")
     assert (reopened.shards or reopened.chunks) == expected
+    np.testing.assert_array_equal(reopened[...], data)
+
+
+class _MapOnlyGzipCodec(GzipCodec):
+    """Gzip under a codec name only an array's `codec_class_map` provides."""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Self:
+        return cls(**data.get("configuration", {}))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": "map_only_gzip", "configuration": {"level": self.level}}
+
+
+class _OtherBytesCodec(BytesCodec):
+    """A class for the `bytes` codec that is not the codec registry's."""
+
+
+def test_codec_class_map_array_stores_repair_on_write(tmp_path: Path) -> None:
+    """An array read from a repaired document, with a codec that only its config's
+    `codec_class_map` provides, stores the repair on its first write, also after
+    `with_config` reads one of its codecs again with another class."""
+    path = tmp_path / "legacy.zarr"
+    _legacy_array(path, 3)
+    _rewrite_doc(
+        path,
+        3,
+        lambda doc: doc.update(
+            codecs=[doc["codecs"][0], {"name": "map_only_gzip", "configuration": {"level": 1}}]
+        ),
+    )
+    codec_class_map: dict[str, Any] = {"map_only_gzip": _MapOnlyGzipCodec}
+    with pytest.warns(ZarrUserWarning, match="is read as"):
+        arr = zarr.open_array(store=path, mode="r+", config={"codec_class_map": codec_class_map})
+    arr = arr.with_config({"codec_class_map": {**codec_class_map, "bytes": _OtherBytesCodec}})
+    assert type(arr.serializer) is _OtherBytesCodec
+    data = np.arange(1, 4, dtype="int16")
+
+    arr[:] = data
+
+    assert arr.metadata._stored_document is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ZarrUserWarning)
+        reopened = zarr.open_array(
+            store=path, mode="r", config={"codec_class_map": codec_class_map}
+        )
     np.testing.assert_array_equal(reopened[...], data)
 
 

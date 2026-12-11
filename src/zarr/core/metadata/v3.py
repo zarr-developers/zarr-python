@@ -71,8 +71,15 @@ def parse_node_type_array(data: object) -> Literal["array"]:
     )
 
 
-def parse_codecs(data: object) -> tuple[Codec, ...]:
+def parse_codecs(
+    data: object, *, codec_class_map: Mapping[str, type[Codec]] | None = None
+) -> tuple[Codec, ...]:
+    """
+    Codec objects from codec objects or their JSON forms. A codec named in `codec_class_map`
+    is read with the class it maps to; any other resolves through the codec registry.
+    """
     out: tuple[Codec, ...] = ()
+    overrides: Mapping[str, type[Codec]] = {} if codec_class_map is None else codec_class_map
 
     if not isinstance(data, Iterable):
         raise TypeError(f"Expected iterable, got {type(data)}")
@@ -86,7 +93,9 @@ def parse_codecs(data: object) -> tuple[Codec, ...]:
             c = expand_short_hand_name(c)
             name_parsed, _ = parse_named_configuration(c, require_configuration=False)
 
-            codec_cls = get_codec_class(name_parsed)
+            codec_cls = overrides.get(name_parsed)
+            if codec_cls is None:
+                codec_cls = get_codec_class(name_parsed)
             try:
                 out += (codec_cls.from_dict(c),)
             except KeyError as e:
@@ -668,11 +677,18 @@ class ArrayV3Metadata(Metadata):
         return {ZARR_JSON: json_to_buffer(self.to_dict(), prototype=prototype, indent=indent)}
 
     @classmethod
-    def from_dict(cls, data: dict[str, JSON], *, path: str | None = None) -> Self:
+    def from_dict(
+        cls,
+        data: dict[str, JSON],
+        *,
+        path: str | None = None,
+        codec_class_map: Mapping[str, type[Codec]] | None = None,
+    ) -> Self:
         """Read a stored `zarr.json` array document. An invalid document that
         `zarr.core.metadata.repair` can read is read as repaired; a reading the user
         must act on warns, and a document the rectilinear chunks flag refuses raises,
-        naming the array at `path`."""
+        naming the array at `path`. Codecs named in `codec_class_map` are read with the
+        classes it maps them to (see `parse_codecs`)."""
         # The flag gates what the document declares, so it is checked before repairs.
         chunk_grid = data.get("chunk_grid")
         if isinstance(chunk_grid, Mapping) and chunk_grid.get("name") == "rectilinear":
@@ -716,7 +732,7 @@ class ArrayV3Metadata(Metadata):
             shape=_data_typed["shape"],
             chunk_grid=_data_typed["chunk_grid"],  # type: ignore[arg-type]
             chunk_key_encoding=_data_typed["chunk_key_encoding"],
-            codecs=_data_typed["codecs"],
+            codecs=parse_codecs(_data_typed["codecs"], codec_class_map=codec_class_map),
             # Attribute values are arbitrary JSON, so they have no field-specific
             # schema to validate. `__init__` checks the outer dict via `parse_attributes`.
             attributes=_data_typed.get("attributes", {}),  # type: ignore[arg-type]

@@ -140,6 +140,7 @@ from zarr.core.metadata.v3 import (
     RectilinearChunkGridMetadata,
     RegularChunkGridMetadata,
     create_chunk_grid_metadata,
+    parse_codecs,
     parse_node_type_array,
 )
 from zarr.core.sync import sync
@@ -212,9 +213,13 @@ def _chunk_sizes_from_shape(
     return tuple(result)
 
 
-def parse_array_metadata(data: Any, path: str | None = None) -> ArrayMetadata:
+def parse_array_metadata(
+    data: Any, path: str | None = None, *, codec_class_map: Mapping[str, type[Codec]] | None = None
+) -> ArrayMetadata:
     """Array metadata from a metadata object or a metadata document, naming the array at
-    `path` in warnings about how an invalid document was read.
+    `path` in warnings about how an invalid document was read. Zarr format 3 codecs that
+    `codec_class_map` names are instances of the classes it maps them to (see
+    `_apply_codec_class_map`).
 
     `ArrayV2Metadata` accepts a chunk size of 0, as it always has, though only an
     invalid document holds one: such metadata is read as the documents it would store
@@ -222,12 +227,14 @@ def parse_array_metadata(data: Any, path: str | None = None) -> ArrayMetadata:
     was read or written under that chunk size, so the reading is silent."""
     if isinstance(data, ArrayV2Metadata) and 0 in data.chunks:
         return parse_stored_array(data.to_buffer_dict(default_buffer_prototype()), 2)
+    if isinstance(data, ArrayV3Metadata):
+        return _apply_codec_class_map(data, {} if codec_class_map is None else codec_class_map)
     if isinstance(data, ArrayMetadata):
         return data
     if isinstance(data, dict):
         zarr_format = data.get("zarr_format")
         if zarr_format == 3:
-            meta_out = ArrayV3Metadata.from_dict(data, path=path)
+            meta_out = ArrayV3Metadata.from_dict(data, path=path, codec_class_map=codec_class_map)
             if len(meta_out.storage_transformers) > 0:
                 msg = (
                     f"Array metadata contains storage transformers: {meta_out.storage_transformers}."
@@ -242,10 +249,48 @@ def parse_array_metadata(data: Any, path: str | None = None) -> ArrayMetadata:
     raise TypeError  # pragma: no cover
 
 
-def create_codec_pipeline(metadata: ArrayMetadata, *, store: Store | None = None) -> CodecPipeline:
+def _apply_codec_class_map(
+    metadata: ArrayV3Metadata, codec_class_map: Mapping[str, type[Codec]]
+) -> ArrayV3Metadata:
+    """`metadata` with each codec that `codec_class_map` names, and that is not an instance of
+    the class the map gives for it, read again from its JSON form with that class (see
+    `parse_codecs`). Settings that are not in a codec's JSON form, such as the sharding codec's
+    `subchunk_write_order`, take their defaults in the codec read again, and the codecs nested
+    in its configuration are read again through the codec registry. Codecs the map does not
+    name are kept as they are."""
+    if len(codec_class_map) == 0:
+        return metadata
+    codecs: list[Codec] = []
+    for codec in metadata.codecs:
+        codec_json = codec.to_dict()
+        codec_cls = codec_class_map.get(cast("str", codec_json["name"]))
+        if codec_cls is None or type(codec) is codec_cls:
+            codecs.append(codec)
+        else:
+            codecs.extend(parse_codecs([codec_json], codec_class_map=codec_class_map))
+    if all(new is old for new, old in zip(codecs, metadata.codecs, strict=True)):
+        return metadata
+    applied = replace(metadata, codecs=tuple(codecs))
+    # `replace` builds new metadata, so carry over the stored document `from_dict` kept if it
+    # had to repair it (see `mark_repaired`).
+    if metadata._stored_document is not None:
+        object.__setattr__(applied, "_stored_document", metadata._stored_document)
+    return applied
+
+
+def create_codec_pipeline(
+    metadata: ArrayMetadata,
+    *,
+    store: Store | None = None,
+    pipeline_class: type[CodecPipeline] | None = None,
+) -> CodecPipeline:
+    """A codec pipeline for `metadata`, of class `pipeline_class`, or of the class named by
+    `codec_pipeline.path` in `zarr.config` if `pipeline_class` is `None`."""
+    if pipeline_class is None:
+        pipeline_class = get_pipeline_class()
     if store is not None:
         try:
-            return get_pipeline_class().from_array_metadata_and_store(
+            return pipeline_class.from_array_metadata_and_store(
                 array_metadata=metadata, store=store
             )
         except NotImplementedError:
@@ -258,7 +303,7 @@ def create_codec_pipeline(metadata: ArrayMetadata, *, store: Store | None = None
         # "disables partial reads" warning) fire here; `evolve_from_array_spec`
         # re-splits the same already-warned-about chain via
         # `codecs_from_list_unchecked`, so it does not re-emit them.
-        pipeline = get_pipeline_class().from_codecs(metadata.codecs)
+        pipeline = pipeline_class.from_codecs(metadata.codecs)
 
         # Use the regular chunk shape if available, otherwise use a
         # placeholder. The ChunkTransform is shape-agnostic — the actual
@@ -277,7 +322,7 @@ def create_codec_pipeline(metadata: ArrayMetadata, *, store: Store | None = None
         return pipeline.evolve_from_array_spec(chunk_spec)
     elif isinstance(metadata, ArrayV2Metadata):
         v2_codec = V2Codec(filters=metadata.filters, compressor=metadata.compressor)
-        pipeline = get_pipeline_class().from_codecs([v2_codec])
+        pipeline = pipeline_class.from_codecs([v2_codec])
         chunk_spec = ArraySpec(
             shape=metadata.chunks,
             dtype=metadata.dtype,
@@ -420,8 +465,10 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         store_path: StorePath,
         config: ArrayConfigLike | None = None,
     ) -> None:
-        metadata_parsed = parse_array_metadata(metadata, str(store_path))
         config_parsed = parse_array_config(config)
+        metadata_parsed = parse_array_metadata(
+            metadata, str(store_path), codec_class_map=config_parsed.codec_class_map
+        )
 
         object.__setattr__(self, "metadata", metadata_parsed)
         object.__setattr__(self, "store_path", store_path)
@@ -430,7 +477,11 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         object.__setattr__(
             self,
             "codec_pipeline",
-            create_codec_pipeline(metadata=metadata_parsed, store=store_path.store),
+            create_codec_pipeline(
+                metadata=metadata_parsed,
+                store=store_path.store,
+                pipeline_class=config_parsed.codec_pipeline_class,
+            ),
         )
 
     @classmethod
@@ -1216,7 +1267,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         config : ArrayConfigLike
             The runtime config for the new Array. Any keys not specified will be inherited
-            from the current array's config.
+            from the current array's config. The array's codecs that the new config's
+            `codec_class_map` names are instances of the classes it maps them to (see
+            `ArrayConfig`).
 
         Returns
         -------
@@ -1654,7 +1707,12 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         zarr_format = self.metadata.zarr_format
         documents = await read_documents(self.store_path, ARRAY_DOCUMENTS[zarr_format])
         try:
-            current = parse_stored_array(documents, zarr_format, str(self.store_path))
+            current = parse_stored_array(
+                documents,
+                zarr_format,
+                str(self.store_path),
+                codec_class_map=self.config.codec_class_map,
+            )
         except ArrayNotFoundError:
             pass
         else:

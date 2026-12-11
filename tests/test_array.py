@@ -26,6 +26,7 @@ from zarr.abc.store import Store
 from zarr.codecs import (
     BytesCodec,
     GzipCodec,
+    ShardingCodec,
     TransposeCodec,
     ZstdCodec,
 )
@@ -56,6 +57,7 @@ from zarr.core.chunk_grids import (
     resolve_outer_and_inner_chunks,
 )
 from zarr.core.chunk_key_encodings import ChunkKeyEncodingParams
+from zarr.core.codec_pipeline import BatchedCodecPipeline
 from zarr.core.common import JSON, ChunksLike, ZarrFormat, ceildiv
 from zarr.core.dtype import (
     DateTime64,
@@ -2584,6 +2586,69 @@ def test_with_config_polymorphism() -> None:
     arr_source_config_dict = arr.with_config(source_config_dict)
 
     assert arr_source_config.config == arr_source_config_dict.config
+
+
+class _OtherTransposeCodec(TransposeCodec):
+    """A class for the `transpose` codec that is not the codec registry's."""
+
+
+class _OtherCodecPipeline(BatchedCodecPipeline):
+    """A codec pipeline class that is not the one `zarr.config` names."""
+
+
+def test_array_config_codec_class_map() -> None:
+    """
+    The codecs an array's `codec_class_map` names are instances of the classes it maps them
+    to, whether the array is created, opened, or given the map by `with_config`. Codecs the
+    map does not name are kept as they are.
+    """
+    config: ArrayConfigParams = {"codec_class_map": {"transpose": _OtherTransposeCodec}}
+    store: dict[str, object] = {}
+    created = zarr.create_array(
+        store,
+        shape=(4,),
+        dtype="uint8",
+        filters=[{"name": "transpose", "configuration": {"order": [0]}}],
+        config=config,
+    )
+    assert type(created.filters[0]) is _OtherTransposeCodec
+    created[:] = np.arange(4, dtype="uint8")
+
+    assert type(zarr.open_array(store, config=config).filters[0]) is _OtherTransposeCodec
+    plain = zarr.open_array(store)
+    assert type(plain.filters[0]) is TransposeCodec
+
+    rebound = plain.with_config(config)
+    assert type(rebound.filters[0]) is _OtherTransposeCodec
+    np.testing.assert_array_equal(rebound[:], np.arange(4, dtype="uint8"))
+    # A map that does not name a codec leaves it as it is.
+    assert type(rebound.with_config({"codec_class_map": {}}).filters[0]) is _OtherTransposeCodec
+    assert rebound.with_config({"order": "F"}).metadata is rebound.metadata
+    # A map matches the exact class: a subclass of the mapped class is read again with it.
+    mapped_to_registry = rebound.with_config({"codec_class_map": {"transpose": TransposeCodec}})
+    assert type(mapped_to_registry.filters[0]) is TransposeCodec
+
+    # The sharding codec's write order is not in its JSON form, so it must be kept as it is.
+    serializer = ShardingCodec(chunk_shape=(2,), subchunk_write_order="unordered")
+    sharded = zarr.create_array(
+        {}, shape=(4,), dtype="uint8", serializer=serializer, compressors=None
+    )
+    assert sharded.with_config(config).metadata is sharded.metadata
+
+
+def test_array_config_codec_pipeline_class() -> None:
+    """
+    An array uses the codec pipeline class its config names, or the one `zarr.config` names if
+    its config names none.
+    """
+    arr = zarr.create_array(
+        {}, shape=(1,), dtype="uint8", config={"codec_pipeline_class": _OtherCodecPipeline}
+    )
+    assert type(arr.async_array.codec_pipeline) is _OtherCodecPipeline
+    arr_2 = arr.with_config({"codec_pipeline_class": BatchedCodecPipeline})
+    assert type(arr_2.async_array.codec_pipeline) is BatchedCodecPipeline
+    arr_3 = arr.with_config({"codec_pipeline_class": None})
+    assert type(arr_3.async_array.codec_pipeline) is zarr.registry.get_pipeline_class()
 
 
 @pytest.mark.parametrize(
