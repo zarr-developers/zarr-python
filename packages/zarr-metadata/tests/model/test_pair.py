@@ -131,9 +131,9 @@ def test_a_reading_without_problems_builds_the_model_without_reading_again() -> 
 def test_error_a_document_with_a_problem_is_refused_at_construction() -> None:
     """The constructor raises `MetadataValidationError` with every problem, as `from_json` does."""
     with pytest.raises(MetadataValidationError) as raised:
-        ZarrV3ArrayMetadata({**ARRAY, "fill_value": 300, "shape": [-1]})
+        ZarrV3ArrayMetadata({**ARRAY, "dimension_names": 5, "shape": [-1]})
     assert sorted(problem.loc for problem in raised.value.problems) == [
-        ("fill_value",),
+        ("dimension_names",),
         ("shape", 0),
     ]
 

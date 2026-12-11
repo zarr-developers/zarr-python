@@ -1046,20 +1046,33 @@ def _configuration_checked(
 
 
 @dataclass(frozen=True, slots=True)
-class TypedDocument:
-    """A document's members as its TypedDict types them, before any scope reads its declarations and extension fields."""
+class TypedDocument(Generic[T]):
+    """A document as its TypedDict types it, before any scope reads its declarations and extension fields."""
 
-    members: dict[str, JSONValue]
-    """Each member the TypedDict declares that has no problem of its type, by key, refined; each declaration in it as refined (None when it is not JSON, which reading it reports)."""
+    document: T | None
+    """The members the TypedDict declares, refined, as the TypedDict: every required member is there, and each member holds what its annotation says.
+
+    None when the document is not that: a member has a problem of its type,
+    or holds a declaration that is not JSON, has no name, or has a
+    configuration that is not an object (`_named`). So a check that compares
+    one member with another reads a typed document, or does not run, as a
+    definition's `rules` run only on a configuration that typed.
+
+    What else a declaration's envelope holds (a `must_understand` that is
+    not a boolean, a key the envelope does not declare) is not checked here:
+    the scope's reading of the declaration reports it. A check that reads
+    the typed document reads each declaration as the scope read it, not
+    from here.
+    """
     declarations: tuple[_NestedDeclaration, ...]
-    """Each declaration the members hold, in order, located in the input."""
+    """Each declaration held by a member that has no problem of its type, in order, located in the input. They are there whether or not `document` is None, so each is read on its own."""
     extension_fields: dict[str, object]
     """Each member the TypedDict does not declare, by key, as written, for the scope to read."""
     problems: Problems
     """Every reason a member is not what its annotation says, located in the document."""
 
 
-def typed_document(doc: Mapping[object, object], shape: type, at: Loc = ()) -> TypedDocument:
+def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -> TypedDocument[T]:
     """Type `doc`, a document at `at`, as `shape`, its TypedDict: the first step of reading a document, before any scope reads its declarations and extension fields.
 
     The document is checked as any configuration is, by the checker its
@@ -1071,6 +1084,11 @@ def typed_document(doc: Mapping[object, object], shape: type, at: Loc = ()) -> T
     TypedDict does not declare is an extension field: what it holds is for
     the definition in scope that claims its key, so it is passed on as
     written.
+
+    The result holds the document as `shape` only when it is one
+    (`TypedDocument.document`). pydantic follows the same rule for a
+    model's `after` validators, and zod for a refinement: each runs on a
+    value whose fields have validated, and not otherwise.
     """
     keys = typeddict_keys(shape)
     extension_fields: dict[str, object] = {}
@@ -1085,8 +1103,8 @@ def typed_document(doc: Mapping[object, object], shape: type, at: Loc = ()) -> T
     typed, found = _checker(shape).parse(declared, at)
     problems = within(found, at)
     # A member with a problem comes back as written, at any depth, so only
-    # the members that typed cleanly are kept and searched for declarations.
-    # The checker builds a new object unless the document is refused whole.
+    # the members that typed cleanly are searched for declarations. The
+    # checker builds a new object unless the document is refused whole.
     wrong = {problem.loc[0] for problem in problems if len(problem.loc) != 0}
     kept = (
         {}
@@ -1099,14 +1117,19 @@ def typed_document(doc: Mapping[object, object], shape: type, at: Loc = ()) -> T
     )
     declaring = _declaring(shape)
     nested: list[_NestedDeclaration] = []
-    members: dict[str, JSONValue] = {}
+    members: dict[str, object] = {}
     for key, value in kept.items():
         if key in declaring:
             start = len(nested)
             _collect(value, nested)
             value = _put_back(value, _as_written, nested[start:])
-        members[key] = cast("JSONValue", value)
-    return TypedDocument(members, tuple(nested), extension_fields, problems)
+        members[key] = value
+    # With no problem, no member was left out, so `members` is the whole
+    # document.
+    sound = len(problems) == 0 and all(_named(declaration) for declaration in nested)
+    return TypedDocument(
+        cast("T", members) if sound else None, tuple(nested), extension_fields, problems
+    )
 
 
 def read_found(

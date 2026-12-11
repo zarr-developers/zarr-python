@@ -58,6 +58,14 @@ Some checks relate one part of a v3 document to another:
   [shard's](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/sharding-indexed/index.html#configuration-parameters)
   inner codecs and index codecs.
 
+These checks read a document in which each member has the type its
+TypedDict gives it. In a document with a missing member, or a member of
+the wrong type, they do not run: the reader reports that problem, and the
+problems of each declaration, and reports these once the member is fixed.
+The order of the codecs (array -> array codecs, then one array -> bytes
+codec, then bytes -> bytes codecs) is a fact about the `codecs` member
+alone, so it is checked either way.
+
 The readers do no arithmetic on element values. For example, they do not
 check whether a fill value survives a `cast_value` round trip.
 

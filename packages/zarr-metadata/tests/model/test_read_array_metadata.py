@@ -210,9 +210,10 @@ def _shard(chunk_shape: list[int], codecs: list[object] | None = None, **more: o
             ],
             [(None,), None],
         ),
-        # A data type that is not JSON is refused.
+        # A data type with a name that the spec does not allow is refused,
+        # and the codecs still receive it.
         (
-            _document(data_type=float("nan")),
+            _document(data_type="BAD NAME"),
             CORE_AND_EXTENSIONS_CONTEXT,
             [
                 (("data_type",), DataTypeDefinition, RefusedDeclaration),
@@ -230,7 +231,7 @@ def _shard(chunk_shape: list[int], codecs: list[object] | None = None, **more: o
         "a-shard-its-check-refuses",
         "a-struct-s-field-types",
         "declarations-read-as-nothing",
-        "a-data-type-that-is-not-json",
+        "a-data-type-with-a-bad-name",
     ],
 )
 def test_a_document_reads_as_each_declaration_where_it_sits_and_its_codecs_as_a_pipeline(

@@ -77,6 +77,7 @@ from zarr_metadata.model._shared import (
     member_changes,
     missing_keys,
     reading_of,
+    refined_document,
     simplest_members,
     unclaimed_declarations_of,
 )
@@ -920,8 +921,8 @@ def _node_type(value: object) -> tuple[ZarrV3NodeType | None, tuple[ValidationPr
 class GroupMembersV3:
     """The refined members of a v3 group document, as the model holds them."""
 
-    attributes: dict[str, JSONValue] | None
-    """The attributes; None when they have a problem."""
+    attributes: Mapping[str, JSONValue] | None
+    """The attributes; None when the document is not the group TypedDict (`TypedDocument.document`)."""
     extra_fields: dict[str, JSONValue]
     """Each member the spec does not define that is JSON."""
     consolidated: dict[str, JSONValue] | UNSET
@@ -969,16 +970,12 @@ def read_group_v3(
     # member the spec does not define is read as the scope reads it.
     typed = typed_document(value, ZarrV3GroupMetadataJSON, at)
     found: list[ValidationProblem] = list(typed.problems)
-    members = typed.members
     extra_fields, extra, others = read_extra_fields_v3(
         typed.extension_fields, GroupExtraFieldDefinition, context, at
     )
     found.extend(others)
-    attributes: dict[str, JSONValue] | None = (
-        cast("dict[str, JSONValue]", members.get("attributes", {}))
-        if "attributes" in members or "attributes" not in value
-        else None
-    )
+    typed_group = typed.document
+    attributes = None if typed_group is None else typed_group.get("attributes", {})
     member = extra_fields.get(ZARR_V3_CONSOLIDATED_METADATA_KEY)
     consolidated: dict[str, JSONValue] | UNSET = member if isinstance(member, dict) else UNSET
     reading = ZarrV3GroupMetadataReading(
@@ -988,12 +985,9 @@ def read_group_v3(
     # in the document's order, built from what was read instead of being
     # refined again.
     document = (
-        {
-            key: members[key] if key in members else extra_fields[key]
-            for key in cast("Mapping[str, object]", value)
-        }
-        if len(found) == 0
-        else None
+        None
+        if typed_group is None or len(found) != 0
+        else refined_document(value, typed_group, extra_fields)
     )
     return reading, GroupMembersV3(attributes, extra_fields, consolidated, document)
 

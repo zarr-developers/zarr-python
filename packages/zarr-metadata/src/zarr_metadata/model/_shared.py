@@ -347,6 +347,24 @@ class _HoldsReading(Protocol):
     def reading(self) -> object: ...
 
 
+def refined_document(
+    written: Mapping[object, object],
+    typed: Mapping[str, object],
+    extra_fields: Mapping[str, JSONValue],
+) -> dict[str, JSONValue]:
+    """The refined document a model holds: each member `written` has, in its order, as `typed` (the typed document, `TypedDocument.document`) or `extra_fields` (the members its TypedDict does not declare) holds it.
+
+    The read refined each member where it checked it, so the document is
+    built from what was read instead of being refined again. `typed` is a
+    TypedDict whose members are JSON.
+    """
+    declared = cast("Mapping[str, JSONValue]", typed)
+    return {
+        key: declared[key] if key in declared else extra_fields[key]
+        for key in cast("Mapping[str, object]", written)
+    }
+
+
 def reading_of(model: _HoldsReading) -> object:
     """The reading that `model` holds. Unpickling a reading that held a model rebuilds it with this function."""
     return model.reading

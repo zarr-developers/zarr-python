@@ -12,6 +12,7 @@ from typing_extensions import TypedDict
 from zarr_metadata._common import JSONValue
 from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata.definition import AcceptedDeclaration, RefusedDeclaration, resolve
+from zarr_metadata.definition._definition import typed_document
 from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
     read_array_metadata_v3,
@@ -22,13 +23,16 @@ from zarr_metadata.model import (
     read_node_metadata_v3,
 )
 from zarr_metadata.v3._common import ZarrV3CodecDeclaration
+from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ArrayExtraFieldDefinition,
+    Chunk,
     CodecDefinition,
     DataTypeDefinition,
     ZarrV3Context,
 )
+from zarr_metadata.v3.group import ZarrV3GroupMetadataJSON
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -72,7 +76,7 @@ def _mix(codec: object, scale: object) -> dict[str, object]:
     return {"codec": codec, "scale": scale, "note": math.nan, "must_understand": True}
 
 
-def _array(**members: object) -> dict[str, object]:
+def _array(**members: object) -> dict[Any, Any]:
     doc = json.loads(json.dumps(ZarrV3ArrayMetadata.create_default(shape=(4,)).to_json()))
     return {**doc, **members}
 
@@ -449,3 +453,190 @@ def test_error_a_codec_holding_a_codec_that_is_not_json_is_refused() -> None:
     assert [(problem.loc, problem.kind) for problem in problems] == [
         (("configuration", "codecs", 0, "configuration", "endian"), "invalid_type")
     ]
+
+
+GZIP_99 = {"name": "gzip", "configuration": {"level": 99}}
+TWO_LENGTHS = {"name": "regular", "configuration": {"chunk_shape": [2, 2]}}
+GROUP = {"zarr_format": 3, "node_type": "group"}
+REFINED = {"shape": (4,), "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": (4,)}}}
+"""The members of `_array()` that hold an array, as a read refines them: each array a tuple."""
+POINTS = [("data_type",), ("chunk_grid",), ("codecs", 0), ("chunk_key_encoding",)]
+
+
+def _without(key: str) -> dict[Any, Any]:
+    return {name: value for name, value in _array().items() if name != key}
+
+
+@pytest.mark.parametrize(
+    ("doc", "shape", "document", "extension_fields", "declarations"),
+    [
+        (
+            _array(),
+            ZarrV3ArrayMetadataJSON,
+            {**_array(), **REFINED, "codecs": (_array()["codecs"][0],)},
+            {},
+            POINTS,
+        ),
+        # A member the TypedDict does not declare is passed on as written,
+        # and is not in the typed document. A declaration with a problem in
+        # its configuration, or with a name nothing claims, is still a
+        # declaration: a scope's reading of it reports what is wrong.
+        (
+            _array(
+                codecs=["bytes", GZIP_99, "acme.codec"],
+                attributes={"a": [1]},
+                dimension_names=["x"],
+                **{"acme.note": [1]},
+            ),
+            ZarrV3ArrayMetadataJSON,
+            {
+                **_array(),
+                **REFINED,
+                "codecs": ("bytes", GZIP_99, "acme.codec"),
+                "attributes": {"a": (1,)},
+                "dimension_names": ("x",),
+            },
+            {"acme.note": [1]},
+            [*POINTS[:3], ("codecs", 1), ("codecs", 2), POINTS[3]],
+        ),
+        (GROUP, ZarrV3GroupMetadataJSON, GROUP, {}, []),
+        (
+            {**GROUP, "attributes": {"a": 1}, "consolidated_metadata": None},
+            ZarrV3GroupMetadataJSON,
+            {**GROUP, "attributes": {"a": 1}},
+            {"consolidated_metadata": None},
+            [],
+        ),
+    ],
+    ids=["an-array", "an-array-with-an-extension-field", "a-group", "a-group-with-members"],
+)
+def test_typed_document_holds_a_document_as_its_typeddict(
+    doc: dict[Any, Any],
+    shape: type,
+    document: dict[str, object],
+    extension_fields: dict[str, object],
+    declarations: list[Loc],
+) -> None:
+    """A document in which each member has its type is held as its TypedDict: each declared member, refined. Each member the TypedDict does not declare is passed on as written, and each declaration is passed on at its location."""
+    typed = typed_document(doc, shape)
+    assert typed.problems == ()
+    assert typed.document == document
+    assert typed.extension_fields == extension_fields
+    assert [declaration.loc for declaration in typed.declarations] == declarations
+
+
+@pytest.mark.parametrize(
+    ("doc", "problems", "declarations"),
+    [
+        (_array(shape="x"), [(("shape",), "invalid_type")], POINTS),
+        (_array(shape=[-1]), [(("shape", 0), "invalid_value")], POINTS),
+        (_without("fill_value"), [(("fill_value",), "missing_key")], POINTS),
+        (_array(dimension_names=5), [(("dimension_names",), "invalid_type")], POINTS),
+        # The declarations a member holds are passed on only when the
+        # member has its type.
+        (_array(codecs=[]), [(("codecs",), "invalid_value")], [POINTS[0], POINTS[1], POINTS[3]]),
+    ],
+    ids=[
+        "a-shape-that-is-not-an-array",
+        "a-negative-length",
+        "no-fill-value",
+        "names-that-are-not-an-array",
+        "no-codecs",
+    ],
+)
+def test_error_typed_document_holds_no_document_when_a_member_has_not_its_type(
+    doc: dict[Any, Any], problems: list[tuple[Loc, str]], declarations: list[Loc]
+) -> None:
+    """A member that is missing, or is not what its annotation says, is a problem, and the result holds no typed document. The declarations of the other members are still passed on, so each is read on its own."""
+    typed = typed_document(doc, ZarrV3ArrayMetadataJSON)
+    assert typed.document is None
+    assert [(problem.loc, problem.kind) for problem in typed.problems] == problems
+    assert [declaration.loc for declaration in typed.declarations] == declarations
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        {"data_type": math.nan},
+        {"data_type": 5},
+        {"data_type": {"configuration": {}}},
+        {"data_type": {"name": "uint8", "configuration": 5}},
+        {"codecs": ["bytes", {"configuration": {}}]},
+    ],
+    ids=["not-json", "a-number", "no-name", "a-configuration-that-is-not-an-object", "a-codec"],
+)
+def test_error_typed_document_holds_no_document_when_a_declaration_is_not_one(
+    member: dict[str, object],
+) -> None:
+    """A member that holds something that is not a declaration (it is not JSON, has no name, or has a configuration that is not an object) leaves no typed document. Typing reports no problem for it: the scope that reads the declaration does."""
+    typed = typed_document(_array(**member), ZarrV3ArrayMetadataJSON)
+    assert typed.document is None
+    assert typed.problems == ()
+    assert len(read_array_metadata_v3(_array(**member)).problems) == 1
+
+
+@pytest.mark.parametrize(
+    ("doc", "expected"),
+    [
+        # Each of these documents has a second problem that only comparing
+        # two members finds: a fill value that is not of the data type, or
+        # a chunk grid with two lengths for one dimension.
+        (_array(shape="x", fill_value="high"), [(("shape",), "invalid_type")]),
+        (_array(shape=[-1], fill_value=300), [(("shape", 0), "invalid_value")]),
+        (
+            {**_without("fill_value"), "chunk_grid": TWO_LENGTHS},
+            [(("fill_value",), "missing_key")],
+        ),
+        (
+            _array(dimension_names=5, chunk_grid=TWO_LENGTHS),
+            [(("dimension_names",), "invalid_type")],
+        ),
+        (_array(data_type=math.nan, chunk_grid=TWO_LENGTHS), [(("data_type",), "invalid_type")]),
+        # A declaration's own problem, and the order of the codecs, are
+        # each a fact about one member, so they are reported either way.
+        (
+            _array(shape="x", codecs=["bytes", GZIP_99]),
+            [
+                (("shape",), "invalid_type"),
+                (("codecs", 1, "configuration", "level"), "invalid_value"),
+            ],
+        ),
+        (
+            _array(dimension_names=5, codecs=["bytes", "bytes"]),
+            [(("dimension_names",), "invalid_type"), (("codecs", 1), "invalid_value")],
+        ),
+    ],
+    ids=[
+        "a-shape-that-is-not-an-array",
+        "a-negative-length",
+        "no-fill-value",
+        "names-that-are-not-an-array",
+        "a-data-type-that-is-not-json",
+        "beside-a-codec-with-a-problem",
+        "beside-codecs-out-of-order",
+    ],
+)
+def test_error_members_are_not_compared_in_a_document_that_is_not_typed(
+    doc: dict[Any, Any], expected: list[tuple[Loc, str]]
+) -> None:
+    """In a document with a member that has not its type, the reader reports that, and each declaration's own problems, and does not compare one member with another. The codecs receive a chunk nothing is known about, and each declaration is still in the reading."""
+    reading = read_array_metadata_v3(doc)
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
+    assert reading.chunk == Chunk()
+    assert all(stage.incoming in (None, Chunk()) for stage in reading.pipeline)
+    assert reading.pipeline[0].incoming == Chunk()
+    assert {loc for loc, _ in reading.declarations()} == {
+        declaration.loc for declaration in typed_document(doc, ZarrV3ArrayMetadataJSON).declarations
+    }
+
+
+def test_members_are_compared_in_a_typed_document() -> None:
+    """In a document in which each member has its type, the reader compares the members, also beside a declaration with a problem of its own."""
+    doc = _array(fill_value="high", chunk_grid=TWO_LENGTHS, codecs=["bytes", GZIP_99])
+    reading = read_array_metadata_v3(doc)
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
+        (("codecs", 1, "configuration", "level"), "invalid_value"),
+        (("fill_value",), "invalid_type"),
+        (("chunk_grid", "configuration", "chunk_shape"), "invalid_value"),
+    ]
+    assert reading.chunk.data_type is reading.data_type
