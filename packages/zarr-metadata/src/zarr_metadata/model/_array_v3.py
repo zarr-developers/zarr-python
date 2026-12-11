@@ -269,8 +269,8 @@ def compare_members(
     and never blamed on, or for, another member. A declaration with a
     problem of its own does not stop them: it is compared as the scope
     read it. A data type or a chunk grid that is refused or unclaimed says
-    nothing about the fill value, the shape or the chunk. A refused codec
-    still has the kind of the definition that claims its name, so it
+    nothing about the fill value, the shape or the chunk. A codec that a
+    definition claims and refuses still has that definition's kind, so it
     still has a place in the order of the codecs.
 
     The problems come in this order: the fill value's, the chunk grid's,

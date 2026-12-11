@@ -709,7 +709,7 @@ def _group_reading(
 
 @dataclass(frozen=True, slots=True)
 class ZarrV3ConsolidatedMetadataReading:
-    """A group's `consolidated_metadata` member as a scope read it: every problem, and the model when there are no problems."""
+    """A group's `consolidated_metadata` member as a scope read it: every problem the read found, and the model when there are no problems."""
 
     problems: tuple[ValidationProblem, ...] = ()
     """Every reason the read found that the member is not valid. Each document it lists is read as `read_node_metadata_v3` reads it, so the members of an array are compared only once each has its type."""
