@@ -1,8 +1,9 @@
 """JSON values and the problems found in them. This is the lowest layer of the reader.
 
 `refine_json` is the single walk that both normalizes and checks a value.
-Whether JSON text may hold a non-finite number is left to the JSON
-routines that read and write it. An integer with more digits than the
+It does not check that a number is finite. JSON has no NaN or infinity,
+but Python's `json` module reads and writes them, and whether text may
+hold one is for the code that parses and writes it to decide. An integer with more digits than the
 interpreter converts to text is refused, so every message and comparison
 can still write it; `json.loads` never builds one.
 Every layer (the checker, the definitions and the model) reports with

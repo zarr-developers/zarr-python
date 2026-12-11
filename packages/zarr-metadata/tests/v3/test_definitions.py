@@ -971,8 +971,8 @@ def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_that_is_not
 def test_error_a_container_rule_is_asked_of_a_nested_declaration_holding_a_non_finite_number() -> (
     None
 ):
-    # A non-finite number is JSON, so the nested declaration is too, and the
-    # stack's rule runs: it refuses the bytes codec beside it. The nested
+    # The readers do not check that a number is finite, so the nested
+    # declaration is read, and the stack's rule runs: it refuses the bytes codec beside it. The nested
     # codec's kind refuses its level, which is not an integer.
     unread = {"name": "gzip", "configuration": {"level": math.nan}}
     declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}

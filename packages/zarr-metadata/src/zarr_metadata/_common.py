@@ -35,9 +35,11 @@ self-reference is a named recursion point that pydantic can resolve when
 building a `TypeAdapter`; a bare recursive `TypeAlias` raises
 `PydanticUserError`/`RecursionError` at validation time.
 
-A number may be `NaN`, `Infinity` or `-Infinity`, which Python's `json`
-module reads and writes: whether a document may hold them is left to the
-routines that read and write its text.
+A `float` here may be NaN or an infinity, though JSON has no such
+number: RFC 8259 does not permit them, and Python's `json` module reads
+and writes them as the bare tokens `NaN`, `Infinity` and `-Infinity`
+unless told not to. The package does not check that a number is finite;
+to refuse such a float, do it where the text is parsed.
 """
 
 

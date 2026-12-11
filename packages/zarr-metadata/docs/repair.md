@@ -20,8 +20,8 @@ Each one works in three steps:
 - **A chunk length of 0 along an empty dimension**, in a v3
   [`regular` chunk grid](https://zarr-specs.readthedocs.io/en/latest/v3/chunk-grids/regular-grid/index.html#description).
   zarr-python 3.0 and 3.1 wrote it. The repair writes 1.
-- **`consolidated_metadata: null` on a v3 group.** zarr-python 3.0 and 3.1
-  wrote it. The spec
+- **`consolidated_metadata: null` on a v3 group.** zarr-python 3.0.0
+  through 3.1.3 wrote it. Text merged into the core spec after v3.1.0
   [requires an object](https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816).
   The repair removes the key.
 - **A `consolidated_metadata` member in a `.zgroup` entry of a

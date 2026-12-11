@@ -1423,8 +1423,8 @@ JSON_VALIDATE_CASES: list[Expect[object, frozenset[tuple[str | int, ...]]]] = [
     Expect(None, frozenset(), id="none"),
     Expect({"a": [1, {"b": None}], "c": "x"}, frozenset(), id="nested-containers"),
     Expect((1, 2, 3), frozenset(), id="tuple-array"),
-    # Whether JSON text may hold a non-finite number is for the routines that
-    # read and write it. (NaN is left out: it does not equal itself.)
+    # The readers do not check that a number is finite; that is for the code
+    # that parses the text. (NaN is left out: it does not equal itself.)
     Expect(float("inf"), frozenset(), id="inf"),
     Expect(float("-inf"), frozenset(), id="negative-inf"),
     Expect(object(), frozenset({()}), id="object"),
