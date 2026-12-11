@@ -1,17 +1,21 @@
 """In-memory models for Zarr metadata documents.
 
 A model holds a metadata document (as written, then refined) and the
-scope the document was read in. Everything a model returns is read-only.
+scope the document was read in. Everything a model returns is read-only
+or a copy.
 
 Every document type has a reader: `read_array_metadata_v3`,
 `read_group_metadata_v3`, `read_consolidated_metadata_v3`,
 `read_array_metadata_v2`, `read_group_metadata_v2` and
 `read_consolidated_metadata_v2`. A reader checks a document's JSON
-structure. In a v3 document it also reads each extension point (codecs,
-chunk grids, data types, ...) through the definition that claims its
-name in a scope. The scope is `CORE_AND_EXTENSIONS_CONTEXT` unless a `context`
-is passed. A v3 reader checks the fill value against the data type the
-document names, the chunk grid against the shape, and the codecs as a
+structure. It also reads each declaration (in a v3 document the
+extension points: codecs, chunk grids, data types, ...; in a v2 document
+the `dtype`, `compressor` and `filters`) through the definition that
+claims its name in a scope. The scope is `CORE_AND_EXTENSIONS_CONTEXT`
+for v3 and `CORE_V2_CONTEXT` for v2 unless a `context` is passed. An
+array reader checks the fill value against the data type the document
+names, and the chunk grid (in v2, the `chunks`) against the shape. A v3
+reader also checks the codecs as a
 pipeline, each codec against the chunk it receives. Each reader does one
 read and returns a reading: what it read, every problem in `problems`
 (a tuple of `ValidationProblem`, each with a machine-readable `kind`),

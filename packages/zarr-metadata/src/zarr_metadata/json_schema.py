@@ -2,13 +2,16 @@
 
 Each function writes JSON Schema draft 2020-12, for a validator in
 another language or for an editor that checks a document while it is
-written. A schema describes each member on its own, so it does not
-contain the rules that relate members to each other, and a document it
-accepts may still have a problem.
+written. A schema describes each member on its own. Apart from the
+shape of a fill value, it does not contain the rules that relate members
+to each other, and a document it accepts may still have a problem.
 
 **A TypedDict.** `json_schema(typed_dict)` writes the rules that
-`zarr_metadata.typed_json.check` applies. The schema accepts the
-values that `check` finds no problems with. A TypedDict becomes an object with its keys, closed or open as the
+`zarr_metadata.typed_json.check` applies. The schema accepts the JSON
+values that `check` finds no problems with. `check` also accepts a float
+that is NaN or an infinity, in a member typed `JSONValue` or `float`
+that no bound excludes it from. Such a float is not JSON: a strict JSON
+parser rejects a document that holds one, before any schema is applied. A TypedDict becomes an object with its keys, closed or open as the
 TypedDict declares. A bound becomes the matching JSON Schema keyword:
 `Interval(ge=0, le=9)` becomes `minimum` and `maximum`. Each TypedDict
 or type alias is written once in `$defs`, under its name. JSON Schema

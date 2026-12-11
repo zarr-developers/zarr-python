@@ -20,8 +20,8 @@ A collection of data structures and routines that closely model the
 metadata rules in the Zarr v2 and v3 specifications and in zarr-extensions:
 
 - `TypedDict` shapes for every document and configuration.
-- Immutable document models. Their readers report every problem at its
-  location.
+- Immutable document models. Their readers report every problem they find,
+  at its location.
 - **Contexts**, which say exactly which codecs, data types and other
   extensions a program reads.
 

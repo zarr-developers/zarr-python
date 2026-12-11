@@ -1,7 +1,7 @@
 """Hypothesis strategies for valid Zarr v3 metadata declarations and documents.
 
-Every strategy here draws metadata its definition accepts, and that the
-spec allows: a reader, writer or converter can test itself against the
+Every strategy here draws metadata its definition accepts: a reader,
+writer or converter can test itself against the
 whole space of a codec's, data type's, chunk grid's or chunk key
 encoding's configurations instead of the handful its authors thought to
 write down.
@@ -29,7 +29,10 @@ for what it depends on.
 
 How each definition's configurations are drawn is a value,
 `Strategies`, keyed by the definition: `DEFAULT_STRATEGIES` holds one
-for each definition this package defines. A configuration that holds
+for each v3 data type, chunk grid, chunk key encoding and codec this
+package defines. Three of those data types are ones zarr-python writes
+and no specification registers: `null_terminated_bytes`, `raw_bytes` and
+`variable_length_bytes`. A configuration that holds
 other declarations -- a struct's field types, the data type a
 `cast_value` casts to, a shard's codecs -- draws them from the same
 value, so they are drawn from every definition it holds, and read in a

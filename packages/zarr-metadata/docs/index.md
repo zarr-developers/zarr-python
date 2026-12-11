@@ -22,7 +22,7 @@ specifications and in [zarr-extensions](https://github.com/zarr-developers/zarr-
   configuration, for static type checking at the boundary of a Zarr
   application.
 - **Document models**: immutable models of whole documents, with readers
-  that report every problem at its location in the document.
+  that report every problem they find, at its location in the document.
 - **Contexts**: a model is a document read in a **context**. A context
   is a collection of definitions for codecs, data types, chunk grids and so
   on. Not every Zarr implementation supports the same features. A context
@@ -55,8 +55,9 @@ every problem it found.
 - **You validate metadata you did not write.** Start with
   [Parsing and validation](parsing-validation.md). It says what the readers
   check and why. Then read [Models and readers](models.md) for the API.
-  [What the readers check](validation-rules.md) lists the rules and the
-  decisions made where the spec is silent.
+  [What the readers check](validation-rules.md) lists the rules. It also
+  says where the package is stricter than a spec and refuses a document
+  the spec allows.
 - **You support codecs or data types this package does not know.** Read
   [Context](context.md), then [Writing an extension](extensions.md).
 - **You read stores written by older versions of zarr-python.** See
@@ -64,7 +65,8 @@ every problem it found.
 - **You work with hierarchies.** See
   [Consolidated metadata](consolidated-metadata.md).
 - **You build tools around the metadata.** [JSON Schema](json-schema.md)
-  writes the readers' rules for an editor or another language.
+  writes the JSON shape the readers check, for an editor or another
+  language.
   [Pydantic](pydantic.md) wraps each model as a field type.
 - **You want the module-by-module view.** The [API reference](api/index.md)
   describes each module, and the module docstrings are the detailed guide.
@@ -73,7 +75,8 @@ every problem it found.
 
 At minimum, this library supports what zarr-python needs:
 
-- the complete Zarr v2 and v3 specs,
+- Zarr v2 and v3 array and group metadata, with every data type, chunk
+  grid, chunk key encoding and codec that the v3.1.0 spec defines,
 - consolidated metadata,
 - a subset of the metadata defined in zarr-extensions.
  We are generally open to contributions that
@@ -85,7 +88,7 @@ Everything past that belongs to consumer libraries. That includes resolving
 a codec or data type name to an implementation.
 
 This boundary limits how far some codec combinations can be validated. For example,
-the readers cannot check that a `cast_value` codec maps scalars one to one.
+the readers do not check whether a fill value survives a `cast_value` round trip.
 
 ## Reference
 

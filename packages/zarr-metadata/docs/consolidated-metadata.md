@@ -59,9 +59,10 @@ as the root.
 
 `NodeName` and `NodePath`, in `zarr_metadata.v3`, are string types. They
 satisfy the spec's rules for
-[node names](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-names)
-and paths. They are modeled on the zarrs types with the same names. These
-functions check a string against those rules:
+[node names](https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L818-L837)
+and paths. That includes the rule that a name is not `zarr.json`, which
+the spec added after v3.1.0. They are modeled on the zarrs types with the
+same names. These functions check a string against those rules:
 
 - `validate_node_name_v3`, `is_node_name_v3` and `parse_node_name_v3`,
 - the matching `node_path` functions.

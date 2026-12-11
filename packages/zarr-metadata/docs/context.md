@@ -4,7 +4,7 @@ Resolving metadata documents requires a context, a `Context`, that defines which
 
 ## Why do we need a context
 
-The Zarr V3 spec defines the JSON structure of `zarr.json` for arrays and groups exactly. It defines the members that must be present and the JSON types they must have. But the __interpretation__ of those members as actual data types, codecs, chunk grids, etc is not strictly defined by the spec. Relating a JSON value like `"bytes"` to the `bytes` codec requires a mapping from names to codec types.
+The Zarr V3 spec defines the JSON structure of `zarr.json` for arrays and groups exactly. It defines the members that must be present and the JSON types they must have. It also lists a core set of data types, chunk grids, chunk key encodings and codecs, and lets a document name others that are defined elsewhere. So the __interpretation__ of a name depends on which definitions a reader knows. Relating a JSON value like `"bytes"` to the `bytes` codec requires a mapping from names to codec types.
 
 `zarr-metadata` makes this explicit by validating JSON documents with a __context object__. That context object contains definitions of codecs, data types, etc, which can be matched to the declarations in the JSON document.
 
@@ -101,9 +101,9 @@ These are the three scenarios:
 
 - `bytes` is parsed to an `AcceptedDeclaration`. A definition in the context claims the name `bytes`, and the configuration passes its checks.
 - The malformed `gzip` is parsed to a `RefusedDeclaration`. A definition claims the name `gzip`, but the configuration fails one of its checks: a `level` of 99 is outside the range gzip allows. The read reports the problem, with its location in the document, and builds no model, so `reading.metadata` is `None`. Building the model directly raises the same problem as a `MetadataValidationError`.
-- The `unknown` codec is parsed to an `UnclaimedDeclaration`. Nothing in the context claims the name, so it is kept as written and not checked. This is not a problem: the spec [lets a document name codecs](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#extension-codecs) defined outside it, which a reader may not know.
+- The `unknown` codec is parsed to an `UnclaimedDeclaration`. Nothing in the context claims the name, so it is kept as written and its configuration is not checked. This is not a problem: the spec [lets a document name codecs](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#extension-codecs) defined outside it, which a reader may not know.
 
-So one JSON document can be valid in one context and invalid in another. This is why a model is a document _and_ the context it was read in: the context defines the interpretation of the document. A model keeps its context, and moving it to another context reads the document again. Our `small` model was valid in its original context, but it is not valid in the new one:
+So one JSON document can be valid in one context and invalid in another. This is why a model is a document _and_ the context it was read in: the context defines the interpretation of the document. A model keeps its context, and moving it to another context reads the document again. `refined_in` moves a model to a context that reads each declaration the model's context claims with the same definition, and that may claim more. `with_context` reads the document in any context. Our `small` model was valid in its original context, but it is not valid in the new one:
 
 ```python test="true" session="context"
 try:
@@ -113,7 +113,7 @@ except MetadataValidationError as error:
 # [('codecs', 1, 'configuration', 'level')]
 ```
 
-An unclaimed declaration is never an error, but a reader that does not understand a codec cannot decode the array's chunks. `unclaimed_declarations` lists every declaration that nothing in the context claims, so a reader can check that it understands everything before it opens the array. With a valid `gzip` level, the document reads in the new context, and only `unknown` is left:
+An unclaimed declaration is not a problem with the document, but a reader that does not understand a codec cannot decode the array's chunks. `unclaimed_declarations` lists each declaration that nothing in the context claims, except a top-level member the spec does not define that says `"must_understand": false`, so a reader can check that it understands everything it must before it opens the array. `read_openable_node_metadata_v3` reports each of them as a problem. With a valid `gzip` level, the document reads in the new context, and only `unknown` is left:
 
 ```python test="true" session="context"
 fixed_codecs = (codecs[0], {"name": "gzip", "configuration": {"level": 1}}, codecs[2])
