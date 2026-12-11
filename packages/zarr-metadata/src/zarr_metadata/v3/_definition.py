@@ -741,7 +741,7 @@ class Chunk:
     lengths: Lengths | None = None
     """For each axis, the chunk lengths along it; None when even the number of axes is unknown."""
     data_type: ResolvedDeclaration[DataTypeDefinition[Any]] | None = None
-    """The data type declaration of the values, as a scope read it. None when it is not known: for example, in the chunk of a reading whose members were not compared, or in the chunk a codec receives from a codec that does not say what it passes on."""
+    """The data type declaration of the values, as a scope read it. None when it is not known: for example, in the chunk a codec receives from a codec that does not say what it passes on."""
 
     def __post_init__(self) -> None:
         lengths = cast("object", self.lengths)

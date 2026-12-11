@@ -105,10 +105,8 @@ class ZarrV3ArrayMetadataReading:
     """The chunk grid, as the scope read it."""
     chunk_key_encoding: ResolvedDeclaration[ChunkKeyEncodingDefinition[Any]] | UNSET = UNSET
     """The chunk key encoding, as the scope read it."""
-    chunk: Chunk = dataclasses.field(default_factory=Chunk)
-    """The chunks the first codec receives: the length of the grid's chunks along each axis of the shape, and the data type. Nothing is known about them (`Chunk()`) when the members of the document are not compared (`compare_members`)."""
     pipeline: tuple[Stage, ...] = ()
-    """The codecs, read as a pipeline: each as the scope read it, with the chunk it receives. When the members of the document are not compared, the codecs are not read as a pipeline: each is held with no chunk (`unread_pipeline`)."""
+    """The codecs, read as a pipeline: each as the scope read it, with the chunk it receives. The first codec receives the grid's chunks, of the array's data type: the length of the chunks along each axis of the shape, and the data type as the scope read it. A first codec that is a bytes -> bytes codec is held with no chunk, as every such codec is. When the members of the document are not compared (`compare_members`), the codecs are not read as a pipeline: each is held with no chunk (`unread_pipeline`)."""
     storage_transformers: tuple[ResolvedDeclaration[StorageTransformerDefinition[Any]], ...] = ()
     """The storage transformers, each as the scope read it."""
     extra_fields: Mapping[str, ResolvedDeclaration[ArrayExtraFieldDefinition[Any]]] = (
@@ -223,18 +221,16 @@ def read_array_v3(
         else:
             listed.setdefault(key, []).append(resolved)
     # Until the members can be compared, nothing is known about the chunk
-    # the first codec receives, and the codecs are not read as a pipeline.
+    # the first codec receives, so the codecs are not read as a pipeline.
     document = typed.document
-    chunk = Chunk()
     pipeline = unread_pipeline(listed.get("codecs", ()))
     if document is not None:
-        chunk, pipeline, found = compare_members(document, read, listed["codecs"])
+        pipeline, found = compare_members(document, read, listed["codecs"])
         problems.extend(found)
     reading = ZarrV3ArrayMetadataReading(
         data_type=read.get("data_type", UNSET),
         chunk_grid=read.get("chunk_grid", UNSET),
         chunk_key_encoding=read.get("chunk_key_encoding", UNSET),
-        chunk=chunk,
         pipeline=pipeline,
         storage_transformers=tuple(listed.get("storage_transformers", ())),
         extra_fields=MappingProxyType(extra),
@@ -256,8 +252,8 @@ def compare_members(
     document: ZarrV3ArrayMetadataJSON,
     read: Mapping[str, ResolvedDeclaration[Any]],
     codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]],
-) -> tuple[Chunk, tuple[Stage, ...], list[ValidationProblem]]:
-    """Check each member of `document`, a typed v3 array document, against the members it depends on. Return the chunk the first codec receives, the codecs read as a pipeline, and the problems found.
+) -> tuple[tuple[Stage, ...], list[ValidationProblem]]:
+    """Check each member of `document`, a typed v3 array document, against the members it depends on. Return the codecs read as a pipeline, and the problems found.
 
     `read` holds each of the document's `data_type`, `chunk_grid` and
     `chunk_key_encoding` as a scope read it, by key, and `codecs` its
@@ -289,8 +285,7 @@ def compare_members(
     # grid's chunks, of the array's data type. The codecs are checked in
     # order, each against the chunk it receives. A valid pipeline holds
     # one array -> bytes codec, so it is not empty.
-    chunk = Chunk(lengths, read["data_type"])
-    pipeline, found = read_pipeline(codecs, chunk, ("codecs",))
+    pipeline, found = read_pipeline(codecs, Chunk(lengths, read["data_type"]), ("codecs",))
     problems.extend(found)
     # The names are checked against the shape: one name for each dimension.
     names = document.get("dimension_names")
@@ -300,7 +295,7 @@ def compare_members(
                 ("dimension_names",), "expected one name per dimension of shape", "invalid_value"
             )
         )
-    return chunk, pipeline, problems
+    return pipeline, problems
 
 
 def read_extra_fields_v3(

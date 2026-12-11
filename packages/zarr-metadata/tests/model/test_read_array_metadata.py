@@ -246,13 +246,11 @@ def test_a_document_reads_as_each_declaration_where_it_sits_and_its_codecs_as_a_
     assert [
         (loc, declaration.read_as, type(declaration)) for loc, declaration in reading.declarations()
     ] == declarations
-    # The chunk uses None for a property that nothing declares. The reading
-    # uses `UNSET` for a key that the document lacks.
-    if reading.data_type is UNSET:
-        assert reading.chunk.data_type is None
-    else:
-        assert reading.chunk.data_type is reading.data_type
-    assert reading.pipeline[0].incoming == reading.chunk
+    # The first codec receives chunks of the array's data type, as the
+    # scope read it.
+    first = reading.pipeline[0].incoming
+    assert first is not None
+    assert first.data_type is reading.data_type
     assert [None if s.incoming is None else s.incoming.lengths for s in reading.pipeline] == handed
 
 
@@ -384,8 +382,8 @@ def test_error_a_document_without_a_declaration_reads_it_as_unset(member: str) -
     assert missing in reading.problems
 
 
-def test_error_a_document_without_a_shape_hands_its_codecs_chunks_of_no_known_rank() -> None:
+def test_error_a_document_without_a_shape_hands_its_codecs_no_chunk() -> None:
     document = _document()
     del document["shape"]
     reading = read_array_metadata_v3(document)
-    assert reading.chunk.lengths is None
+    assert [stage.incoming for stage in reading.pipeline] == [None]

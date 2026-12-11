@@ -27,7 +27,6 @@ from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ArrayExtraFieldDefinition,
-    Chunk,
     CodecDefinition,
     DataTypeDefinition,
     ZarrV3Context,
@@ -654,7 +653,6 @@ def test_error_members_are_not_compared_in_a_document_that_is_not_typed(
     """In a document with a member that is missing, has not its type, or holds something that is not a declaration, the reader reports that, and each declaration's own problems, and does not compare one member with another. Nothing is known about the chunk, the codecs are not read as a pipeline, and each declaration is still in the reading."""
     reading = read_array_metadata_v3(doc)
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
-    assert reading.chunk == Chunk()
     assert [stage.codec for stage in reading.pipeline] == [
         declaration for loc, declaration in reading.declarations() if loc[:-1] == ("codecs",)
     ]
@@ -702,8 +700,9 @@ def test_members_are_compared_in_a_typed_document(
         *own,
         (("chunk_grid", "configuration", "chunk_shape"), "invalid_value"),
     ]
-    assert reading.chunk.data_type is reading.data_type
-    assert reading.pipeline[0].incoming == reading.chunk
+    first = reading.pipeline[0].incoming
+    assert first is not None
+    assert first.data_type is reading.data_type
 
 
 def test_the_members_of_a_typed_document_are_compared_in_one_order() -> None:
