@@ -562,8 +562,16 @@ def test_error_typed_document_holds_no_document_when_a_member_has_not_its_type(
         {"data_type": {"configuration": {}}},
         {"data_type": {"name": "uint8", "configuration": 5}},
         {"codecs": ["bytes", {"configuration": {}}]},
+        {"codecs": ["bytes", {"name": "gzip", "configuration": {"level": b"5"}}]},
     ],
-    ids=["not-json", "a-number", "no-name", "a-configuration-that-is-not-an-object", "a-codec"],
+    ids=[
+        "a-number-that-is-not-finite",
+        "a-number",
+        "no-name",
+        "a-configuration-that-is-not-an-object",
+        "a-codec-with-no-name",
+        "a-codec-that-is-not-json",
+    ],
 )
 def test_error_typed_document_holds_no_document_when_a_declaration_is_not_one(
     member: dict[str, object],
@@ -610,6 +618,7 @@ NO_FILL_VALUE = [(("fill_value",), "missing_key")]
         ),
         # A member that holds something that is not a declaration.
         (_array(data_type=math.nan, chunk_grid=TWO_LENGTHS), [(("data_type",), "invalid_type")]),
+        (_array(data_type=5, dimension_names=["x", "y"]), [(("data_type",), "invalid_type")]),
         (
             _array(storage_transformers=[{"name": "acme.t", "configuration": 5}], fill_value="x"),
             [(("storage_transformers", 0, "configuration"), "invalid_type")],
@@ -633,7 +642,8 @@ NO_FILL_VALUE = [(("fill_value",), "missing_key")]
         "no-fill-value-and-codecs-out-of-order",
         "no-fill-value-and-a-shard-of-two-axes",
         "names-that-are-not-an-array",
-        "a-data-type-that-is-not-json",
+        "a-data-type-that-is-a-number-and-a-grid-of-two-axes",
+        "a-data-type-that-is-a-number-and-two-names",
         "a-storage-transformer-that-is-not-a-declaration",
         "beside-a-codec-with-a-problem",
     ],
@@ -694,3 +704,19 @@ def test_members_are_compared_in_a_typed_document(
     ]
     assert reading.chunk.data_type is reading.data_type
     assert reading.pipeline[0].incoming == reading.chunk
+
+
+def test_the_members_of_a_typed_document_are_compared_in_one_order() -> None:
+    """The problems between members come in one order: the fill value's, the chunk grid's, the codecs', then the dimension names'."""
+    doc = _array(
+        fill_value=300,
+        chunk_grid=TWO_LENGTHS,
+        codecs=[TRANSPOSE_TWO, "bytes"],
+        dimension_names=["x", "y"],
+    )
+    assert [problem.loc[0] for problem in read_array_metadata_v3(doc).problems] == [
+        "fill_value",
+        "chunk_grid",
+        "codecs",
+        "dimension_names",
+    ]

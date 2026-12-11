@@ -64,8 +64,10 @@ compare one member with another. They run only on a document in which:
 - each member the spec requires is present, and each member the spec
   defines has the type its TypedDict gives it;
 - each data type, chunk grid, chunk key encoding, codec and storage
-  transformer is a declaration: JSON that is a name, or an object with a
-  `name` and, if it writes a `configuration`, an object there.
+  transformer that a member holds directly is a declaration: a name, or
+  an object with a `name` and, if it writes a `configuration`, an object
+  there. Every value in it has a JSON type and is nested no deeper than
+  the limit below.
 
 For any other document the reader reports what is wrong with each member
 and each declaration on its own, and does not compare them. Its codecs

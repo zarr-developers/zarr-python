@@ -24,7 +24,7 @@ found, as values. Nothing is raised.
     - an `AcceptedDeclaration`, when a definition claims its name;
     - an `UnclaimedDeclaration`, when no definition does;
     - a `RefusedDeclaration`, when a definition claims it but finds problems.
-- Each codec, with the chunk it receives.
+- Each codec, with the chunk it receives once the members are compared.
 - Every problem the read found. The members are compared with each other
   only once each has its type, so fixing a problem can show another
   ([Checks across the document](validation-rules.md#checks-across-the-document)).

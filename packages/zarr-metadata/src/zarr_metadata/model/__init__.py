@@ -16,8 +16,10 @@ for v3 and `CORE_V2_CONTEXT` for v2 unless a `context` is passed. An
 array reader checks the fill value against the data type the document
 names, and the chunk grid (in v2, the `chunks`) against the shape. A v3
 reader also checks the codecs as a
-pipeline, each codec against the chunk it receives. Each reader does one
-read and returns a reading: what it read, every problem in `problems`
+pipeline, each codec against the chunk it receives. A v3 reader compares
+the members of an array this way only once each has its type, so fixing
+a problem can show another. Each reader does one
+read and returns a reading: what it read, every problem it found in `problems`
 (a tuple of `ValidationProblem`, each with a machine-readable `kind`),
 and the model in `metadata` when there are no problems. A reader is the
 form of the model's constructor that returns problems as values instead

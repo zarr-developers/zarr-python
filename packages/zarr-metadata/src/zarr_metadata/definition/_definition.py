@@ -1053,7 +1053,8 @@ class TypedDocument(Generic[T]):
     """The members the TypedDict declares, refined, as the TypedDict: every required member is there, and each member holds what its annotation says, up to what a declaration's envelope holds (below).
 
     None when the document is not that: a member has a problem of its type,
-    or holds a declaration that is not JSON, has no name, or has a
+    or holds a declaration that is not JSON (a value in it has no JSON
+    type, or is nested past the depth limit), has no name, or has a
     configuration that is not an object (`_named`). So a check that compares
     one member with another reads a typed document, or does not run, as a
     definition's `rules` run only on a configuration that typed.

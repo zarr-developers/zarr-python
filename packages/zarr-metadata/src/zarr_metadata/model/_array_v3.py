@@ -93,7 +93,7 @@ def no_extra_fields() -> Mapping[str, ResolvedDeclaration[Any]]:
 
 @dataclass(frozen=True, slots=True)
 class ZarrV3ArrayMetadataReading:
-    """A v3 array document as a scope read it, whatever it holds: each extension point, its codecs as a pipeline, every problem, and the model when there are no problems.
+    """A v3 array document as a scope read it, whatever it holds: each extension point, its codecs, every problem the read found, and the model when there are no problems.
 
     A declaration the document does not have is `UNSET`. A list of declarations that
     the document does not have as a list is empty.
@@ -264,11 +264,17 @@ def compare_members(
     codecs. These checks compare one member with another, so they take the
     document as its TypedDict: every required member is there, with its
     type. `read_array_v3` runs them only for a document that is one
-    (`TypedDocument.document`), so a member that is missing or is not what
-    its annotation says is reported on its own, and never blamed on, or
-    for, another member. A declaration with a problem of its own does not
-    stop them: it is compared as the scope read it, and a refused or
-    unclaimed one says nothing.
+    (`TypedDocument.document` says exactly when), so a member that is
+    missing or is not what its annotation says is reported on its own,
+    and never blamed on, or for, another member. A declaration with a
+    problem of its own does not stop them: it is compared as the scope
+    read it. A data type or a chunk grid that is refused or unclaimed says
+    nothing about the fill value, the shape or the chunk. A refused codec
+    still has the kind of the definition that claims its name, so it
+    still has a place in the order of the codecs.
+
+    The problems come in this order: the fill value's, the chunk grid's,
+    the codecs', then the dimension names'.
     """
     shape = document["shape"]
     # The fill value is checked against the data type the scope read. If
@@ -895,13 +901,11 @@ def read_array_metadata_v3(
     type. The checks that compare one member with another (the fill
     value against the data type, the chunk grid and the dimension names
     against the shape, and the codecs as a pipeline) run only on a
-    document in which each member the spec defines is present and has the
-    type the document's TypedDict gives it, and each declaration is JSON
-    with a name and, if it writes a configuration, an object. Any other
-    document
-    reports that, and the problems of each declaration on its own, and its
-    codecs are not read as a pipeline. So fixing one of those problems can
-    show a problem between two members. Unknown top-level keys are allowed (they map to
+    document that is typed (`compare_members`). Any other document reports
+    what keeps it from being typed, and the problems of each declaration
+    on its own, and its codecs are not read as a pipeline. So fixing one
+    of those problems can show a problem between two members. Unknown
+    top-level keys are allowed (they map to
     `extra_fields`). A reader must understand each one that does not
     declare `must_understand: false`; the model reports these as
     `must_understand_fields`, and every declaration a reader must
