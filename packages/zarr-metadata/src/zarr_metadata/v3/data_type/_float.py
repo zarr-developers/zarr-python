@@ -269,33 +269,15 @@ class _ComplexCanonical:
 
 
 def complex_fill_value_named(
-    component: Callable[[EmptyConfiguration, Nested, float | str], JSONValue | UNSET],
-) -> Callable[[EmptyConfiguration, Nested, tuple[float | str, float | str]], JSONValue | UNSET]:
-    """Return the named spelling of a complex fill value. Each component is named by `component`, the named spelling of its float type, and a component it does not name is kept."""
-    return _ComplexNamed(component)
-
-
-@dataclass(frozen=True, slots=True)
-class _ComplexNamed:
-    """The named spelling of a complex fill value. This is a value rather than a closure, for the same reason as `_FloatFillValue`."""
-
-    component: Callable[[EmptyConfiguration, Nested, float | str], JSONValue | UNSET]
-
-    def __call__(
-        self,
-        configuration: EmptyConfiguration,
-        nested: Nested,
-        value: tuple[float | str, float | str],
-    ) -> JSONValue | UNSET:
-        real, imag = value
-        real_name = self.component(configuration, nested, real)
-        imag_name = self.component(configuration, nested, imag)
-        if real_name is UNSET and imag_name is UNSET:
-            return UNSET
-        return (
-            real if real_name is UNSET else real_name,
-            imag if imag_name is UNSET else imag_name,
-        )
+    configuration: EmptyConfiguration, nested: Nested, value: tuple[float | str, float | str]
+) -> tuple[float | str, float | str] | UNSET:
+    """Return `value`, a complex fill value, with each component that is a number that is not finite written by its name, as `float_fill_value_named` writes it. `UNSET` when it has no such component."""
+    real, imag = value
+    real_name = float_fill_value_named(configuration, nested, real)
+    imag_name = float_fill_value_named(configuration, nested, imag)
+    if real_name is UNSET and imag_name is UNSET:
+        return UNSET
+    return (real if real_name is UNSET else real_name, imag if imag_name is UNSET else imag_name)
 
 
 __all__ = [

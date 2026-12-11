@@ -32,7 +32,7 @@ COMPLEX64_DATA_TYPE: Final = DataTypeDefinition(
     fill_value_default=ConstantFillValue((0.0, 0.0)),
     fill_value_rules=complex_fill_value_rules(FLOAT32_DATA_TYPE.fill_value_rules),
     fill_value_canonical=complex_fill_value_canonical(FLOAT32_DATA_TYPE.fill_value_canonical),
-    fill_value_named=complex_fill_value_named(FLOAT32_DATA_TYPE.fill_value_named),
+    fill_value_named=complex_fill_value_named,
     storage=multi_byte,
     number_class="complex",
 )
