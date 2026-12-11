@@ -77,7 +77,6 @@ from zarr.core.dtype.npy.common import NUMPY_ENDIANNESS_STR, endianness_from_num
 from zarr.core.group import AsyncGroup
 from zarr.core.indexing import BasicIndexer, _iter_grid, _iter_regions
 from zarr.core.metadata.v2 import ArrayV2Metadata
-from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.core.sync import sync
 from zarr.errors import (
     ContainsArrayError,
@@ -2599,23 +2598,31 @@ class _OtherCodecPipeline(BatchedCodecPipeline):
 
 def test_array_config_codec_class_map() -> None:
     """
-    Opening an array with a config whose `codec_class_map` names a codec reads that codec with
-    the class the map gives. `with_config` reads the array's codecs again only for the names
-    whose class the new map changes, and keeps its other codec objects.
+    The codecs an array's `codec_class_map` names are instances of the classes it maps them
+    to, whether the array is created, opened, or given the map by `with_config`. Codecs the
+    map does not name are kept as they are.
     """
-    store: dict[str, object] = {}
-    arr = zarr.create_array(store, shape=(4,), dtype="uint8", filters=TransposeCodec(order=(0,)))
-    arr[:] = np.arange(4, dtype="uint8")
     config: ArrayConfigParams = {"codec_class_map": {"transpose": _OtherTransposeCodec}}
+    store: dict[str, object] = {}
+    created = zarr.create_array(
+        store,
+        shape=(4,),
+        dtype="uint8",
+        filters=[{"name": "transpose", "configuration": {"order": [0]}}],
+        config=config,
+    )
+    assert type(created.filters[0]) is _OtherTransposeCodec
+    created[:] = np.arange(4, dtype="uint8")
 
-    opened = zarr.open_array(store, config=config)
-    assert type(opened.filters[0]) is _OtherTransposeCodec
-    assert type(zarr.open_array(store).filters[0]) is TransposeCodec
+    assert type(zarr.open_array(store, config=config).filters[0]) is _OtherTransposeCodec
+    plain = zarr.open_array(store)
+    assert type(plain.filters[0]) is TransposeCodec
 
-    rebound = arr.with_config(config)
+    rebound = plain.with_config(config)
     assert type(rebound.filters[0]) is _OtherTransposeCodec
     np.testing.assert_array_equal(rebound[:], np.arange(4, dtype="uint8"))
-    assert type(rebound.with_config({"codec_class_map": {}}).filters[0]) is TransposeCodec
+    # A map that does not name a codec leaves it as it is.
+    assert type(rebound.with_config({"codec_class_map": {}}).filters[0]) is _OtherTransposeCodec
     assert rebound.with_config({"order": "F"}).metadata is rebound.metadata
 
     # The sharding codec's write order is not in its JSON form, so it must be kept as it is.
@@ -2623,10 +2630,7 @@ def test_array_config_codec_class_map() -> None:
     sharded = zarr.create_array(
         {}, shape=(4,), dtype="uint8", serializer=serializer, compressors=None
     )
-    rebound_sharded = sharded.with_config(config)
-    assert isinstance(sharded.metadata, ArrayV3Metadata)
-    assert isinstance(rebound_sharded.metadata, ArrayV3Metadata)
-    assert rebound_sharded.metadata.codecs == sharded.metadata.codecs
+    assert sharded.with_config(config).metadata is sharded.metadata
 
 
 def test_array_config_codec_pipeline_class() -> None:

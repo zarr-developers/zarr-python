@@ -217,9 +217,9 @@ def parse_array_metadata(
     data: Any, path: str | None = None, *, codec_class_map: Mapping[str, type[Codec]] | None = None
 ) -> ArrayMetadata:
     """Array metadata from a metadata object or a metadata document, naming the array at
-    `path` in warnings about how an invalid document was read. Codecs in a Zarr format 3
-    document named in `codec_class_map` are read with the classes it maps them to; a
-    metadata object is returned with the codecs it has.
+    `path` in warnings about how an invalid document was read. Zarr format 3 codecs that
+    `codec_class_map` names are instances of the classes it maps them to (see
+    `_apply_codec_class_map`).
 
     `ArrayV2Metadata` accepts a chunk size of 0, as it always has, though only an
     invalid document holds one: such metadata is read as the documents it would store
@@ -227,6 +227,8 @@ def parse_array_metadata(
     was read or written under that chunk size, so the reading is silent."""
     if isinstance(data, ArrayV2Metadata) and 0 in data.chunks:
         return parse_stored_array(data.to_buffer_dict(default_buffer_prototype()), 2)
+    if isinstance(data, ArrayV3Metadata):
+        return _apply_codec_class_map(data, {} if codec_class_map is None else codec_class_map)
     if isinstance(data, ArrayMetadata):
         return data
     if isinstance(data, dict):
@@ -247,31 +249,32 @@ def parse_array_metadata(
     raise TypeError  # pragma: no cover
 
 
-def _rebind_codec_classes(
-    metadata: ArrayV3Metadata,
-    old: Mapping[str, type[Codec]],
-    new: Mapping[str, type[Codec]],
+def _apply_codec_class_map(
+    metadata: ArrayV3Metadata, codec_class_map: Mapping[str, type[Codec]]
 ) -> ArrayV3Metadata:
-    """`metadata` with each of its codecs whose name `new` maps to a different class than `old`
-    does read again from its JSON form (see `parse_codecs`), so it is an instance of the class
-    `new` maps the name to, or of the registry's class if `new` does not name it. Other codecs,
-    and codecs nested in another codec's configuration, are kept as they are."""
-    changed = {name for name in old.keys() | new.keys() if old.get(name) is not new.get(name)}
-    if not changed:
+    """`metadata` with each codec that `codec_class_map` names, and that is not an instance of
+    the class the map gives for it, read again from its JSON form with that class (see
+    `parse_codecs`). Settings that are not in a codec's JSON form, such as the sharding codec's
+    `subchunk_write_order`, take their defaults in the codec read again. Codecs the map does
+    not name, and codecs nested in another codec's configuration, are kept as they are."""
+    if len(codec_class_map) == 0:
         return metadata
     codecs: list[Codec] = []
     for codec in metadata.codecs:
         codec_json = codec.to_dict()
-        if codec_json["name"] in changed:
-            codecs.extend(parse_codecs([codec_json], new))
-        else:
+        codec_cls = codec_class_map.get(cast("str", codec_json["name"]))
+        if codec_cls is None or type(codec) is codec_cls:
             codecs.append(codec)
-    rebound = replace(metadata, codecs=tuple(codecs))
+        else:
+            codecs.extend(parse_codecs([codec_json], codec_class_map=codec_class_map))
+    if all(new is old for new, old in zip(codecs, metadata.codecs, strict=True)):
+        return metadata
+    applied = replace(metadata, codecs=tuple(codecs))
     # `replace` builds new metadata, so carry over the stored document `from_dict` kept if it
     # had to repair it (see `mark_repaired`).
     if metadata._stored_document is not None:
-        object.__setattr__(rebound, "_stored_document", metadata._stored_document)
-    return rebound
+        object.__setattr__(applied, "_stored_document", metadata._stored_document)
+    return applied
 
 
 def create_codec_pipeline(
@@ -1263,9 +1266,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         config : ArrayConfigLike
             The runtime config for the new Array. Any keys not specified will be inherited
-            from the current array's config. If the new config's `codec_class_map` maps a
-            codec name to a different class than the current one does, the array's codecs
-            with that name are read again with the new class.
+            from the current array's config. The array's codecs that the new config's
+            `codec_class_map` names are instances of the classes it maps them to (see
+            `ArrayConfig`).
 
         Returns
         -------
@@ -1277,12 +1280,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             # Merge new config with existing config, so missing keys are inherited
             # from the current array rather than from global defaults
             new_config = ArrayConfig(**{**self.config.to_dict(), **config})  # type: ignore[arg-type]
-        metadata = self.metadata
-        if isinstance(metadata, ArrayV3Metadata):
-            metadata = _rebind_codec_classes(
-                metadata, self.config.codec_class_map, new_config.codec_class_map
-            )
-        return type(self)(metadata=metadata, store_path=self.store_path, config=new_config)
+        return type(self)(metadata=self.metadata, store_path=self.store_path, config=new_config)
 
     async def nchunks_initialized(self) -> int:
         """

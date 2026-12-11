@@ -9,7 +9,7 @@ import pytest
 import zarr
 from zarr.codecs import GzipCodec
 from zarr.core.array_spec import (
-    GLOBAL_ARRAY_CONFIG_KEYS,
+    ZARR_CONFIG_ARRAY_KEYS,
     ArrayConfig,
     ArrayConfigParams,
     ArraySpec,
@@ -216,7 +216,7 @@ def test_unequal_with_invalid_type(obj: Any) -> None:
 def test_array_config_from_dict(data: ArrayConfigParams) -> None:
     """
     ArrayConfig.from_dict takes the given keys from `data`, the rest of the keys in
-    `GLOBAL_ARRAY_CONFIG_KEYS` from the global configuration, and the defaults of
+    `ZARR_CONFIG_ARRAY_KEYS` from the global configuration, and the defaults of
     `ArrayConfig.__init__` for the others.
     """
     init_defaults: dict[str, object] = {"codec_class_map": {}, "codec_pipeline_class": None}
@@ -224,7 +224,7 @@ def test_array_config_from_dict(data: ArrayConfigParams) -> None:
     for key, value in observed.items():
         if key in data:
             expected = data[key]  # type: ignore[literal-required]
-        elif key in GLOBAL_ARRAY_CONFIG_KEYS:
+        elif key in ZARR_CONFIG_ARRAY_KEYS:
             expected = zarr.config.get(f"array.{key}")
         else:
             expected = init_defaults[key]

@@ -72,7 +72,7 @@ def parse_node_type_array(data: object) -> Literal["array"]:
 
 
 def parse_codecs(
-    data: object, codec_class_map: Mapping[str, type[Codec]] | None = None
+    data: object, *, codec_class_map: Mapping[str, type[Codec]] | None = None
 ) -> tuple[Codec, ...]:
     """
     Codec objects from codec objects or their JSON forms. A codec named in `codec_class_map`
@@ -732,7 +732,7 @@ class ArrayV3Metadata(Metadata):
             shape=_data_typed["shape"],
             chunk_grid=_data_typed["chunk_grid"],  # type: ignore[arg-type]
             chunk_key_encoding=_data_typed["chunk_key_encoding"],
-            codecs=parse_codecs(_data_typed["codecs"], codec_class_map),
+            codecs=parse_codecs(_data_typed["codecs"], codec_class_map=codec_class_map),
             # Attribute values are arbitrary JSON, so they have no field-specific
             # schema to validate. `__init__` checks the outer dict via `parse_attributes`.
             attributes=_data_typed.get("attributes", {}),  # type: ignore[arg-type]

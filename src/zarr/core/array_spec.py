@@ -107,7 +107,7 @@ ArrayConfigKey = Literal[
     "codec_pipeline_class",
 ]
 
-GLOBAL_ARRAY_CONFIG_KEYS: tuple[ArrayConfigKey, ...] = (
+ZARR_CONFIG_ARRAY_KEYS: tuple[ArrayConfigKey, ...] = (
     "order",
     "write_empty_chunks",
     "read_missing_chunks",
@@ -139,14 +139,20 @@ class ArrayConfig:
     sharding_coalesce_max_bytes : int
         Requests will not be coalesced if doing so would exceed this byte size.
     codec_class_map : CodecClassMap
-        The classes that implement codecs, by codec name, for codecs read from a stored
-        metadata document (by `open_array`, `AsyncArray.from_dict`, or `with_config` with a
-        different map). A name that is not in the map resolves through the codec registry.
-        Codecs given as objects are used as they are, and codecs nested in another codec's
-        configuration (such as the inner codecs of sharding) resolve through the registry.
+        Classes for codecs, by codec name. The codecs of a Zarr format 3 array that the map
+        names are instances of the classes it maps them to, whether the array is created,
+        opened, or given this config by `with_config`: a codec read from the stored metadata
+        is read with the mapped class, and a codec object of another class is read again
+        from its JSON form with the mapped class, so settings that are not in that form
+        (such as the sharding codec's `subchunk_write_order`) take their defaults. Codecs
+        the map does not name resolve through the codec registry when read, and codec
+        objects are kept as they are. The map does not reach codecs nested in another
+        codec's configuration (such as the inner codecs of sharding), nor Zarr format 2
+        arrays, whose codecs come from numcodecs.
     codec_pipeline_class : type[CodecPipeline] | None
-        The class of the codec pipeline the array uses. If `None`, the class named by
-        `codec_pipeline.path` in `zarr.config` is used.
+        The class of the array's codec pipeline. If `None`, the class named by
+        `codec_pipeline.path` in `zarr.config` is used. The sharding codec builds the
+        pipelines for its inner chunks with the class `zarr.config` names.
     """
 
     order: MemoryOrder
@@ -190,8 +196,8 @@ class ArrayConfig:
     def from_dict(cls, data: ArrayConfigParams) -> Self:
         """
         Create an ArrayConfig from a dict. The keys of that dict are a subset of the
-        attributes of the ArrayConfig class. Any keys in `GLOBAL_ARRAY_CONFIG_KEYS` missing from
-        that dict will be set to the values in the ``array`` namespace of ``zarr.config``; the
+        attributes of the ArrayConfig class. Any keys in `ZARR_CONFIG_ARRAY_KEYS` missing from
+        that dict will be set to the values in the `array` namespace of `zarr.config`; the
         others take their `ArrayConfig.__init__` defaults. Keys that are not attributes of the
         ArrayConfig class raise a `TypeError`.
         """
@@ -206,7 +212,7 @@ class ArrayConfig:
             field_name = cast("ArrayConfigKey", f.name)
             if field_name in data:
                 kwargs_out[field_name] = data[field_name]
-            elif field_name in GLOBAL_ARRAY_CONFIG_KEYS:
+            elif field_name in ZARR_CONFIG_ARRAY_KEYS:
                 kwargs_out[field_name] = zarr_config.get(f"array.{field_name}")
         return cls(**kwargs_out)
 

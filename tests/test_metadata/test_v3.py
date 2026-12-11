@@ -132,7 +132,7 @@ def test_parse_codecs_codec_class_map(
     """
     observed = parse_codecs(
         [{"name": "gzip", "configuration": {"level": 1}}, {"name": "crc32c"}, GzipCodec(level=2)],
-        codec_class_map,
+        codec_class_map=codec_class_map,
     )
     assert [type(codec) for codec in observed] == expected
 

@@ -158,7 +158,7 @@ print(f"Shape after second append: {z.shape}")
 
 Zarr arrays are parametrized with a configuration that determines certain aspects of array behavior.
 
-We currently support five configuration options for arrays: `order`, `write_empty_chunks`, `read_missing_chunks`, `sharding_coalesce_max_gap_bytes`, and `sharding_coalesce_max_bytes`.
+We currently support seven configuration options for arrays: `order`, `write_empty_chunks`, `read_missing_chunks`, `sharding_coalesce_max_gap_bytes`, `sharding_coalesce_max_bytes`, `codec_class_map`, and `codec_pipeline_class`.
 
 | field | type | default | description |
 | - |     - | - | - |
@@ -167,6 +167,8 @@ We currently support five configuration options for arrays: `order`, `write_empt
 | `read_missing_chunks` | `bool` | `True` | Controls whether missing chunks are filled with the array's fill value on read. If `False`, reading missing chunks raises a [`ChunkNotFoundError`][zarr.errors.ChunkNotFoundError].
 | `sharding_coalesce_max_gap_bytes` | `int` | `1048576` (1 MiB) | When reading multiple chunks from the same shard, nearby byte ranges separated by no more than this many bytes are coalesced into a single request to the store.
 | `sharding_coalesce_max_bytes` | `int` | `16777216` (16 MiB) | Requests will not be coalesced if doing so would exceed this byte size.
+| `codec_class_map` | `Mapping[str, type[Codec]]` | `{}` | Classes for codecs, by codec name. The array's top-level Zarr format 3 codecs with these names are instances of the mapped classes; other names resolve through the codec registry. It does not reach the inner codecs of sharding.
+| `codec_pipeline_class` | `type[CodecPipeline] \| None` | `None` | The class of the array's codec pipeline. If `None`, the class named by `codec_pipeline.path` in `zarr.config` is used.
 
 !!! info
     The Zarr V3 spec states that readers should interpret an uninitialized chunk as containing the
