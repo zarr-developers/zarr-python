@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import pickle
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -267,6 +269,26 @@ def test_codec_class_map() -> None:
     assert config.codec_class_map == codec_class_map
     assert hash(config) == hash(ArrayConfig.from_dict({"codec_class_map": codec_class_map}))
     assert config != ArrayConfig.from_dict({})
+
+
+def test_codec_class_map_hash_after_unpickling_in_another_process() -> None:
+    """
+    Class hashes differ between processes, so a CodecClassMap unpickled in another process
+    hashes like one built there.
+    """
+    code = (
+        "import pickle, sys; from zarr.codecs import GzipCodec; "
+        "from zarr.core.array_spec import CodecClassMap; "
+        "m = pickle.loads(sys.stdin.buffer.read()); "
+        "print(hash(m) == hash(CodecClassMap({'gzip': GzipCodec})))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        input=pickle.dumps(CodecClassMap({"gzip": GzipCodec})),
+        capture_output=True,
+        check=True,
+    )
+    assert result.stdout.decode().strip() == "True"
 
 
 def test_codec_class_map_rejects_non_mapping() -> None:

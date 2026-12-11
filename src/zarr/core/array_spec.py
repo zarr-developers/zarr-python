@@ -44,6 +44,7 @@ class CodecClassMap(Mapping[str, "type[Codec]"]):
     """
 
     _data: dict[str, type[Codec]]
+    _hash: int
 
     def __init__(self, data: Mapping[str, type[Codec]]) -> None:
         if not isinstance(data, Mapping):
@@ -55,6 +56,8 @@ class CodecClassMap(Mapping[str, "type[Codec]"]):
             if not (isinstance(codec_cls, type) and issubclass(codec_cls, BaseCodec)):
                 raise TypeError(f"Expected a codec class for codec {name!r}. Got {codec_cls!r}.")
         self._data = dict(data)
+        # `ArraySpec` hashes its config, which holds this map, on hot paths.
+        self._hash = hash(frozenset(self._data.items()))
 
     def __getitem__(self, name: str) -> type[Codec]:
         return self._data[name]
@@ -66,7 +69,11 @@ class CodecClassMap(Mapping[str, "type[Codec]"]):
         return len(self._data)
 
     def __hash__(self) -> int:
-        return hash(frozenset(self._data.items()))
+        return self._hash
+
+    def __reduce__(self) -> tuple[type[Self], tuple[dict[str, type[Codec]]]]:
+        # Class hashes differ between processes, so unpickling recomputes the hash.
+        return (type(self), (self._data,))
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self._data!r})"
@@ -142,13 +149,15 @@ class ArrayConfig:
         Classes for codecs, by codec name. The codecs of a Zarr format 3 array that the map
         names are instances of the classes it maps them to, whether the array is created,
         opened, or given this config by `with_config`: a codec read from the stored metadata
-        is read with the mapped class, and a codec object of another class is read again
-        from its JSON form with the mapped class, so settings that are not in that form
-        (such as the sharding codec's `subchunk_write_order`) take their defaults. Codecs
-        the map does not name resolve through the codec registry when read, and codec
-        objects are kept as they are. The map does not reach codecs nested in another
-        codec's configuration (such as the inner codecs of sharding), nor Zarr format 2
-        arrays, whose codecs come from numcodecs.
+        is read with the mapped class, and a codec object of any other class (a subclass of
+        the mapped class included) is read again from its JSON form with the mapped class.
+        A codec read again loses the settings that are not in that form (such as the
+        sharding codec's `subchunk_write_order`), and the codecs nested in its configuration
+        are read again through the codec registry, which raises if the registry has no
+        class for one of them. Codecs the map does not name resolve through the codec
+        registry when read, and codec objects the map does not name are kept as they are.
+        The map does not reach codecs nested in another codec's configuration (such as the
+        inner codecs of sharding), nor Zarr format 2 arrays, whose codecs come from numcodecs.
     codec_pipeline_class : type[CodecPipeline] | None
         The class of the array's codec pipeline. If `None`, the class named by
         `codec_pipeline.path` in `zarr.config` is used. The sharding codec builds the

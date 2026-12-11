@@ -2624,6 +2624,9 @@ def test_array_config_codec_class_map() -> None:
     # A map that does not name a codec leaves it as it is.
     assert type(rebound.with_config({"codec_class_map": {}}).filters[0]) is _OtherTransposeCodec
     assert rebound.with_config({"order": "F"}).metadata is rebound.metadata
+    # A map matches the exact class: a subclass of the mapped class is read again with it.
+    mapped_to_registry = rebound.with_config({"codec_class_map": {"transpose": TransposeCodec}})
+    assert type(mapped_to_registry.filters[0]) is TransposeCodec
 
     # The sharding codec's write order is not in its JSON form, so it must be kept as it is.
     serializer = ShardingCodec(chunk_shape=(2,), subchunk_write_order="unordered")

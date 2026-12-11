@@ -168,7 +168,7 @@ We currently support seven configuration options for arrays: `order`, `write_emp
 | `sharding_coalesce_max_gap_bytes` | `int` | `1048576` (1 MiB) | When reading multiple chunks from the same shard, nearby byte ranges separated by no more than this many bytes are coalesced into a single request to the store.
 | `sharding_coalesce_max_bytes` | `int` | `16777216` (16 MiB) | Requests will not be coalesced if doing so would exceed this byte size.
 | `codec_class_map` | `Mapping[str, type[Codec]]` | `{}` | Classes for codecs, by codec name. The array's top-level Zarr format 3 codecs with these names are instances of the mapped classes; other names resolve through the codec registry. It does not reach the inner codecs of sharding.
-| `codec_pipeline_class` | `type[CodecPipeline] \| None` | `None` | The class of the array's codec pipeline. If `None`, the class named by `codec_pipeline.path` in `zarr.config` is used.
+| `codec_pipeline_class` | `type[CodecPipeline] \| None` | `None` | The class of the array's codec pipeline. If `None`, the class named by `codec_pipeline.path` in `zarr.config` is used. The sharding codec builds the pipelines for its inner chunks with the class `zarr.config` names.
 
 !!! info
     The Zarr V3 spec states that readers should interpret an uninitialized chunk as containing the
