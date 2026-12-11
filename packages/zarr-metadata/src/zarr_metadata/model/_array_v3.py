@@ -65,19 +65,20 @@ from zarr_metadata.v3._definition import (
     Chunk,
     ChunkGridDefinition,
     ChunkKeyEncodingDefinition,
+    CodecDefinition,
     DataTypeDefinition,
     StorageTransformerDefinition,
     chunk_grid_lengths,
     default_array_bytes_codec,
 )
-from zarr_metadata.v3._pipeline import Stage, codec_for_chunk, read_pipeline
+from zarr_metadata.v3._pipeline import Stage, codec_for_chunk, read_pipeline, unread_pipeline
 from zarr_metadata.v3.array import (
     ZARR_V3_ARRAY_METADATA_STORE_KEY,
     ZarrV3ArrayMetadataJSON,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
@@ -105,9 +106,9 @@ class ZarrV3ArrayMetadataReading:
     chunk_key_encoding: ResolvedDeclaration[ChunkKeyEncodingDefinition[Any]] | UNSET = UNSET
     """The chunk key encoding, as the scope read it."""
     chunk: Chunk = dataclasses.field(default_factory=Chunk)
-    """The chunks the first codec receives: the length of the grid's chunks along each axis of the shape, and the data type. Nothing is known about them (`Chunk()`) when a member of the document does not have its type, since the members are then not compared."""
+    """The chunks the first codec receives: the length of the grid's chunks along each axis of the shape, and the data type. Nothing is known about them (`Chunk()`) when the members of the document are not compared (`compare_members`)."""
     pipeline: tuple[Stage, ...] = ()
-    """The codecs, read as a pipeline: each as the scope read it, with the chunk it receives."""
+    """The codecs, read as a pipeline: each as the scope read it, with the chunk it receives. When the members of the document are not compared, the codecs are not read as a pipeline: each is held with no chunk (`unread_pipeline`)."""
     storage_transformers: tuple[ResolvedDeclaration[StorageTransformerDefinition[Any]], ...] = ()
     """The storage transformers, each as the scope read it."""
     extra_fields: Mapping[str, ResolvedDeclaration[ArrayExtraFieldDefinition[Any]]] = (
@@ -115,7 +116,7 @@ class ZarrV3ArrayMetadataReading:
     )
     """Each member the spec does not define, as the scope read it, by key: an `UnclaimedDeclaration` when no definition in scope claims the key."""
     problems: tuple[ValidationProblem, ...] = ()
-    """Every reason the document is not valid."""
+    """Every reason the read found that the document is not valid. The members are compared only once each has its type (`compare_members`), so fixing a problem here can show another."""
     metadata: ZarrV3ArrayMetadata | None = None
     """The document's model, which holds these declarations, when there is no problem; None otherwise."""
 
@@ -221,48 +222,13 @@ def read_array_v3(
             read[key] = resolved
         else:
             listed.setdefault(key, []).append(resolved)
-    # The checks below compare one member with another, so they read the
-    # typed document: every required member is there, and holds what its
-    # annotation says. For a document that is not one they do not run, as
-    # a pydantic `after` validator does not run on a model with a field
-    # that failed: the members' own problems are reported first.
+    # Until the members can be compared, nothing is known about the chunk
+    # the first codec receives, and the codecs are not read as a pipeline.
     document = typed.document
-    # The chunk the first codec receives: nothing is known about it until
-    # the shape, the chunk grid and the data type can be compared.
     chunk = Chunk()
+    pipeline = unread_pipeline(listed.get("codecs", ()))
     if document is not None:
-        shape = document["shape"]
-        # The fill value is checked against the data type the scope read.
-        # If nothing in scope claims the data type, the fill value is not
-        # checked.
-        problems.extend(
-            fill_value_problems(read["data_type"], document["fill_value"], ("fill_value",))
-        )
-        # The chunk grid is checked against the shape. The grid gives the
-        # chunk lengths the first codec receives: one entry for each
-        # dimension of the shape, None where the length is unknown.
-        lengths, found = chunk_grid_lengths(read["chunk_grid"], shape, ("chunk_grid",))
-        problems.extend(found)
-        chunk = Chunk(lengths, read["data_type"])
-        # The names are checked against the shape: one name for each dimension.
-        names = document.get("dimension_names")
-        if names is not None and len(names) != len(shape):
-            problems.append(
-                ValidationProblem(
-                    ("dimension_names",),
-                    "expected one name per dimension of shape",
-                    "invalid_value",
-                )
-            )
-    # The codecs are read as a pipeline. The first codec receives the
-    # grid's chunks, of the array's data type. The codecs are checked in
-    # order, each against the chunk it receives. A valid pipeline holds
-    # one array -> bytes codec, so it is not empty. The order of the codecs
-    # is a fact about the `codecs` member alone, so it is checked whether
-    # or not the document is typed.
-    pipeline: tuple[Stage, ...] = ()
-    if "codecs" in listed:
-        pipeline, found = read_pipeline(listed["codecs"], chunk, ("codecs",))
+        chunk, pipeline, found = compare_members(document, read, listed["codecs"])
         problems.extend(found)
     reading = ZarrV3ArrayMetadataReading(
         data_type=read.get("data_type", UNSET),
@@ -284,6 +250,51 @@ def read_array_v3(
         extra_fields=extra_fields,
         document=refined_document(value, document, extra_fields),
     )
+
+
+def compare_members(
+    document: ZarrV3ArrayMetadataJSON,
+    read: Mapping[str, ResolvedDeclaration[Any]],
+    codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]],
+) -> tuple[Chunk, tuple[Stage, ...], list[ValidationProblem]]:
+    """Check each member of `document`, a typed v3 array document, against the members it depends on. Return the chunk the first codec receives, the codecs read as a pipeline, and the problems found.
+
+    `read` holds each of the document's `data_type`, `chunk_grid` and
+    `chunk_key_encoding` as a scope read it, by key, and `codecs` its
+    codecs. These checks compare one member with another, so they take the
+    document as its TypedDict: every required member is there, with its
+    type. `read_array_v3` runs them only for a document that is one
+    (`TypedDocument.document`), so a member that is missing or is not what
+    its annotation says is reported on its own, and never blamed on, or
+    for, another member. A declaration with a problem of its own does not
+    stop them: it is compared as the scope read it, and a refused or
+    unclaimed one says nothing.
+    """
+    shape = document["shape"]
+    # The fill value is checked against the data type the scope read. If
+    # nothing in scope claims the data type, the fill value is not checked.
+    problems = list(fill_value_problems(read["data_type"], document["fill_value"], ("fill_value",)))
+    # The chunk grid is checked against the shape. The grid gives the chunk
+    # lengths the first codec receives: one entry for each dimension of the
+    # shape, None where the length is unknown.
+    lengths, found = chunk_grid_lengths(read["chunk_grid"], shape, ("chunk_grid",))
+    problems.extend(found)
+    # The codecs are read as a pipeline. The first codec receives the
+    # grid's chunks, of the array's data type. The codecs are checked in
+    # order, each against the chunk it receives. A valid pipeline holds
+    # one array -> bytes codec, so it is not empty.
+    chunk = Chunk(lengths, read["data_type"])
+    pipeline, found = read_pipeline(codecs, chunk, ("codecs",))
+    problems.extend(found)
+    # The names are checked against the shape: one name for each dimension.
+    names = document.get("dimension_names")
+    if names is not None and len(names) != len(shape):
+        problems.append(
+            ValidationProblem(
+                ("dimension_names",), "expected one name per dimension of shape", "invalid_value"
+            )
+        )
+    return chunk, pipeline, problems
 
 
 def read_extra_fields_v3(
@@ -882,13 +893,15 @@ def read_array_metadata_v3(
     neither is a fill value of that data type. After a codec with such a
     name, the next codec receives a chunk with unknown shape and data
     type. The checks that compare one member with another (the fill
-    value, the chunk grid and the dimension names against the data type
-    and the shape, and each codec against the chunk it receives) run only
-    when each member has the type the document's TypedDict gives it. A
-    document with a missing member, or a member of the wrong type, reports
-    that, and the problems of each declaration and of the order of the
-    codecs, and the codecs receive a chunk with unknown shape and data
-    type. Unknown top-level keys are allowed (they map to
+    value against the data type, the chunk grid and the dimension names
+    against the shape, and the codecs as a pipeline) run only on a
+    document in which each member the spec defines is present and has the
+    type the document's TypedDict gives it, and each declaration is JSON
+    with a name and, if it writes a configuration, an object. Any other
+    document
+    reports that, and the problems of each declaration on its own, and its
+    codecs are not read as a pipeline. So fixing one of those problems can
+    show a problem between two members. Unknown top-level keys are allowed (they map to
     `extra_fields`). A reader must understand each one that does not
     declare `must_understand: false`; the model reports these as
     `must_understand_fields`, and every declaration a reader must

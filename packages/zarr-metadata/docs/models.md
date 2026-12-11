@@ -25,7 +25,9 @@ found, as values. Nothing is raised.
     - an `UnclaimedDeclaration`, when no definition does;
     - a `RefusedDeclaration`, when a definition claims it but finds problems.
 - Each codec, with the chunk it receives.
-- Every problem.
+- Every problem the read found. The members are compared with each other
+  only once each has its type, so fixing a problem can show another
+  ([Checks across the document](validation-rules.md#checks-across-the-document)).
 - The model, when there are no problems.
 
 The model's `from_json` returns that model, or raises

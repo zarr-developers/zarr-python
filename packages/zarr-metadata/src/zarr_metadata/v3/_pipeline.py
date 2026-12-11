@@ -92,10 +92,11 @@ class Stage:
 
     None for a codec that receives bytes (a bytes -> bytes codec, or any
     codec after the array -> bytes codec). Also None for an unclaimed codec
-    when its input is not known to be an array.
+    when its input is not known to be an array, and for every codec of a
+    pipeline that was not read (`unread_pipeline`).
     """
     inner: Mapping[str, tuple[Stage, ...]] = dataclasses.field(default_factory=_no_stages)
-    """The pipelines the codec contains, keyed by the configuration member that holds each one. Each pipeline pairs each codec with the chunk it receives."""
+    """The pipelines the codec contains, keyed by the configuration member that holds each one. Each pipeline pairs each codec with the chunk it receives. Empty for a codec of a pipeline that was not read (`unread_pipeline`)."""
 
     def __post_init__(self) -> None:
         # Make this read-only, like everything else a reading returns.
@@ -173,6 +174,21 @@ def read_pipeline(
     if len(problems) == 0:
         return tuple(stages), ()
     return tuple(stages), with_input(problems, tuple(codec.json for codec in codecs), loc)
+
+
+def unread_pipeline(
+    codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]],
+) -> tuple[Stage, ...]:
+    """`codecs` (codec declarations read by a context) as the stages of a pipeline that was not read: no codec is paired with a chunk, and no pipeline a codec contains is read.
+
+    A reader holds the codecs this way when it cannot say what chunk they
+    receive, because a member of the document is missing or does not have
+    its type. Their order is not checked, and no codec is checked against
+    a chunk: a codec that derives a chunk from its own configuration, as a
+    shard does for its inner codecs, would otherwise report a problem that
+    the missing member decides.
+    """
+    return tuple(Stage(codec, None) for codec in codecs)
 
 
 def _order_problems(

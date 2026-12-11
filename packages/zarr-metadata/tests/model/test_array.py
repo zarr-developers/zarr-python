@@ -27,6 +27,7 @@ from zarr_metadata.definition import (
     ConstantFillValue,
     EmptyConfiguration,
     Nested,
+    RefusedDeclaration,
     UnclaimedDeclaration,
     canonical_of,
     configuration_of,
@@ -2177,15 +2178,19 @@ def test_error_create_default_reports_a_data_type_it_cannot_read(
 
 
 def test_a_codec_that_is_not_json_is_placed_by_the_definition_that_claims_its_name() -> None:
-    """A codec whose configuration is not JSON takes the kind of the definition that claims its name, as a codec refused for a JSON configuration does. `gzip` is a bytes -> bytes codec, so the pipeline still lacks an array -> bytes codec."""
+    """A codec whose configuration is not JSON is refused, and takes the kind of the definition that claims its name, as a codec refused for a JSON configuration does: `gzip` is a bytes -> bytes codec. A document with a declaration that is not JSON is not typed, so its codecs are not read as a pipeline, and only the codec's own problem is reported."""
     document = {
         **ZarrV3ArrayMetadata.create_default().to_json(),
         "codecs": [{"name": "gzip", "configuration": {"level": b"5"}}],
     }
-    assert [(p.loc, p.kind) for p in read_array_metadata_v3(document).problems] == [
+    reading = read_array_metadata_v3(document)
+    assert [(p.loc, p.kind) for p in reading.problems] == [
         (("codecs", 0, "configuration", "level"), "invalid_type"),
-        (("codecs",), "invalid_value"),
     ]
+    codec = reading.pipeline[0].codec
+    assert isinstance(codec, RefusedDeclaration)
+    assert codec.definition is not None
+    assert codec.definition.kind == "bytes_bytes"
 
 
 def test_a_shard_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:

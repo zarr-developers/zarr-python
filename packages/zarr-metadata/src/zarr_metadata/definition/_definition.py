@@ -1050,7 +1050,7 @@ class TypedDocument(Generic[T]):
     """A document as its TypedDict types it, before any scope reads its declarations and extension fields."""
 
     document: T | None
-    """The members the TypedDict declares, refined, as the TypedDict: every required member is there, and each member holds what its annotation says.
+    """The members the TypedDict declares, refined, as the TypedDict: every required member is there, and each member holds what its annotation says, up to what a declaration's envelope holds (below).
 
     None when the document is not that: a member has a problem of its type,
     or holds a declaration that is not JSON, has no name, or has a
@@ -1086,9 +1086,8 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
     written.
 
     The result holds the document as `shape` only when it is one
-    (`TypedDocument.document`). pydantic follows the same rule for a
-    model's `after` validators, and zod for a refinement: each runs on a
-    value whose fields have validated, and not otherwise.
+    (`TypedDocument.document`), so a check that needs two members takes
+    the TypedDict and reads each member it declares as required.
     """
     keys = typeddict_keys(shape)
     extension_fields: dict[str, object] = {}
