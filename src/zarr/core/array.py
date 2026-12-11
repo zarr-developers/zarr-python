@@ -31,14 +31,7 @@ from zarr.codecs.vlen_utf8 import VLenBytesCodec, VLenUTF8Codec
 from zarr.codecs.zstd import ZstdCodec
 from zarr.core._info import ArrayInfo
 from zarr.core._json import buffer_to_json_object
-from zarr.core.array_spec import (
-    ArrayConfig,
-    ArrayConfigLike,
-    ArraySpec,
-    ArraySpecConfig,
-    parse_array_config,
-    parse_codec_class_map,
-)
+from zarr.core.array_spec import ArrayConfig, ArrayConfigLike, ArraySpec, parse_array_config
 from zarr.core.attributes import Attributes
 from zarr.core.buffer import (
     BufferPrototype,
@@ -221,10 +214,12 @@ def _chunk_sizes_from_shape(
 
 
 def parse_array_metadata(
-    data: object, codec_class_map: Mapping[str, type[Codec]], path: str | None = None
+    data: Any, path: str | None = None, *, codec_class_map: Mapping[str, type[Codec]] | None = None
 ) -> ArrayMetadata:
     """Array metadata from a metadata object or a metadata document, naming the array at
-    `path` in warnings about how an invalid document was read.
+    `path` in warnings about how an invalid document was read. Codecs in a Zarr format 3
+    document named in `codec_class_map` are read with the classes it maps them to; a
+    metadata object is returned with the codecs it has.
 
     `ArrayV2Metadata` accepts a chunk size of 0, as it always has, though only an
     invalid document holds one: such metadata is read as the documents it would store
@@ -232,14 +227,7 @@ def parse_array_metadata(
     was read or written under that chunk size, so the reading is silent."""
     if isinstance(data, ArrayV2Metadata) and 0 in data.chunks:
         return parse_stored_array(data.to_buffer_dict(default_buffer_prototype()), 2)
-    if isinstance(data, ArrayV3Metadata):
-        new_codecs = parse_codecs(
-            [c.to_dict() for c in data.codecs], codec_class_map=codec_class_map
-        )
-        return replace(data, codecs=new_codecs)
     if isinstance(data, ArrayMetadata):
-        # Zarr format 2 arrays get their codecs from numcodecs, so the codec class map is
-        # not used.
         return data
     if isinstance(data, dict):
         zarr_format = data.get("zarr_format")
@@ -259,18 +247,43 @@ def parse_array_metadata(
     raise TypeError  # pragma: no cover
 
 
+def _rebind_codec_classes(
+    metadata: ArrayV3Metadata,
+    old: Mapping[str, type[Codec]],
+    new: Mapping[str, type[Codec]],
+) -> ArrayV3Metadata:
+    """`metadata` with each of its codecs whose name `new` maps to a different class than `old`
+    does read again from its JSON form (see `parse_codecs`), so it is an instance of the class
+    `new` maps the name to, or of the registry's class if `new` does not name it. Other codecs,
+    and codecs nested in another codec's configuration, are kept as they are."""
+    changed = {name for name in old.keys() | new.keys() if old.get(name) is not new.get(name)}
+    if not changed:
+        return metadata
+    codecs: list[Codec] = []
+    for codec in metadata.codecs:
+        codec_json = codec.to_dict()
+        if codec_json["name"] in changed:
+            codecs.extend(parse_codecs([codec_json], new))
+        else:
+            codecs.append(codec)
+    rebound = replace(metadata, codecs=tuple(codecs))
+    # `replace` builds new metadata, so carry over the stored document `from_dict` kept if it
+    # had to repair it (see `mark_repaired`).
+    if metadata._stored_document is not None:
+        object.__setattr__(rebound, "_stored_document", metadata._stored_document)
+    return rebound
+
+
 def create_codec_pipeline(
     metadata: ArrayMetadata,
     *,
     store: Store | None = None,
-    config: ArrayConfig | None = None,
+    pipeline_class: type[CodecPipeline] | None = None,
 ) -> CodecPipeline:
-    pipeline_class: type[CodecPipeline]
-    if config is not None:
-        pipeline_class = config.codec_pipeline_class
-    else:
+    """A codec pipeline for `metadata`, of class `pipeline_class`, or of the class named by
+    `codec_pipeline.path` in `zarr.config` if `pipeline_class` is `None`."""
+    if pipeline_class is None:
         pipeline_class = get_pipeline_class()
-
     if store is not None:
         try:
             return pipeline_class.from_array_metadata_and_store(
@@ -299,7 +312,7 @@ def create_codec_pipeline(
             shape=chunk_shape,
             dtype=metadata.data_type,
             fill_value=metadata.fill_value,
-            config=ArraySpecConfig(order="C", write_empty_chunks=False),
+            config=ArrayConfig.from_dict({}),
             prototype=default_buffer_prototype(),
         )
         return pipeline.evolve_from_array_spec(chunk_spec)
@@ -310,7 +323,7 @@ def create_codec_pipeline(
             shape=metadata.chunks,
             dtype=metadata.dtype,
             fill_value=metadata.fill_value,
-            config=ArraySpecConfig(order=metadata.order, write_empty_chunks=False),
+            config=ArrayConfig.from_dict({"order": metadata.order}),
             prototype=default_buffer_prototype(),
         )
         return pipeline.evolve_from_array_spec(chunk_spec)
@@ -450,7 +463,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
     ) -> None:
         config_parsed = parse_array_config(config)
         metadata_parsed = parse_array_metadata(
-            metadata, codec_class_map=config_parsed.codec_class_map, path=str(store_path)
+            metadata, str(store_path), codec_class_map=config_parsed.codec_class_map
         )
 
         object.__setattr__(self, "metadata", metadata_parsed)
@@ -461,7 +474,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             self,
             "codec_pipeline",
             create_codec_pipeline(
-                metadata=metadata_parsed, store=store_path.store, config=config_parsed
+                metadata=metadata_parsed,
+                store=store_path.store,
+                pipeline_class=config_parsed.codec_pipeline_class,
             ),
         )
 
@@ -616,7 +631,6 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         codecs: Iterable[Codec | dict[str, JSON]] | None = None,
         dimension_names: DimensionNamesLike = None,
         attributes: dict[str, JSON] | None = None,
-        codec_class_map: Mapping[str, type[Codec]] | None = None,
     ) -> ArrayV3Metadata:
         """Create an instance of ArrayV3Metadata."""
         filters: tuple[ArrayArrayCodec, ...]
@@ -655,7 +669,6 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             codecs=codecs_parsed,  # type: ignore[arg-type]
             dimension_names=tuple(dimension_names) if dimension_names else None,
             attributes=attributes or {},
-            codec_class_map=codec_class_map,
         )
 
     @classmethod
@@ -695,7 +708,6 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             codecs=codecs,
             dimension_names=dimension_names,
             attributes=attributes,
-            codec_class_map=config.codec_class_map,
         )
         array = cls(metadata=metadata, store_path=store_path, config=config)
         await save_new_metadata(store_path, metadata, overwrite=overwrite, ensure_parents=True)
@@ -810,9 +822,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         ValueError
             If the dictionary data is invalid or incompatible with either Zarr format 2 or 3 array creation.
         """
-        metadata = parse_array_metadata(
-            data, codec_class_map=parse_codec_class_map(None), path=str(store_path)
-        )
+        metadata = parse_array_metadata(data, str(store_path))
         return cls(metadata=metadata, store_path=store_path)
 
     @classmethod
@@ -1253,7 +1263,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         config : ArrayConfigLike
             The runtime config for the new Array. Any keys not specified will be inherited
-            from the current array's config.
+            from the current array's config. If the new config's `codec_class_map` maps a
+            codec name to a different class than the current one does, the array's codecs
+            with that name are read again with the new class.
 
         Returns
         -------
@@ -1265,7 +1277,12 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             # Merge new config with existing config, so missing keys are inherited
             # from the current array rather than from global defaults
             new_config = ArrayConfig(**{**self.config.to_dict(), **config})  # type: ignore[arg-type]
-        return type(self)(metadata=self.metadata, store_path=self.store_path, config=new_config)
+        metadata = self.metadata
+        if isinstance(metadata, ArrayV3Metadata):
+            metadata = _rebind_codec_classes(
+                metadata, self.config.codec_class_map, new_config.codec_class_map
+            )
+        return type(self)(metadata=metadata, store_path=self.store_path, config=new_config)
 
     async def nchunks_initialized(self) -> int:
         """
@@ -1691,7 +1708,12 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         zarr_format = self.metadata.zarr_format
         documents = await read_documents(self.store_path, ARRAY_DOCUMENTS[zarr_format])
         try:
-            current = parse_stored_array(documents, zarr_format, str(self.store_path))
+            current = parse_stored_array(
+                documents,
+                zarr_format,
+                str(self.store_path),
+                codec_class_map=self.config.codec_class_map,
+            )
         except ArrayNotFoundError:
             pass
         else:
@@ -4560,7 +4582,7 @@ async def init_array(
     chunk_key_encoding: ChunkKeyEncodingLike | None = None,
     dimension_names: DimensionNamesLike = None,
     overwrite: bool = False,
-    config: ArrayConfig | None = None,
+    config: ArrayConfigLike | None = None,
 ) -> AnyAsyncArray:
     """Create and persist an array metadata document.
 
@@ -4768,7 +4790,6 @@ async def init_array(
             codecs=codecs_out,
             dimension_names=dimension_names,
             attributes=attributes,
-            codec_class_map=config.codec_class_map if config is not None else None,
         )
 
     arr = AsyncArray(metadata=meta, store_path=store_path, config=config)
@@ -4975,7 +4996,7 @@ async def create_array(
             chunk_key_encoding=chunk_key_encoding,
             dimension_names=dimension_names,
             overwrite=overwrite,
-            config=parse_array_config(config),
+            config=config,
         )
 
 
@@ -5671,7 +5692,7 @@ def _get_chunk_spec(
     metadata: ArrayMetadata,
     chunk_grid: ChunkGrid,
     chunk_coords: tuple[int, ...],
-    spec_config: ArraySpecConfig,
+    array_config: ArrayConfig,
     prototype: BufferPrototype,
 ) -> ArraySpec:
     """Build an ArraySpec for a single chunk using the ChunkGrid."""
@@ -5682,7 +5703,7 @@ def _get_chunk_spec(
         shape=spec.codec_shape,
         dtype=metadata.dtype,
         fill_value=metadata.fill_value,
-        config=spec_config,
+        config=array_config,
         prototype=prototype,
     )
 
@@ -5757,7 +5778,7 @@ async def _get_selection(
         )
     if product(indexer.shape) > 0:
         # need to use the order from the metadata for v2
-        _config = ArraySpecConfig.from_array_config(config)
+        _config = config
         if metadata.zarr_format == 2:
             _config = replace(_config, order=order)
 
@@ -5954,7 +5975,7 @@ async def _set_selection(
         order = config.order
 
     # need to use the order from the metadata for v2
-    _config = ArraySpecConfig.from_array_config(config)
+    _config = config
     if metadata.zarr_format == 2:
         _config = replace(_config, order=order)
 

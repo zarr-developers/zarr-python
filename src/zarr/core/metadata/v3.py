@@ -11,7 +11,7 @@ from typing_extensions import TypedDict
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec, Codec
 from zarr.abc.metadata import Metadata
 from zarr.core._json import json_to_buffer
-from zarr.core.array_spec import ArrayConfig, ArraySpec, ArraySpecConfig
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer.core import default_buffer_prototype
 from zarr.core.chunk_grids import FixedDimension, VaryingDimension
 from zarr.core.chunk_key_encodings import (
@@ -45,8 +45,8 @@ from zarr.core.metadata.repair import (
     mark_repaired,
     repair_array_document,
 )
-from zarr.errors import MetadataValidationError, NodeTypeValidationError, UnknownCodecError
-from zarr.registry import _missing_codec_message
+from zarr.errors import MetadataValidationError, NodeTypeValidationError
+from zarr.registry import get_codec_class
 
 if TYPE_CHECKING:
     from typing import Self
@@ -71,8 +71,15 @@ def parse_node_type_array(data: object) -> Literal["array"]:
     )
 
 
-def parse_codecs(data: object, codec_class_map: Mapping[str, type[Codec]]) -> tuple[Codec, ...]:
+def parse_codecs(
+    data: object, codec_class_map: Mapping[str, type[Codec]] | None = None
+) -> tuple[Codec, ...]:
+    """
+    Codec objects from codec objects or their JSON forms. A codec named in `codec_class_map`
+    is read with the class it maps to; any other resolves through the codec registry.
+    """
     out: tuple[Codec, ...] = ()
+    overrides: Mapping[str, type[Codec]] = {} if codec_class_map is None else codec_class_map
 
     if not isinstance(data, Iterable):
         raise TypeError(f"Expected iterable, got {type(data)}")
@@ -86,9 +93,9 @@ def parse_codecs(data: object, codec_class_map: Mapping[str, type[Codec]]) -> tu
             c = expand_short_hand_name(c)
             name_parsed, _ = parse_named_configuration(c, require_configuration=False)
 
-            codec_cls = codec_class_map.get(name_parsed)
+            codec_cls = overrides.get(name_parsed)
             if codec_cls is None:
-                raise UnknownCodecError(_missing_codec_message(name_parsed, zarr_format=3))
+                codec_cls = get_codec_class(name_parsed)
             try:
                 out += (codec_cls.from_dict(c),)
             except KeyError as e:
@@ -541,14 +548,11 @@ class ArrayV3Metadata(Metadata):
         dimension_names: DimensionNamesLike,
         storage_transformers: Iterable[dict[str, JSON]] | None = None,
         extra_fields: Mapping[str, AllowedExtraField] | None = None,
-        codec_class_map: Mapping[str, type[Codec]] | None = None,
     ) -> None:
         """
         Because the class is a frozen dataclass, we set attributes using object.__setattr__
         """
-        from zarr.core.array_spec import parse_codec_class_map
 
-        codec_class_map_parsed = parse_codec_class_map(codec_class_map)
         shape_parsed = parse_shapelike(shape)
         chunk_grid_parsed = parse_chunk_grid(chunk_grid)
         chunk_key_encoding_parsed = parse_chunk_key_encoding(chunk_key_encoding)
@@ -556,7 +560,7 @@ class ArrayV3Metadata(Metadata):
         # Note: relying on a type method is numpy-specific
         fill_value_parsed = data_type.cast_scalar(fill_value)
         attributes_parsed = parse_attributes(attributes)
-        codecs_parsed_partial = parse_codecs(codecs, codec_class_map_parsed)
+        codecs_parsed_partial = parse_codecs(codecs)
         storage_transformers_parsed = parse_storage_transformers(storage_transformers)
         extra_fields_parsed = parse_extra_fields(
             extra_fields, reserved_keys=ARRAY_METADATA_KEYS, node_type="array"
@@ -565,9 +569,7 @@ class ArrayV3Metadata(Metadata):
             shape=shape_parsed,
             dtype=data_type,
             fill_value=fill_value_parsed,
-            config=ArraySpecConfig(
-                write_empty_chunks=False, order="C"
-            ),  # TODO: config is not needed here.
+            config=ArrayConfig.from_dict({}),  # TODO: config is not needed here.
             prototype=default_buffer_prototype(),  # TODO: prototype is not needed here.
         )
         # Thread the spec through evolution: each codec must be evolved against
@@ -685,7 +687,8 @@ class ArrayV3Metadata(Metadata):
         """Read a stored `zarr.json` array document. An invalid document that
         `zarr.core.metadata.repair` can read is read as repaired; a reading the user
         must act on warns, and a document the rectilinear chunks flag refuses raises,
-        naming the array at `path`."""
+        naming the array at `path`. Codecs named in `codec_class_map` are read with the
+        classes it maps them to (see `parse_codecs`)."""
         # The flag gates what the document declares, so it is checked before repairs.
         chunk_grid = data.get("chunk_grid")
         if isinstance(chunk_grid, Mapping) and chunk_grid.get("name") == "rectilinear":
@@ -729,7 +732,7 @@ class ArrayV3Metadata(Metadata):
             shape=_data_typed["shape"],
             chunk_grid=_data_typed["chunk_grid"],  # type: ignore[arg-type]
             chunk_key_encoding=_data_typed["chunk_key_encoding"],
-            codecs=_data_typed["codecs"],
+            codecs=parse_codecs(_data_typed["codecs"], codec_class_map),
             # Attribute values are arbitrary JSON, so they have no field-specific
             # schema to validate. `__init__` checks the outer dict via `parse_attributes`.
             attributes=_data_typed.get("attributes", {}),  # type: ignore[arg-type]
@@ -738,7 +741,6 @@ class ArrayV3Metadata(Metadata):
             data_type=data_type,
             extra_fields=allowed_extra_fields,
             storage_transformers=_data_typed.get("storage_transformers", ()),  # type: ignore[arg-type]
-            codec_class_map=codec_class_map,
         )
         return mark_repaired(metadata, data, readings, path)
 
@@ -790,12 +792,3 @@ class ArrayV3Metadata(Metadata):
 
     def update_attributes(self, attributes: dict[str, JSON]) -> Self:
         return replace(self, attributes=attributes)
-
-    def with_config(self, config: ArrayConfig | None) -> Self:
-        """
-        Return a copy of this metadata with a new configuration object.
-        """
-        return type(self).from_dict(
-            self.to_dict(),
-            codec_class_map=config.codec_class_map if config is not None else None,
-        )

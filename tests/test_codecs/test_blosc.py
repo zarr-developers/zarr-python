@@ -19,7 +19,7 @@ from zarr.codecs.blosc import (
     BloscShuffle,
     BloscShuffleLiteral,
 )
-from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.dtype import UInt16, get_data_type_from_native_dtype
 from zarr.storage import MemoryStore, StorePath
@@ -102,7 +102,7 @@ def test_tunable_attrs_param(
         dtype=new_dtype,
         fill_value=1,
         prototype=default_buffer_prototype(),
-        config=ArraySpecConfig(order="C", write_empty_chunks=False),
+        config=cast(ArrayConfig, {}),
     )
 
     evolved_codec = codec.evolve_from_array_spec(array_spec=array_spec)
@@ -145,7 +145,7 @@ def test_blosc_codec_sync_roundtrip() -> None:
         shape=arr.shape,
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=True),
+        config=ArrayConfig(order="C", write_empty_chunks=True),
         prototype=default_buffer_prototype(),
     )
     buf = default_buffer_prototype().buffer.from_array_like(arr.view("B"))

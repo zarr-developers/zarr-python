@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, TypedDict, cast
 
 import numpy as np
-from typing_extensions import TypedDict
 
+from zarr.abc.codec import BaseCodec, CodecPipeline
 from zarr.core.common import (
     MemoryOrder,
     parse_bool,
@@ -17,44 +18,70 @@ from zarr.core.common import (
 from zarr.core.config import config as zarr_config
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from typing import NotRequired
 
-    from zarr.abc.codec import (
-        ArrayArrayCodec,
-        ArrayBytesCodec,
-        BytesBytesCodec,
-        Codec,
-        CodecPipeline,
-    )
+    from zarr.abc.codec import Codec
     from zarr.core.buffer import BufferPrototype
     from zarr.core.dtype.wrapper import TBaseDType, TBaseScalar, ZDType
 
 
-class CodecPipelineRequest(TypedDict):
+class CodecClassMap(Mapping[str, "type[Codec]"]):
     """
-    A dictionary model of a request for a codec pipeline.
+    An immutable, hashable mapping from codec names to the classes that implement them.
+
+    `ArrayConfig.codec_class_map` holds one. It lists overrides only: a codec name that is
+    not in it resolves through the codec registry (`zarr.registry.get_codec_class`).
+
+    Parameters
+    ----------
+    data : Mapping[str, type[Codec]]
+        The codec classes, by codec name. The mapping is copied.
+
+    Raises
+    ------
+    TypeError
+        If a key is not a string or a value is not a codec class.
     """
 
-    class_path: str
-    options: NotRequired[dict[str, object]]
+    _data: dict[str, type[Codec]]
+
+    def __init__(self, data: Mapping[str, type[Codec]]) -> None:
+        if not isinstance(data, Mapping):
+            raise TypeError(f"Expected a mapping of codec names to codec classes. Got {data!r}.")
+        # The annotation is what callers should pass; check what they did pass.
+        for name, codec_cls in cast("Mapping[object, object]", data).items():
+            if not isinstance(name, str):
+                raise TypeError(f"Expected a codec name (a string). Got {name!r}.")
+            if not (isinstance(codec_cls, type) and issubclass(codec_cls, BaseCodec)):
+                raise TypeError(f"Expected a codec class for codec {name!r}. Got {codec_cls!r}.")
+        self._data = dict(data)
+
+    def __getitem__(self, name: str) -> type[Codec]:
+        return self._data[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._data.items()))
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self._data!r})"
 
 
-class ArrayConfigParams(TypedDict, closed=True):
+def parse_codec_pipeline_class(data: object) -> type[CodecPipeline] | None:
     """
-    A TypedDict model of the attributes of an ArrayConfig class.
+    Check that `data` is `None` or a `CodecPipeline` subclass, and return it.
     """
-
-    order: MemoryOrder
-    write_empty_chunks: bool
-    read_missing_chunks: bool
-    sharding_coalesce_max_gap_bytes: int
-    sharding_coalesce_max_bytes: int
-    codec_class_map: Mapping[str, type[ArrayArrayCodec | ArrayBytesCodec | BytesBytesCodec]]
-    codec_pipeline_class: type[CodecPipeline]
+    if data is None or (isinstance(data, type) and issubclass(data, CodecPipeline)):
+        return data
+    raise TypeError(f"Expected None or a CodecPipeline subclass. Got {data!r}.")
 
 
-class ArrayConfigRequest(TypedDict, closed=True):
+class ArrayConfigParams(TypedDict):
     """
     A TypedDict model of the attributes of an ArrayConfig class, but with no required fields.
     This allows for partial construction of an ArrayConfig, with the assumption that the unset
@@ -66,13 +93,11 @@ class ArrayConfigRequest(TypedDict, closed=True):
     read_missing_chunks: NotRequired[bool]
     sharding_coalesce_max_gap_bytes: NotRequired[int]
     sharding_coalesce_max_bytes: NotRequired[int]
-    codec_class_map: NotRequired[
-        Mapping[str, type[ArrayArrayCodec | ArrayBytesCodec | BytesBytesCodec]]
-    ]
-    codec_pipeline_class: NotRequired[type[CodecPipeline]]
+    codec_class_map: NotRequired[Mapping[str, type[Codec]]]
+    codec_pipeline_class: NotRequired[type[CodecPipeline] | None]
 
 
-ArrayConfigKeys = Literal[
+ArrayConfigKey = Literal[
     "order",
     "write_empty_chunks",
     "read_missing_chunks",
@@ -82,23 +107,15 @@ ArrayConfigKeys = Literal[
     "codec_pipeline_class",
 ]
 
-ARRAY_CONFIG_PARAMS_KEYS: Final[set[str]] = {
+GLOBAL_ARRAY_CONFIG_KEYS: tuple[ArrayConfigKey, ...] = (
     "order",
     "write_empty_chunks",
     "read_missing_chunks",
     "sharding_coalesce_max_gap_bytes",
     "sharding_coalesce_max_bytes",
-    "codec_class_map",
-    "codec_pipeline_class",
-}
-ARRAY_CONFIG_PARAMS_KEYS_STATIC: Final[set[str]] = {
-    "order",
-    "write_empty_chunks",
-    "read_missing_chunks",
-    "sharding_coalesce_max_gap_bytes",
-    "sharding_coalesce_max_bytes",
-}
-"""The keys of the ArrayConfigParams object that are static and retrievable from the config"""
+)
+"""The `ArrayConfig` fields whose default comes from the `array` namespace of `zarr.config`.
+The other fields default to their `ArrayConfig.__init__` defaults."""
 
 
 @dataclass(frozen=True)
@@ -107,24 +124,6 @@ class ArrayConfig:
     A model of the runtime configuration of an array.
 
     Parameters
-    ----------
-    order : MemoryOrder
-        The memory layout of the arrays returned when reading data from the store.
-    write_empty_chunks : bool
-        If True, empty chunks will be written to the store.
-    read_missing_chunks : bool, default is True
-        If True, missing chunks will be filled with the array's fill value on read.
-        If False, reading missing chunks will raise a ``ChunkNotFoundError``.
-    codec_class_map : Mapping[str, object] | None, default is None
-        A request for a codec name : codec class mapping that defines the codec classes available
-        for array creation. Defaults to `None`, in which case a default collection of codecs
-        is retrieved from the global config object.
-    codec_pipeline_class : CodecPipelineRequest | None, default = None
-        A request for a codec pipeline class to be used for orchestrating chunk encoding and
-        decoding. Defaults to `None`, in which case the default codec pipeline request
-        is retrieved from information in the global config object.
-
-    Attributes
     ----------
     order : MemoryOrder
         The memory layout of the arrays returned when reading data from the store.
@@ -139,12 +138,15 @@ class ArrayConfig:
         request to the store.
     sharding_coalesce_max_bytes : int
         Requests will not be coalesced if doing so would exceed this byte size.
-    codec_class_map : Mapping[str, object]
-        A codec name : codec class mapping that defines the codec classes available
-        for array creation.
-    codec_pipeline_class : type[CodecPipeline]
-        A codec pipeline class that will be used for orchestrating chunk encoding and
-        decoding.
+    codec_class_map : CodecClassMap
+        The classes that implement codecs, by codec name, for codecs read from a stored
+        metadata document (by `open_array`, `AsyncArray.from_dict`, or `with_config` with a
+        different map). A name that is not in the map resolves through the codec registry.
+        Codecs given as objects are used as they are, and codecs nested in another codec's
+        configuration (such as the inner codecs of sharding) resolve through the registry.
+    codec_pipeline_class : type[CodecPipeline] | None
+        The class of the codec pipeline the array uses. If `None`, the class named by
+        `codec_pipeline.path` in `zarr.config` is used.
     """
 
     order: MemoryOrder
@@ -152,8 +154,8 @@ class ArrayConfig:
     read_missing_chunks: bool
     sharding_coalesce_max_gap_bytes: int
     sharding_coalesce_max_bytes: int
-    codec_class_map: Mapping[str, type[Codec]]
-    codec_pipeline_class: type[CodecPipeline]
+    codec_class_map: CodecClassMap
+    codec_pipeline_class: type[CodecPipeline] | None
 
     def __init__(
         self,
@@ -163,8 +165,7 @@ class ArrayConfig:
         read_missing_chunks: bool = True,
         sharding_coalesce_max_gap_bytes: int = 1 << 20,  # 1 MiB
         sharding_coalesce_max_bytes: int = 16 << 20,  # 16 MiB
-        codec_class_map: Mapping[str, type[ArrayBytesCodec | ArrayArrayCodec | BytesBytesCodec]]
-        | None = None,
+        codec_class_map: Mapping[str, type[Codec]] | None = None,
         codec_pipeline_class: type[CodecPipeline] | None = None,
     ) -> None:
         order_parsed = parse_order(order)
@@ -172,7 +173,7 @@ class ArrayConfig:
         read_missing_chunks_parsed = parse_bool(read_missing_chunks)
         sharding_coalesce_max_gap_bytes_parsed = parse_int(sharding_coalesce_max_gap_bytes)
         sharding_coalesce_max_bytes_parsed = parse_int(sharding_coalesce_max_bytes)
-        codec_class_map_parsed = parse_codec_class_map(codec_class_map)
+        codec_class_map_parsed = CodecClassMap({} if codec_class_map is None else codec_class_map)
         codec_pipeline_class_parsed = parse_codec_pipeline_class(codec_pipeline_class)
 
         object.__setattr__(self, "order", order_parsed)
@@ -186,12 +187,13 @@ class ArrayConfig:
         object.__setattr__(self, "codec_pipeline_class", codec_pipeline_class_parsed)
 
     @classmethod
-    def from_dict(cls, data: ArrayConfigRequest) -> Self:
+    def from_dict(cls, data: ArrayConfigParams) -> Self:
         """
         Create an ArrayConfig from a dict. The keys of that dict are a subset of the
-        attributes of the ArrayConfig class. Any keys missing from that dict will be set to the
-        the values in the ``array`` namespace of ``zarr.config``. Keys that are not
-        attributes of the ArrayConfig class raise a `TypeError`.
+        attributes of the ArrayConfig class. Any keys in `GLOBAL_ARRAY_CONFIG_KEYS` missing from
+        that dict will be set to the values in the ``array`` namespace of ``zarr.config``; the
+        others take their `ArrayConfig.__init__` defaults. Keys that are not attributes of the
+        ArrayConfig class raise a `TypeError`.
         """
         unknown = set(data) - {f.name for f in fields(ArrayConfig)}
         if unknown:
@@ -199,21 +201,13 @@ class ArrayConfig:
                 f"Unknown array config keys: {sorted(unknown)}. "
                 f"Valid keys are {[f.name for f in fields(ArrayConfig)]}."
             )
-        kwargs_out: ArrayConfigRequest = {}
+        kwargs_out: ArrayConfigParams = {}
         for f in fields(ArrayConfig):
-            field_name = cast(
-                "ArrayConfigKeys",
-                f.name,
-            )
-            if field_name not in data:
-                if field_name in ARRAY_CONFIG_PARAMS_KEYS_STATIC:
-                    kwargs_out[field_name] = zarr_config.get(f"array.{field_name}")
-                elif field_name == "codec_class_map":
-                    kwargs_out["codec_class_map"] = parse_codec_class_map(None)
-                elif field_name == "codec_pipeline_class":
-                    kwargs_out["codec_pipeline_class"] = parse_codec_pipeline_class(None)
-            else:
+            field_name = cast("ArrayConfigKey", f.name)
+            if field_name in data:
                 kwargs_out[field_name] = data[field_name]
+            elif field_name in GLOBAL_ARRAY_CONFIG_KEYS:
+                kwargs_out[field_name] = zarr_config.get(f"array.{field_name}")
         return cls(**kwargs_out)
 
     def to_dict(self) -> ArrayConfigParams:
@@ -226,33 +220,12 @@ class ArrayConfig:
             "read_missing_chunks": self.read_missing_chunks,
             "sharding_coalesce_max_gap_bytes": self.sharding_coalesce_max_gap_bytes,
             "sharding_coalesce_max_bytes": self.sharding_coalesce_max_bytes,
-            "codec_class_map": self.codec_class_map,
+            "codec_class_map": dict(self.codec_class_map),
             "codec_pipeline_class": self.codec_pipeline_class,
         }
 
 
-ArrayConfigLike = ArrayConfig | ArrayConfigRequest
-
-
-def parse_codec_pipeline_class(obj: type[CodecPipeline] | None) -> type[CodecPipeline]:
-    if obj is None:
-        from zarr.registry import get_pipeline_class
-
-        return get_pipeline_class()
-    return obj
-
-
-def parse_codec_class_map(obj: Mapping[str, type[Codec]] | None) -> Mapping[str, type[Codec]]:
-    """
-    Convert a request for a codec class map into an actual Mapping[str, type[Codec]].
-    If the input is `None`, build the map from the codec registry.
-    """
-    if obj is None:
-        from zarr.registry import get_codec_class
-
-        name_map: dict[str, str] = zarr_config.get("codecs", {})
-        return {key: get_codec_class(key) for key in name_map}
-    return obj
+ArrayConfigLike = ArrayConfig | ArrayConfigParams
 
 
 def parse_array_config(data: ArrayConfigLike | None) -> ArrayConfig:
@@ -267,32 +240,12 @@ def parse_array_config(data: ArrayConfigLike | None) -> ArrayConfig:
         return ArrayConfig.from_dict(data)
 
 
-@dataclass(frozen=True)
-class ArraySpecConfig:
-    order: MemoryOrder
-    write_empty_chunks: bool
-    read_missing_chunks: bool = False
-    sharding_coalesce_max_gap_bytes: int = 1 << 20  # 1 MiB
-    sharding_coalesce_max_bytes: int = 16 << 20  # 16 MiB
-
-    @classmethod
-    def from_array_config(cls, config: ArrayConfig) -> Self:
-        """The per-chunk part of an array's runtime configuration."""
-        return cls(
-            order=config.order,
-            write_empty_chunks=config.write_empty_chunks,
-            read_missing_chunks=config.read_missing_chunks,
-            sharding_coalesce_max_gap_bytes=config.sharding_coalesce_max_gap_bytes,
-            sharding_coalesce_max_bytes=config.sharding_coalesce_max_bytes,
-        )
-
-
 @dataclass(frozen=True, eq=False)
 class ArraySpec:
     shape: tuple[int, ...]
     dtype: ZDType[TBaseDType, TBaseScalar]
     fill_value: Any
-    config: ArraySpecConfig
+    config: ArrayConfig
     prototype: BufferPrototype
 
     def __init__(
@@ -300,15 +253,12 @@ class ArraySpec:
         shape: tuple[int, ...],
         dtype: ZDType[TBaseDType, TBaseScalar],
         fill_value: Any,
-        config: ArraySpecConfig,
+        config: ArrayConfig,
         prototype: BufferPrototype,
     ) -> None:
         shape_parsed = parse_shapelike(shape)
         fill_value_parsed = parse_fill_value(fill_value)
-        if not isinstance(config, ArraySpecConfig):
-            raise TypeError(
-                f"Expected an ArraySpecConfig for `config`. Got an instance of {type(config)} instead."
-            )
+
         object.__setattr__(self, "shape", shape_parsed)
         object.__setattr__(self, "dtype", dtype)
         object.__setattr__(self, "fill_value", fill_value_parsed)

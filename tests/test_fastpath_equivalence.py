@@ -26,7 +26,7 @@ import zarr
 from zarr.abc.store import OffsetByteRequest, RangeByteRequest, SuffixByteRequest
 from zarr.codecs.bytes import BytesCodec
 from zarr.codecs.sharding import ShardingCodec
-from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.buffer.cpu import Buffer as CPUBuffer
 from zarr.core.buffer.cpu import NDBuffer as CPUNDBuffer
@@ -53,7 +53,7 @@ def _spec(
         shape=shape,
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=write_empty_chunks),
+        config=ArrayConfig(order="C", write_empty_chunks=write_empty_chunks),
         prototype=default_buffer_prototype(),
     )
 

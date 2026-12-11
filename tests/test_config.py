@@ -19,7 +19,7 @@ from zarr.codecs import (
     Crc32cCodec,
     ShardingCodec,
 )
-from zarr.core.array_spec import ARRAY_CONFIG_PARAMS_KEYS_STATIC, ArrayConfig, ArraySpec
+from zarr.core.array_spec import GLOBAL_ARRAY_CONFIG_KEYS, ArrayConfig, ArraySpec
 from zarr.core.buffer import NDBuffer
 from zarr.core.buffer.core import Buffer
 from zarr.core.codec_pipeline import BatchedCodecPipeline
@@ -116,14 +116,14 @@ def test_config_defaults_set() -> None:
 
 
 def test_array_config_init_defaults_match_global_config() -> None:
-    """Each `ArrayConfig.__init__` parameter that has a default must match the
-    value of `array.<param_name>` in the global config. Catches drift between
-    the two sources of truth."""
+    """Each `ArrayConfig.__init__` parameter that has a default and takes its default
+    from the global config must match the value of `array.<param_name>` there. Catches
+    drift between the two sources of truth."""
     params = inspect.signature(ArrayConfig.__init__).parameters
     has_defaults = {
         name: p.default
         for name, p in params.items()
-        if name in ARRAY_CONFIG_PARAMS_KEYS_STATIC and p.default is not inspect.Parameter.empty
+        if name in GLOBAL_ARRAY_CONFIG_KEYS and p.default is not inspect.Parameter.empty
     }
     assert has_defaults, "expected at least one default to check"
     for name, default in has_defaults.items():

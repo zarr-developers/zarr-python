@@ -1,26 +1,34 @@
 from __future__ import annotations
 
+import pickle
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
 import zarr
+from zarr.codecs import GzipCodec
 from zarr.core.array_spec import (
-    ARRAY_CONFIG_PARAMS_KEYS_STATIC,
+    GLOBAL_ARRAY_CONFIG_KEYS,
     ArrayConfig,
-    ArrayConfigRequest,
+    ArrayConfigParams,
     ArraySpec,
-    ArraySpecConfig,
+    CodecClassMap,
 )
 from zarr.core.buffer import BufferPrototype, default_buffer_prototype
 from zarr.core.buffer.cpu import NDBuffer
+from zarr.core.codec_pipeline import BatchedCodecPipeline
 from zarr.core.dtype import get_data_type_from_native_dtype
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from zarr.abc.codec import Codec
     from zarr.core.common import MemoryOrder
+
+
+class _OtherGzipCodec(GzipCodec):
+    """A class for the `gzip` codec that is not the codec registry's."""
 
 
 def _make_spec(
@@ -39,7 +47,7 @@ def _make_spec(
         shape=shape,
         dtype=zdtype,
         fill_value=fill_value,
-        config=ArraySpecConfig(order=order, write_empty_chunks=write_empty_chunks),
+        config=ArrayConfig(order=order, write_empty_chunks=write_empty_chunks),
         prototype=prototype if prototype is not None else default_buffer_prototype(),
     )
 
@@ -199,16 +207,28 @@ def test_unequal_with_invalid_type(obj: Any) -> None:
             "sharding_coalesce_max_gap_bytes": 1,
             "sharding_coalesce_max_bytes": 2,
         },
+        {
+            "codec_class_map": {"gzip": _OtherGzipCodec},
+            "codec_pipeline_class": BatchedCodecPipeline,
+        },
     ],
 )
-def test_array_config_from_dict(data: ArrayConfigRequest) -> None:
+def test_array_config_from_dict(data: ArrayConfigParams) -> None:
     """
-    ArrayConfig.from_dict takes the given keys from `data` and the rest from the global
-    configuration.
+    ArrayConfig.from_dict takes the given keys from `data`, the rest of the keys in
+    `GLOBAL_ARRAY_CONFIG_KEYS` from the global configuration, and the defaults of
+    `ArrayConfig.__init__` for the others.
     """
+    init_defaults: dict[str, object] = {"codec_class_map": {}, "codec_pipeline_class": None}
     observed = ArrayConfig.from_dict(data).to_dict()
-    for key in ARRAY_CONFIG_PARAMS_KEYS_STATIC:
-        assert observed[key] == data.get(key, zarr.config.get(f"array.{key}"))  # type: ignore[literal-required]
+    for key, value in observed.items():
+        if key in data:
+            expected = data[key]  # type: ignore[literal-required]
+        elif key in GLOBAL_ARRAY_CONFIG_KEYS:
+            expected = zarr.config.get(f"array.{key}")
+        else:
+            expected = init_defaults[key]
+        assert value == expected
 
 
 @pytest.mark.parametrize(
@@ -227,3 +247,49 @@ def test_array_config_unknown_key(build: Callable[[Any], object]) -> None:
     """
     with pytest.raises(TypeError, match=r"Unknown array config keys: \['nope'\]"):
         build({"order": "C", "nope": 1})
+
+
+def test_codec_class_map() -> None:
+    """
+    A CodecClassMap copies the mapping it is given, compares and hashes by its items, and
+    pickles, so an ArrayConfig that holds one is hashable.
+    """
+    source: dict[str, type[Codec]] = {"gzip": _OtherGzipCodec}
+    codec_class_map = CodecClassMap(source)
+    source["gzip"] = GzipCodec
+    assert dict(codec_class_map) == {"gzip": _OtherGzipCodec}
+    assert codec_class_map == CodecClassMap({"gzip": _OtherGzipCodec})
+    assert hash(codec_class_map) == hash(CodecClassMap({"gzip": _OtherGzipCodec}))
+    assert codec_class_map != CodecClassMap({})
+    assert pickle.loads(pickle.dumps(codec_class_map)) == codec_class_map
+
+    config = ArrayConfig.from_dict({"codec_class_map": {"gzip": _OtherGzipCodec}})
+    assert config.codec_class_map == codec_class_map
+    assert hash(config) == hash(ArrayConfig.from_dict({"codec_class_map": codec_class_map}))
+    assert config != ArrayConfig.from_dict({})
+
+
+def test_codec_class_map_rejects_non_mapping() -> None:
+    """A CodecClassMap is built from a mapping."""
+    with pytest.raises(TypeError, match="Expected a mapping of codec names to codec classes"):
+        CodecClassMap([("gzip", GzipCodec)])  # type: ignore[arg-type]
+
+
+def test_codec_class_map_rejects_non_string_name() -> None:
+    """A CodecClassMap's keys are codec names."""
+    with pytest.raises(TypeError, match="Expected a codec name"):
+        CodecClassMap({1: GzipCodec})  # type: ignore[dict-item]
+
+
+@pytest.mark.parametrize("value", [GzipCodec(), int, "zarr.codecs.GzipCodec"])
+def test_codec_class_map_rejects_non_codec_class(value: object) -> None:
+    """A CodecClassMap's values are codec classes."""
+    with pytest.raises(TypeError, match="Expected a codec class for codec 'gzip'"):
+        ArrayConfig.from_dict({"codec_class_map": {"gzip": value}})  # type: ignore[dict-item]
+
+
+@pytest.mark.parametrize("value", [GzipCodec, int, "zarr.core.codec_pipeline.BatchedCodecPipeline"])
+def test_array_config_rejects_non_pipeline_class(value: object) -> None:
+    """An ArrayConfig's codec_pipeline_class is None or a CodecPipeline subclass."""
+    with pytest.raises(TypeError, match="Expected None or a CodecPipeline subclass"):
+        ArrayConfig.from_dict({"codec_pipeline_class": value})  # type: ignore[typeddict-item]

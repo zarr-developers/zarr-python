@@ -10,6 +10,7 @@ import pytest
 
 from tests.conftest import Expect, ExpectFail
 from tests.test_metadata.conftest import minimal_metadata_dict_v3
+from zarr.codecs import Crc32cCodec, GzipCodec
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.chunk_grids import ChunkGrid, is_regular_1d, is_regular_nd
 from zarr.core.config import config
@@ -35,6 +36,8 @@ from zarr.errors import (
 
 if TYPE_CHECKING:
     from typing import Any
+
+    from zarr.abc.codec import Codec
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +108,33 @@ def test_parse_codecs_unknown_raises(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(zarr.registry, "_codec_registries", defaultdict(Registry))
     with pytest.raises(UnknownCodecError):
-        parse_codecs([{"name": "unknown"}], codec_class_map={})
+        parse_codecs([{"name": "unknown"}])
+
+
+class _OtherGzipCodec(GzipCodec):
+    """A class for the `gzip` codec that is not the codec registry's."""
+
+
+@pytest.mark.parametrize(
+    ("codec_class_map", "expected"),
+    [
+        (None, [GzipCodec, Crc32cCodec, GzipCodec]),
+        ({}, [GzipCodec, Crc32cCodec, GzipCodec]),
+        ({"gzip": _OtherGzipCodec}, [_OtherGzipCodec, Crc32cCodec, GzipCodec]),
+    ],
+)
+def test_parse_codecs_codec_class_map(
+    codec_class_map: dict[str, type[Codec]] | None, expected: list[type[Codec]]
+) -> None:
+    """
+    parse_codecs reads a codec named in `codec_class_map` with the class it maps to and any other
+    codec with the codec registry's class. A codec object is kept as it is.
+    """
+    observed = parse_codecs(
+        [{"name": "gzip", "configuration": {"level": 1}}, {"name": "crc32c"}, GzipCodec(level=2)],
+        codec_class_map,
+    )
+    assert [type(codec) for codec in observed] == expected
 
 
 # ---------------------------------------------------------------------------

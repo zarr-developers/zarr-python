@@ -22,7 +22,7 @@ from zarr.codecs.bytes import (
     EndianLiteral,
     _block_window,
 )
-from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import NDBuffer, default_buffer_prototype
 from zarr.core.dtype import get_data_type_from_native_dtype
 from zarr.core.dtype.npy.int import Int8, Int32
@@ -129,7 +129,7 @@ def test_bytes_codec_sync_roundtrip(endian: EndianLiteral, native_dtype: np.dtyp
         shape=arr.shape,
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=True),
+        config=ArrayConfig(order="C", write_empty_chunks=True),
         prototype=default_buffer_prototype(),
     )
     nd_buf: NDBuffer = default_buffer_prototype().nd_buffer.from_numpy_array(arr)
@@ -313,7 +313,7 @@ def _make_array_spec(dtype: Any) -> ArraySpec:
         shape=(1,),
         dtype=dtype,
         fill_value=0,
-        config=ArraySpecConfig(order="C", write_empty_chunks=False),
+        config=cast(ArrayConfig, {}),
         prototype=default_buffer_prototype(),
     )
 

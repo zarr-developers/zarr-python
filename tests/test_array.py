@@ -26,6 +26,7 @@ from zarr.abc.store import Store
 from zarr.codecs import (
     BytesCodec,
     GzipCodec,
+    ShardingCodec,
     TransposeCodec,
     ZstdCodec,
 )
@@ -47,7 +48,7 @@ from zarr.core.array import (
     default_filters_v2,
     default_serializer_v3,
 )
-from zarr.core.array_spec import ArrayConfig, ArrayConfigParams, ArrayConfigRequest
+from zarr.core.array_spec import ArrayConfig, ArrayConfigParams
 from zarr.core.buffer import NDArrayLike, NDArrayLikeOrScalar, cpu, default_buffer_prototype
 from zarr.core.chunk_grids import (
     SHARDED_INNER_CHUNK_MAX_BYTES,
@@ -76,6 +77,7 @@ from zarr.core.dtype.npy.common import NUMPY_ENDIANNESS_STR, endianness_from_num
 from zarr.core.group import AsyncGroup
 from zarr.core.indexing import BasicIndexer, _iter_grid, _iter_regions
 from zarr.core.metadata.v2 import ArrayV2Metadata
+from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.core.sync import sync
 from zarr.errors import (
     ContainsArrayError,
@@ -2551,13 +2553,13 @@ def test_shard_write_num_gets(selection: slice, expected_gets: int) -> None:
 
 
 @pytest.mark.parametrize("config", [{}, {"write_empty_chunks": True}, {"order": "C"}])
-def test_with_config(config: ArrayConfigRequest) -> None:
+def test_with_config(config: ArrayConfigParams) -> None:
     """
     Test that `AsyncArray.with_config` and `Array.with_config` create a copy of the source
     array with a new runtime configuration.
     """
     # the config we start with
-    source_config: ArrayConfigRequest = {"write_empty_chunks": False, "order": "F"}
+    source_config: ArrayConfigParams = {"write_empty_chunks": False, "order": "F"}
     source_array = zarr.create_array({}, shape=(1,), dtype="uint8", config=source_config)
 
     new_async_array_config_dict = source_array._async_array.with_config(config).config.to_dict()
@@ -2578,48 +2580,68 @@ def test_with_config_polymorphism() -> None:
     objects.
     """
     source_config: ArrayConfig = ArrayConfig.from_dict({"write_empty_chunks": False, "order": "F"})
-    source_config_dict: ArrayConfigParams = source_config.to_dict()
+    source_config_dict = source_config.to_dict()
 
     arr = zarr.create_array({}, shape=(1,), dtype="uint8")
     arr_source_config = arr.with_config(source_config)
-    arr_source_config_dict = arr.with_config(source_config_dict)  # type: ignore[arg-type]
+    arr_source_config_dict = arr.with_config(source_config_dict)
 
     assert arr_source_config.config == arr_source_config_dict.config
 
 
-def test_array_config_specify_codecs() -> None:
+class _OtherTransposeCodec(TransposeCodec):
+    """A class for the `transpose` codec that is not the codec registry's."""
+
+
+class _OtherCodecPipeline(BatchedCodecPipeline):
+    """A codec pipeline class that is not the one `zarr.config` names."""
+
+
+def test_array_config_codec_class_map() -> None:
     """
-    Test that we can use the array config to define the codec classes available to the array
+    Opening an array with a config whose `codec_class_map` names a codec reads that codec with
+    the class the map gives. `with_config` reads the array's codecs again only for the names
+    whose class the new map changes, and keeps its other codec objects.
     """
+    store: dict[str, object] = {}
+    arr = zarr.create_array(store, shape=(4,), dtype="uint8", filters=TransposeCodec(order=(0,)))
+    arr[:] = np.arange(4, dtype="uint8")
+    config: ArrayConfigParams = {"codec_class_map": {"transpose": _OtherTransposeCodec}}
 
-    class FakeGzipCodec(GzipCodec): ...
+    opened = zarr.open_array(store, config=config)
+    assert type(opened.filters[0]) is _OtherTransposeCodec
+    assert type(zarr.open_array(store).filters[0]) is TransposeCodec
 
-    store = {}  # type: ignore[var-annotated]
-    arr = zarr.create_array(store, shape=(1,), dtype="uint8", compressors=GzipCodec())
-    new_config: ArrayConfigRequest = {
-        "codec_class_map": {**arr.config.codec_class_map, "gzip": FakeGzipCodec}
-    }
-    arr_2 = arr.with_config(new_config)
-    assert isinstance(arr_2.compressors[0], FakeGzipCodec)
+    rebound = arr.with_config(config)
+    assert type(rebound.filters[0]) is _OtherTransposeCodec
+    np.testing.assert_array_equal(rebound[:], np.arange(4, dtype="uint8"))
+    assert type(rebound.with_config({"codec_class_map": {}}).filters[0]) is TransposeCodec
+    assert rebound.with_config({"order": "F"}).metadata is rebound.metadata
 
-    arr_3 = zarr.open_array(store=store, config=new_config)
-    assert isinstance(arr_3.compressors[0], FakeGzipCodec)
-
-
-def test_aray_config_specify_codecpipeline() -> None:
-    """
-    Test that we can use the array configuration to open an array with a different codec pipeline
-    """
-    store = {}  # type: ignore[var-annotated]
-
-    class FakeCodecPipeline(BatchedCodecPipeline): ...
-
-    arr = zarr.create_array(
-        store, shape=(1,), dtype="uint8", config={"codec_pipeline_class": FakeCodecPipeline}
+    # The sharding codec's write order is not in its JSON form, so it must be kept as it is.
+    serializer = ShardingCodec(chunk_shape=(2,), subchunk_write_order="unordered")
+    sharded = zarr.create_array(
+        {}, shape=(4,), dtype="uint8", serializer=serializer, compressors=None
     )
-    assert isinstance(arr.async_array.codec_pipeline, FakeCodecPipeline)
+    rebound_sharded = sharded.with_config(config)
+    assert isinstance(sharded.metadata, ArrayV3Metadata)
+    assert isinstance(rebound_sharded.metadata, ArrayV3Metadata)
+    assert rebound_sharded.metadata.codecs == sharded.metadata.codecs
+
+
+def test_array_config_codec_pipeline_class() -> None:
+    """
+    An array uses the codec pipeline class its config names, or the one `zarr.config` names if
+    its config names none.
+    """
+    arr = zarr.create_array(
+        {}, shape=(1,), dtype="uint8", config={"codec_pipeline_class": _OtherCodecPipeline}
+    )
+    assert type(arr.async_array.codec_pipeline) is _OtherCodecPipeline
     arr_2 = arr.with_config({"codec_pipeline_class": BatchedCodecPipeline})
-    assert isinstance(arr_2.async_array.codec_pipeline, BatchedCodecPipeline)
+    assert type(arr_2.async_array.codec_pipeline) is BatchedCodecPipeline
+    arr_3 = arr.with_config({"codec_pipeline_class": None})
+    assert type(arr_3.async_array.codec_pipeline) is zarr.registry.get_pipeline_class()
 
 
 @pytest.mark.parametrize(

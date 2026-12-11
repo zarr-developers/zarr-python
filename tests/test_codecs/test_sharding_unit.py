@@ -21,7 +21,7 @@ from zarr.codecs.sharding import (
     _ShardingByteGetter,
     _ShardReader,
 )
-from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import Buffer as ABCBuffer
 from zarr.core.buffer import NDBuffer, default_buffer_prototype
 from zarr.core.buffer.cpu import Buffer
@@ -35,7 +35,7 @@ from zarr.storage._memory import MemoryStore
 
 if TYPE_CHECKING:
     from zarr.core.array import ShardsConfigParam
-    from zarr.core.array_spec import ArrayConfigRequest
+    from zarr.core.array_spec import ArrayConfigParams
 
 # ============================================================================
 # _ShardIndex tests
@@ -588,7 +588,7 @@ def _int8_spec(shape: tuple[int, ...]) -> ArraySpec:
         shape=shape,
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=False),
+        config=ArrayConfig(order="C", write_empty_chunks=False),
         prototype=default_buffer_prototype(),
     )
 
@@ -665,7 +665,7 @@ def test_decode_single_encode_single_roundtrip(write_empty_chunks: bool) -> None
         shape=(50,),
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=write_empty_chunks),
+        config=ArrayConfig(order="C", write_empty_chunks=write_empty_chunks),
         prototype=default_buffer_prototype(),
     )
     codec = ShardingCodec(chunk_shape=(10,), codecs=[BytesCodec()])
@@ -686,7 +686,7 @@ def test_encode_single_all_empty_returns_none() -> None:
         shape=(50,),
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=False),
+        config=ArrayConfig(order="C", write_empty_chunks=False),
         prototype=default_buffer_prototype(),
     )
     codec = ShardingCodec(chunk_shape=(10,), codecs=[BytesCodec()])
@@ -703,7 +703,7 @@ def test_decode_single_all_empty_fills() -> None:
         shape=(50,),
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(-1.0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=False),
+        config=ArrayConfig(order="C", write_empty_chunks=False),
         prototype=default_buffer_prototype(),
     )
     codec = ShardingCodec(chunk_shape=(10,), codecs=[BytesCodec()])
@@ -791,7 +791,7 @@ def test_shard_index_async_fallback_for_async_only_index_codec() -> None:
 # ============================================================================
 
 
-def _trigger_partial_shard_read(array_config: ArrayConfigRequest | None = None) -> AsyncMock:
+def _trigger_partial_shard_read(array_config: ArrayConfigParams | None = None) -> AsyncMock:
     """Build a sharded array on a mocked `MemoryStore`, trigger a partial-shard
     read via the public read path, and return the `get_ranges` mock.
     """
@@ -1065,7 +1065,7 @@ def _spec_for(data: np.ndarray[Any, np.dtype[Any]]) -> ArraySpec:
         shape=data.shape,
         dtype=zdt,
         fill_value=zdt.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=True),
+        config=ArrayConfig(order="C", write_empty_chunks=True),
         prototype=default_buffer_prototype(),
     )
 

@@ -17,6 +17,7 @@ from zarr.storage._common import StorePath, ensure_no_existing_node
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping
 
+    from zarr.abc.codec import Codec
     from zarr.core.buffer import Buffer
     from zarr.core.common import JSON, ZarrFormat
     from zarr.core.group import GroupMetadata
@@ -135,12 +136,17 @@ ARRAY_DOCUMENTS: Final[Mapping[ZarrFormat, tuple[str, ...]]] = {
 
 
 def parse_stored_array(
-    documents: Mapping[str, Buffer], zarr_format: ZarrFormat, path: str | None = None
+    documents: Mapping[str, Buffer],
+    zarr_format: ZarrFormat,
+    path: str | None = None,
+    *,
+    codec_class_map: Mapping[str, type[Codec]] | None = None,
 ) -> ArrayMetadata:
     """The metadata of an array from its documents (by store key, see `ARRAY_DOCUMENTS`),
     read with the repairs but without their warnings (whoever asks has warned, or reads
     metadata built in code), and marked (see `mark_repaired`) if they had to be
     repaired. Raises `ArrayNotFoundError` if there is no array document among them.
+    Codecs named in `codec_class_map` are read with the classes it maps them to.
 
     Only operations that store metadata read documents this way, so documents read as a
     rectilinear chunk grid require the rectilinear chunks flag, as storing it does; the
@@ -150,7 +156,6 @@ def parse_stored_array(
         _array_metadata_dict_v3,
         parse_array_metadata,
     )
-    from zarr.core.array_spec import parse_codec_class_map
 
     if zarr_format == 2 and ZARRAY_JSON in documents:
         stored = _array_metadata_dict_v2(documents[ZARRAY_JSON], documents.get(ZATTRS_JSON))
@@ -159,9 +164,7 @@ def parse_stored_array(
     else:
         raise ArrayNotFoundError(f"No Zarr format {zarr_format} array metadata document.")
     repaired, readings = repair_array_document(stored, zarr_format)
-    metadata = parse_array_metadata(
-        dict(repaired), codec_class_map=parse_codec_class_map(None), path=path
-    )
+    metadata = parse_array_metadata(dict(repaired), path, codec_class_map=codec_class_map)
     return mark_repaired(metadata, stored, readings, None, warn=False)
 
 

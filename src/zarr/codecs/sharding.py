@@ -28,7 +28,7 @@ from zarr.abc.store import (
 from zarr.codecs._deprecated_enum import _coerce_enum_input, _DeprecatedStrEnumMeta
 from zarr.codecs.bytes import BytesCodec
 from zarr.codecs.crc32c_ import Crc32cCodec
-from zarr.core.array_spec import ArraySpec, ArraySpecConfig, parse_codec_class_map
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import (
     Buffer,
     BufferPrototype,
@@ -472,13 +472,10 @@ class ShardingCodec(
         ),
         index_location: ShardingCodecIndexLocation | IndexLocation = "end",
         subchunk_write_order: SubchunkWriteOrder = "morton",
-        codec_class_map: Mapping[str, type[Codec]] | None = None,
     ) -> None:
-        if codec_class_map is None:
-            codec_class_map = parse_codec_class_map(None)
         chunk_shape_parsed = _parse_inner_chunk_shape(chunk_shape)
-        codecs_parsed = parse_codecs(codecs, codec_class_map=codec_class_map)
-        index_codecs_parsed = parse_codecs(index_codecs, codec_class_map=codec_class_map)
+        codecs_parsed = parse_codecs(codecs)
+        index_codecs_parsed = parse_codecs(index_codecs)
         _check_index_codecs_fixed_size(index_codecs_parsed)
         index_location_coerced = _coerce_enum_input(
             index_location, "index_location", "ShardingCodec"
@@ -516,15 +513,8 @@ class ShardingCodec(
     def __setstate__(self, state: dict[str, Any]) -> None:
         config = state["configuration"]
         object.__setattr__(self, "chunk_shape", _parse_inner_chunk_shape(config["chunk_shape"]))
-        codec_class_map = parse_codec_class_map(None)
-        object.__setattr__(
-            self, "codecs", parse_codecs(config["codecs"], codec_class_map=codec_class_map)
-        )
-        object.__setattr__(
-            self,
-            "index_codecs",
-            parse_codecs(config["index_codecs"], codec_class_map=codec_class_map),
-        )
+        object.__setattr__(self, "codecs", parse_codecs(config["codecs"]))
+        object.__setattr__(self, "index_codecs", parse_codecs(config["index_codecs"]))
         object.__setattr__(self, "index_location", _parse_index_location(config["index_location"]))
         object.__setattr__(self, "subchunk_write_order", state["subchunk_write_order"])
 
@@ -662,7 +652,7 @@ class ShardingCodec(
             shape=self.chunk_shape,
             dtype=dtype,
             fill_value=dtype.default_scalar(),
-            config=ArraySpecConfig(order="C", write_empty_chunks=False),
+            config=ArrayConfig.from_dict({}),
             prototype=default_buffer_prototype(),
         )
         for codec in self.codecs:
@@ -1640,7 +1630,7 @@ class ShardingCodec(
             shape=chunks_per_shard + (2,),
             dtype=UInt64(endianness="little"),
             fill_value=MAX_UINT_64,
-            config=ArraySpecConfig(
+            config=ArrayConfig(
                 order="C", write_empty_chunks=False
             ),  # Note: this is hard-coded for simplicity -- it is not surfaced into user code,
             prototype=default_buffer_prototype(),

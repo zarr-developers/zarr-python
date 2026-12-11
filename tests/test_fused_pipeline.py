@@ -25,7 +25,7 @@ from zarr.codecs.bytes import BytesCodec
 from zarr.codecs.gzip import GzipCodec
 from zarr.codecs.transpose import TransposeCodec
 from zarr.codecs.zstd import ZstdCodec
-from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import BufferPrototype, default_buffer_prototype
 from zarr.core.buffer.cpu import NDBuffer as CPUNDBuffer
 from zarr.core.chunk_utils import ChunkTransform, evolve_codecs
@@ -61,7 +61,7 @@ def _make_spec(
         shape=shape,
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(fill_value),
-        config=ArraySpecConfig(order="C", write_empty_chunks=write_empty_chunks),
+        config=ArrayConfig(order="C", write_empty_chunks=write_empty_chunks),
         prototype=prototype if prototype is not None else default_buffer_prototype(),
     )
 

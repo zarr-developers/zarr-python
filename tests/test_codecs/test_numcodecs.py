@@ -12,7 +12,7 @@ from zarr import config, create_array, open_array
 from zarr.abc.numcodec import _is_numcodec, _is_numcodec_cls
 from zarr.codecs import numcodecs as _numcodecs
 from zarr.codecs.transpose import TransposeCodec
-from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.dtype import get_data_type_from_native_dtype
 from zarr.errors import UnknownCodecError
@@ -243,7 +243,7 @@ def test_generic_filter_encoded_shape(
         shape=shape,
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=True),
+        config=ArrayConfig(order="C", write_empty_chunks=True),
         prototype=default_buffer_prototype(),
     )
     codec = codec.evolve_from_array_spec(spec)

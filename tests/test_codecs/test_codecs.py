@@ -467,7 +467,7 @@ def test_resolve_metadata_only_mutates_shape(codec: Codec) -> None:
     prototype, dtype, fill_value, and config untouched -- the pipeline relies on
     those being stable across the codec chain.
     """
-    from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+    from zarr.core.array_spec import ArrayConfig, ArraySpec
     from zarr.core.dtype import get_data_type_from_native_dtype
 
     zdtype = get_data_type_from_native_dtype(np.dtype("float64"))
@@ -475,7 +475,7 @@ def test_resolve_metadata_only_mutates_shape(codec: Codec) -> None:
         shape=(10,),
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0.0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=False),
+        config=ArrayConfig(order="C", write_empty_chunks=False),
         prototype=default_buffer_prototype(),
     )
     spec_out = codec.resolve_metadata(spec_in)

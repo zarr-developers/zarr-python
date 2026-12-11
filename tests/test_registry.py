@@ -7,7 +7,6 @@ import pytest
 
 import zarr
 import zarr.registry
-from zarr.core.array_spec import parse_codec_class_map
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.config import BadConfigError, config
 from zarr.core.metadata.v3 import parse_codecs
@@ -378,7 +377,7 @@ def test_parse_codecs_with_unregistered_config_pin_raises_bad_config_error() -> 
     """The same, through the array-open path, and never as a bare KeyError."""
     with config.set({"codecs.bytes": "some.package.RemovedBytesCodec"}):
         with pytest.raises(BadConfigError, match="RemovedBytesCodec"):
-            parse_codecs([{"name": "bytes"}], codec_class_map=parse_codec_class_map(None))
+            parse_codecs([{"name": "bytes"}])
 
 
 @pytest.fixture
@@ -428,10 +427,7 @@ def test_parse_codecs_converts_keyerror_from_from_dict(
     from zarr.errors import MetadataValidationError
 
     with pytest.raises(MetadataValidationError) as excinfo:
-        parse_codecs(
-            [{"name": keyerror_codec, "configuration": {}}],
-            codec_class_map={keyerror_codec: get_codec_class(keyerror_codec)},
-        )
+        parse_codecs([{"name": keyerror_codec, "configuration": {}}])
     assert str(excinfo.value) == expected_message
     assert isinstance(excinfo.value.__cause__, KeyError)
 

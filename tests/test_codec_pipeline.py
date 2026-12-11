@@ -13,7 +13,6 @@ from hypothesis import given
 import zarr
 from zarr.codecs import BytesCodec, CastValue, GzipCodec, TransposeCodec
 from zarr.core.array import _get_chunk_spec
-from zarr.core.array_spec import ArraySpecConfig
 from zarr.core.buffer.core import default_buffer_prototype
 from zarr.core.codec_pipeline import codecs_from_list
 from zarr.core.config import config as zarr_config
@@ -95,13 +94,7 @@ async def test_read_returns_get_results(
         [
             (
                 async_arr.store_path / metadata.encode_chunk_key(chunk_coords),
-                _get_chunk_spec(
-                    metadata,
-                    async_arr._chunk_grid,
-                    chunk_coords,
-                    ArraySpecConfig.from_array_config(config),
-                    prototype,
-                ),
+                _get_chunk_spec(metadata, async_arr._chunk_grid, chunk_coords, config, prototype),
                 chunk_selection,
                 out_selection,
                 is_complete_chunk,
@@ -211,7 +204,7 @@ def test_evolve_threads_spec_preserving_serializer_endian(pipeline_class: str) -
     from dataclasses import dataclass
 
     from zarr.abc.codec import ArrayArrayCodec
-    from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+    from zarr.core.array_spec import ArrayConfig, ArraySpec
     from zarr.core.dtype import get_data_type_from_native_dtype
     from zarr.registry import get_pipeline_class
 
@@ -247,7 +240,7 @@ def test_evolve_threads_spec_preserving_serializer_endian(pipeline_class: str) -
         shape=(4,),
         dtype=zdtype,
         fill_value=zdtype.cast_scalar(0),
-        config=ArraySpecConfig(order="C", write_empty_chunks=False),
+        config=ArrayConfig(order="C", write_empty_chunks=False),
         prototype=default_buffer_prototype(),
     )
 

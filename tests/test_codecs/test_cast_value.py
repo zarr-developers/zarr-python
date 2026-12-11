@@ -200,7 +200,7 @@ def test_validation_accepts_wrap_with_integer_target(source_dtype: str, target_d
 
 def test_zero_itemsize_raises() -> None:
     """Variable-length dtypes (itemsize=0) are rejected by compute_encoded_size."""
-    from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+    from zarr.core.array_spec import ArrayConfig, ArraySpec
     from zarr.core.buffer import default_buffer_prototype
     from zarr.core.dtype.npy.string import VariableLengthUTF8
 
@@ -209,7 +209,7 @@ def test_zero_itemsize_raises() -> None:
         shape=(10,),
         dtype=VariableLengthUTF8(),  # type: ignore[arg-type]
         fill_value="",
-        config=ArraySpecConfig(order="C", write_empty_chunks=True),
+        config=ArrayConfig(order="C", write_empty_chunks=True),
         prototype=default_buffer_prototype(),
     )
     with pytest.raises(ValueError, match="fixed-size integer and floating-point data types"):
@@ -318,7 +318,7 @@ def test_out_of_range_clamp(
 
 def test_compute_encoded_size() -> None:
     """compute_encoded_size correctly scales byte length by itemsize ratio."""
-    from zarr.core.array_spec import ArraySpec, ArraySpecConfig
+    from zarr.core.array_spec import ArrayConfig, ArraySpec
     from zarr.core.buffer import default_buffer_prototype
     from zarr.core.dtype import get_data_type_from_json
 
@@ -327,7 +327,7 @@ def test_compute_encoded_size() -> None:
         shape=(10,),
         dtype=get_data_type_from_json("float64", zarr_format=3),
         fill_value=0,
-        config=ArraySpecConfig(order="C", write_empty_chunks=True),
+        config=ArrayConfig(order="C", write_empty_chunks=True),
         prototype=default_buffer_prototype(),
     )
     # 10 float64 elements = 80 bytes -> 10 int16 elements = 20 bytes
