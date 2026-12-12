@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import re
 import subprocess
 from pathlib import Path
 
@@ -12,6 +14,48 @@ EXAMPLE_PATHS = tuple(sorted((ZARR_PROJECT_PATH / "examples").glob("*/*.py")))
 def test_example_paths() -> None:
     """The example scripts are found, so the parametrized test below is not empty."""
     assert len(EXAMPLE_PATHS) > 0
+
+
+def test_metadata_compatibility_names() -> None:
+    """
+    Each entry of the Metadata compatibility page shows the reproducer named after it.
+
+    An entry's heading is ``### `name` {#name}``. Under it the page includes one snippet:
+    the section `name` of the reproducer script, which holds only the function `name`
+    with `_` for `-`. `REPRODUCERS` lists each of those functions once.
+    """
+    script_path = "examples/metadata_compatibility/metadata_compatibility.py"
+    page = (ZARR_PROJECT_PATH / "docs" / "metadata-compatibility.md").read_text(encoding="utf-8")
+    included: dict[str, list[str]] = {}
+    for part in re.split(r"^#{2,} ", page, flags=re.MULTILINE):
+        heading = re.match(r"`([a-z0-9-]+)` \{#\1\}\n", part)
+        if heading:
+            included[heading[1]] = re.findall(r'^\s*--8<-- "([^"]*)"', part, re.MULTILINE)
+    assert len(included) == len(re.findall(r"^### ", page, flags=re.MULTILINE))
+    assert included == {name: [f"{script_path}:{name}"] for name in included}
+
+    source = (ZARR_PROJECT_PATH / script_path).read_text(encoding="utf-8")
+    sections = dict(
+        re.findall(
+            r"^# --8<-- \[start:([a-z0-9-]+)\]\n(.*?)^# --8<-- \[end:\1\]\n",
+            source,
+            re.MULTILINE | re.DOTALL,
+        )
+    )
+    for name in included:
+        body = ast.parse(sections.get(name, "")).body
+        assert [getattr(node, "name", None) for node in body] == [name.replace("-", "_")]
+        assert isinstance(body[0], ast.FunctionDef)
+
+    reproducers = next(
+        node.value
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "REPRODUCERS"
+    )
+    assert isinstance(reproducers, ast.Tuple)
+    assert sorted(getattr(element, "id", "") for element in reproducers.elts) == sorted(
+        name.replace("-", "_") for name in included
+    )
 
 
 @pytest.mark.examples
