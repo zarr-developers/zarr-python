@@ -248,8 +248,17 @@ class FsspecStore(Store):
             # before fsspec==2024.3.1
             from fsspec.core import url_to_fs
 
-        opts = storage_options or {}
-        opts = {"asynchronous": True, **opts}
+        from fsspec.core import split_protocol
+        from fsspec.registry import get_filesystem_class
+
+        opts = dict(storage_options) if storage_options else {}
+        if "::" in url:
+            head = url.split("::", 1)[0]
+            protocol = split_protocol(head)[0] or head
+        else:
+            protocol = opts.get("protocol") or split_protocol(url)[0] or "file"
+        if getattr(get_filesystem_class(protocol), "async_impl", False):
+            opts.setdefault("asynchronous", True)
 
         fs, path = url_to_fs(url, **opts)
         if not fs.async_impl:
