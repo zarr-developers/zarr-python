@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import io
 import os
 import shutil
+import stat
 import sys
 import time
 import uuid
@@ -28,21 +30,35 @@ if TYPE_CHECKING:
     from zarr.core.buffer import BufferPrototype
 
 
-def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer:
+def _read_file(path: Path, byte_range: ByteRequest | None) -> bytes:
     if byte_range is None:
-        return prototype.buffer.from_bytes(path.read_bytes())
+        return path.read_bytes()
     with path.open("rb") as f:
         size = f.seek(0, io.SEEK_END)
         if isinstance(byte_range, RangeByteRequest):
             f.seek(byte_range.start)
-            return prototype.buffer.from_bytes(f.read(byte_range.end - f.tell()))
+            return f.read(byte_range.end - f.tell())
         elif isinstance(byte_range, OffsetByteRequest):
             f.seek(byte_range.offset)
         elif isinstance(byte_range, SuffixByteRequest):
             f.seek(max(0, size - byte_range.suffix))
         else:
             raise TypeError(f"Unexpected byte_range, got {byte_range}.")
-        return prototype.buffer.from_bytes(f.read())
+        return f.read()
+
+
+def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer | None:
+    try:
+        data = _read_file(path, byte_range)
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return None
+    except PermissionError:
+        # Opening a directory on Windows can report access denied.
+        with contextlib.suppress(OSError):
+            if path.is_dir():
+                return None
+        raise
+    return prototype.buffer.from_bytes(data)
 
 
 if sys.platform == "win32":
@@ -141,6 +157,18 @@ def _ensure_root(root: Path, *, create: bool) -> None:
         root.mkdir(parents=True, exist_ok=True)
     if not root.exists():
         raise FileNotFoundError(f"{root} does not exist")
+
+
+def _check_batch_root(root: Path, *, require_root: bool) -> None:
+    """Only an unopened writable store may have a missing root."""
+    try:
+        mode = root.stat().st_mode
+    except FileNotFoundError:
+        if require_root:
+            raise
+        return
+    if not stat.S_ISDIR(mode):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), root)
 
 
 def _clear(root: Path) -> None:
@@ -319,11 +347,7 @@ class LocalStore(Store):
         if prototype is None:
             prototype = default_buffer_prototype()
         self._ensure_open_sync()
-        path = self.root / key
-        try:
-            return _get(path, prototype, byte_range)
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            return None
+        return _get(self.root / key, prototype, byte_range)
 
     def set_sync(self, key: str, value: Buffer) -> None:
         self._ensure_open_sync()
@@ -351,12 +375,7 @@ class LocalStore(Store):
         if prototype is None:
             prototype = default_buffer_prototype()
         await self._ensure_open()
-        path = self.root / key
-
-        try:
-            return await asyncio.to_thread(_get, path, prototype, byte_range)
-        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
-            return None
+        return await asyncio.to_thread(_get, self.root / key, prototype, byte_range)
 
     async def get_partial_values(
         self,
@@ -364,11 +383,18 @@ class LocalStore(Store):
         key_ranges: Iterable[tuple[str, ByteRequest | None]],
     ) -> list[Buffer | None]:
         # docstring inherited
-        args = []
-        for key, byte_range in key_ranges:
-            path = self.root / key
-            args.append((_get, path, prototype, byte_range))
-        return await concurrent_map(args, asyncio.to_thread, limit=None)  # TODO: fix limit
+        # Consume the iterable before scheduling reads in case it raises partway through.
+        root = self.root
+        require_root = self._is_open or self.read_only
+        args = [(_get, root / key, prototype, byte_range) for key, byte_range in key_ranges]
+        values: list[Buffer | None] = await concurrent_map(
+            args,
+            asyncio.to_thread,
+            limit=None,  # TODO: fix limit
+        )
+        if any(value is None for value in values):
+            await asyncio.to_thread(_check_batch_root, root, require_root=require_root)
+        return values
 
     async def set(self, key: str, value: Buffer) -> None:
         # docstring inherited
