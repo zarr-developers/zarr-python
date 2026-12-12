@@ -3831,6 +3831,9 @@ remote = [
 ]
 
 [package.dev-dependencies]
+conformance = [
+    { name = "zarr-metadata", extra = ["testing"] },
+]
 dev = [
     { name = "astroid" },
     { name = "botocore" },
@@ -3863,6 +3866,7 @@ dev = [
     { name = "towncrier" },
     { name = "universal-pathlib" },
     { name = "uv" },
+    { name = "zarr-metadata", extra = ["testing"] },
 ]
 docs = [
     { name = "astroid" },
@@ -3935,6 +3939,7 @@ requires-dist = [
 provides-extras = ["cast-value-rs", "cli", "gpu", "optional", "remote"]
 
 [package.metadata.requires-dev]
+conformance = [{ name = "zarr-metadata", extras = ["testing"], specifier = "==0.9.0" }]
 dev = [
     { name = "astroid", specifier = "==4.4.1" },
     { name = "botocore" },
@@ -3967,6 +3972,7 @@ dev = [
     { name = "towncrier", specifier = "==26.9.0" },
     { name = "universal-pathlib" },
     { name = "uv", specifier = "==0.13.12" },
+    { name = "zarr-metadata", extras = ["testing"], specifier = "==0.9.0" },
 ]
 docs = [
     { name = "astroid", specifier = "==4.4.1" },
@@ -4016,4 +4022,22 @@ test = [
     { name = "pytest-reportlog", specifier = "==1.0.0" },
     { name = "pytest-xdist", specifier = "==3.8.0" },
     { name = "uv", specifier = "==0.13.12" },
+]
+
+[[package]]
+name = "zarr-metadata"
+version = "0.9.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "annotated-types" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7f/5d/5f1778697e0022d5cf7b215554a96827949a1d065b51913059b83b770ab3/zarr_metadata-0.9.0.tar.gz", hash = "sha256:7c7612ccb0177f2d1abb05cc38cdb89a54f31558edccf78d848a1c68d95415f7", size = 616077, upload-time = "2026-11-16T13:12:44.238Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/35/26/c1eb0a10cbbe9cc7d759ee66261f2461f09e964359dd4d3e6a0c74824bba/zarr_metadata-0.9.0-py3-none-any.whl", hash = "sha256:61714b08a7eacd4bef4e1ccc485e331de2ac5b7afda624094a711e474641338a", size = 339074, upload-time = "2026-11-16T13:12:42.616Z" },
+]
+
+[package.optional-dependencies]
+testing = [
+    { name = "hypothesis" },
 ]
