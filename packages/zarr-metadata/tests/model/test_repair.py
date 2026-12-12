@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import math
-from typing import Any
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from zarr_metadata import ValidationProblem
+from zarr_metadata.definition import EmptyConfiguration
+from zarr_metadata.definition._definition import no_rules
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
     ZarrV2ConsolidatedMetadata,
@@ -26,6 +31,17 @@ from zarr_metadata.model import (
     repair_node_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError
+from zarr_metadata.v2.data_type.scalar import FLOAT_DATA_TYPE_V2
+from zarr_metadata.v2.definition import ZarrV2Context
+from zarr_metadata.v3.data_type._float import float_fill_value_named
+from zarr_metadata.v3.definition import (
+    CORE_AND_EXTENSIONS_CONTEXT,
+    DataTypeDefinition,
+    ZarrV3Context,
+)
+
+if TYPE_CHECKING:
+    from zarr_metadata import JSONValue
 
 ARRAY: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default(shape=(0, 3)).to_json())
 GROUP: dict[str, Any] = {"zarr_format": 3, "node_type": "group"}
@@ -292,7 +308,7 @@ def _with_fill(zarray: dict[str, Any], fill_value: object) -> dict[str, object]:
 def test_repair_v2_node_writes_a_bare_non_finite_fill_value_by_name(
     files: dict[str, object], repaired: object, repairs: list[tuple[tuple[str | int, ...], str]]
 ) -> None:
-    """zarr-python 3.0.0 to 3.0.6 wrote a non-finite fill value of a float or complex `.zarray` as a bare token, `NaN`, which is not JSON. Python's `json` module reads it as a float. `repair_node_metadata_v2` writes each one as the string the v2 spec uses, and reports its location. Anything else is left unchanged, and the input files are not modified."""
+    """zarr-python 3.0.0 to 3.0.6 wrote a non-finite fill value of a float or complex `.zarray` as a bare token, `NaN`. Python's `json` module reads it as a float. `repair_node_metadata_v2` writes each one as the string the v2 spec uses, and reports its location. Anything else is left unchanged, and the input files are not modified."""
     before = copy.deepcopy(files)
     document, made = repair_node_metadata_v2(files)
     # `==` cannot compare NaN, which is never equal to itself, so compare the JSON text.
@@ -301,6 +317,216 @@ def test_repair_v2_node_writes_a_bare_non_finite_fill_value_by_name(
     assert json.dumps(files) == json.dumps(before)
     if len(repairs) == 0:
         assert document is files
+
+
+def _refuses_non_finite(
+    configuration: object, nested: object, value: object
+) -> Iterator[ValidationProblem]:
+    """Refuse each non-finite number in `value`, a number or an object of numbers, as the float types do."""
+    items = list(value.items()) if isinstance(value, Mapping) else [(None, value)]
+    for key, item in items:
+        if isinstance(item, float) and not math.isfinite(item):
+            loc = () if key is None else (key,)
+            yield ValidationProblem(loc, "expected the name", "invalid_value")
+
+
+ACME_HALF = DataTypeDefinition(
+    name="acme.half",
+    configuration=EmptyConfiguration,
+    fill_value=float | str,
+    fill_value_rules=_refuses_non_finite,
+    fill_value_named=float_fill_value_named,
+)
+"""An extension data type that writes a non-finite fill value by name, as the float types do."""
+
+
+def _pair_named(configuration: object, nested: object, value: Mapping[str, object]) -> JSONValue:
+    """Write each non-finite entry as `"NaN"`, and also, beyond the hook's contract, a finite `1.0` as `"one"`."""
+    return {
+        key: "NaN"
+        if isinstance(item, float) and math.isnan(item)
+        else "one"
+        if item == 1.0
+        else cast("JSONValue", item)
+        for key, item in value.items()
+    }
+
+
+ACME_PAIR = DataTypeDefinition(
+    name="acme.pair",
+    configuration=EmptyConfiguration,
+    fill_value=Mapping[str, float | str],
+    fill_value_rules=_refuses_non_finite,
+    fill_value_named=_pair_named,
+)
+"""An extension data type whose fill value is an object."""
+
+ACME_LAX = dataclasses.replace(ACME_HALF, name="acme.lax", fill_value_rules=no_rules)
+"""An extension data type whose rules accept a bare `NaN`."""
+
+STRUCT_LAX: dict[str, Any] = {
+    "name": "struct",
+    "configuration": {
+        "fields": [
+            {"name": "h", "data_type": "acme.lax"},
+            {"name": "x", "data_type": "float64"},
+        ]
+    },
+}
+
+STRUCT_FLOAT: dict[str, Any] = {
+    "name": "struct",
+    "configuration": {
+        "fields": [
+            {"name": "a", "data_type": "int8"},
+            {"name": "b", "data_type": "float32"},
+        ]
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("data_type", "fill_value", "written", "at"),
+    [
+        ("acme.half", math.nan, "NaN", [()]),
+        ("acme.half", math.inf, "Infinity", [()]),
+        # Only a non-finite number changes, inside an object too.
+        ("acme.pair", {"x": math.nan, "y": 1.0}, {"x": "NaN", "y": 1.0}, [("x",)]),
+        (STRUCT_FLOAT, {"a": 1, "b": -math.inf}, {"a": 1, "b": "-Infinity"}, [("b",)]),
+        # A field whose own type accepts a bare `NaN` keeps it.
+        (STRUCT_LAX, {"h": math.nan, "x": math.nan}, {"h": math.nan, "x": "NaN"}, [("x",)]),
+        # Nothing is written by name for a type nothing in scope reads.
+        ("acme.unread", math.nan, math.nan, []),
+    ],
+    ids=[
+        "extension",
+        "extension-infinity",
+        "object-shaped-extension",
+        "struct-field",
+        "struct-lax-field",
+        "unread",
+    ],
+)
+def test_repair_writes_what_the_data_type_in_its_scope_names(
+    data_type: JSONValue, fill_value: object, written: object, at: list[tuple[str, ...]]
+) -> None:
+    """The `non_finite_fill_value` repair asks the data type, read in the repair's scope, how to write each non-finite number, so an extension data type and a struct's fields take part."""
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(
+        ZarrV3Context(data_types=[ACME_HALF, ACME_PAIR, ACME_LAX])
+    )
+    value = _consolidated(a={**ARRAY, "data_type": data_type, "fill_value": fill_value})
+    document, made = repair_node_metadata_v3(value, context=acme)
+    expected = _consolidated(a={**ARRAY, "data_type": data_type, "fill_value": written})
+    assert json.dumps(document) == json.dumps(expected)
+    root = ("consolidated_metadata", "metadata", "a", "fill_value")
+    assert [(repair.loc, repair.kind) for repair in made] == [
+        ((*root, *loc), "non_finite_fill_value") for loc in at
+    ]
+    assert read_repaired_node_metadata_v3(value, context=acme).repairs == made
+
+
+def _named_raising(configuration: object, nested: object, value: object) -> JSONValue:
+    raise ValueError("hook bug")
+
+
+def test_repair_runs_no_named_spelling_for_a_fill_value_the_strict_read_accepts() -> None:
+    """The strict read never runs `fill_value_named`, so the repair runs it only for a fill value the data type's rules refuse, and reads any other document as the strict read does. A data type whose rules allow a bare `NaN` keeps it."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)
+    allowing = dataclasses.replace(raising, fill_value_rules=no_rules)
+    for definition, fill_value in ((raising, 1.0), (allowing, math.nan)):
+        acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[definition]))
+        value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": fill_value})
+        assert read_node_metadata_v3(value, context=acme).problems == ()
+        assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
+
+
+def _rules_raising(configuration: object, nested: object, value: object) -> Iterator[Any]:
+    raise ValueError("rules bug")
+
+
+def _configuration_rules_raising(configuration: object, nested: object) -> Iterator[Any]:
+    raise ValueError("configuration rules bug")
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        {"fill_value": "x"},
+        {"fill_value": 1},
+        {"fill_value": 1.0},
+        {"fill_value": None},
+        {"fill_value": True},
+        {},
+    ],
+    ids=["a-string", "an-integer", "a-finite-float", "null", "a-boolean", "no-fill-value"],
+)
+def test_repair_reads_no_data_type_for_a_fill_value_it_cannot_change(
+    members: dict[str, object],
+) -> None:
+    """A repair changes only a fill value that is a non-finite number, a list or an object. An array with any other fill value, or with none, is left alone, and its data type is not read: a data type whose configuration rules raise is not reached, in either format."""
+    raising = dataclasses.replace(ACME_HALF, rules=_configuration_rules_raising)
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
+    array = {key: member for key, member in ARRAY.items() if key != "fill_value"}
+    value = _consolidated(a={**array, "data_type": "acme.half", **members})
+    assert repair_node_metadata_v3(value, context=acme) == (value, ())
+    floats = ZarrV2Context(
+        data_types=[dataclasses.replace(FLOAT_DATA_TYPE_V2, rules=_configuration_rules_raising)]
+    )
+    zarray = {key: member for key, member in NAN_ZARRAY.items() if key != "fill_value"}
+    files = {".zarray": {**zarray, **members}}
+    assert repair_node_metadata_v2(files, context=floats) == (files, ())
+    listing = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": files[".zarray"]}}
+    assert repair_consolidated_metadata_v2(listing, context=floats) == (listing, ())
+
+
+def test_error_repair_passes_on_what_fill_value_rules_raise() -> None:
+    """For a fill value it could change, the repair checks the fill value against its data type as the strict read does, so an error in an extension's rules reaches the caller, in either format."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_rules=_rules_raising)
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
+    value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
+    with pytest.raises(ValueError, match="rules bug"):
+        repair_node_metadata_v3(value, context=acme)
+    floats = ZarrV2Context(
+        data_types=[dataclasses.replace(FLOAT_DATA_TYPE_V2, fill_value_rules=_rules_raising)]
+    )
+    with pytest.raises(ValueError, match="rules bug"):
+        repair_node_metadata_v2({".zarray": NAN_ZARRAY}, context=floats)
+
+
+def test_repair_leaves_a_fill_value_that_contains_itself() -> None:
+    """A fill value built in memory may contain itself. The repair does not look into a list. The data type's check reads it as every reader reads JSON, which stops at the depth limit, and refuses it, and nothing is written."""
+    cyclic: list[object] = []
+    cyclic.append(cyclic)
+    value = _consolidated(a={**ARRAY, "fill_value": cyclic})
+    assert repair_node_metadata_v3(value) == (value, ())
+    files = {".zarray": {**NAN_ZARRAY, "fill_value": cyclic}}
+    assert repair_node_metadata_v2(files) == (files, ())
+    listing = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": files[".zarray"]}}
+    assert repair_consolidated_metadata_v2(listing) == (listing, ())
+
+
+def test_error_repair_passes_on_what_a_named_spelling_raises() -> None:
+    """A data type's `fill_value_named` is the extension author's code. The repair runs it for a fill value that the data type's check refuses and that is a non-finite number, a list or an object, and an error it raises reaches the caller."""
+    raising = dataclasses.replace(ACME_HALF, fill_value_named=_named_raising)
+    acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising]))
+    named = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
+    with pytest.raises(ValueError, match="hook bug"):
+        repair_node_metadata_v3(named, context=acme)
+
+
+def test_repair_reads_the_dtype_in_the_scope_it_is_given() -> None:
+    """Each v2 repair entry point, and each repaired reader, reads the dtype in its scope: one that reads no float dtype leaves a bare NaN for the strict read."""
+    no_floats = ZarrV2Context(data_types=[])
+    files = {".zarray": NAN_ZARRAY}
+    zmetadata = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": NAN_ZARRAY}}
+    assert repair_node_metadata_v2(files)[1] != ()
+    assert repair_node_metadata_v2(files, context=no_floats)[1] == ()
+    assert read_repaired_node_metadata_v2(files, context=no_floats).repairs == ()
+    assert repair_consolidated_metadata_v2(zmetadata)[1] != ()
+    assert repair_consolidated_metadata_v2(zmetadata, context=no_floats)[1] == ()
+    assert read_repaired_consolidated_metadata_v2(zmetadata, context=no_floats).repairs == ()
+    acme = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
+    assert repair_node_metadata_v3(acme) == (acme, ())
 
 
 @pytest.mark.parametrize(

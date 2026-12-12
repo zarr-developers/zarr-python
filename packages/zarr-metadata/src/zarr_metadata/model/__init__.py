@@ -1,19 +1,25 @@
 """In-memory models for Zarr metadata documents.
 
 A model holds a metadata document (as written, then refined) and the
-scope the document was read in. Everything a model returns is read-only.
+scope the document was read in. Everything a model returns is read-only
+or a copy.
 
 Every document type has a reader: `read_array_metadata_v3`,
 `read_group_metadata_v3`, `read_consolidated_metadata_v3`,
 `read_array_metadata_v2`, `read_group_metadata_v2` and
 `read_consolidated_metadata_v2`. A reader checks a document's JSON
-structure. In a v3 document it also reads each extension point (codecs,
-chunk grids, data types, ...) through the definition that claims its
-name in a scope. The scope is `CORE_AND_EXTENSIONS_CONTEXT` unless a `context`
-is passed. A v3 reader checks the fill value against the data type the
-document names, the chunk grid against the shape, and the codecs as a
-pipeline, each codec against the chunk it receives. Each reader does one
-read and returns a reading: what it read, every problem in `problems`
+structure. It also reads each declaration (in a v3 document the
+extension points: codecs, chunk grids, data types, ...; in a v2 document
+the `dtype`, `compressor` and `filters`) through the definition that
+claims its name in a scope. The scope is `CORE_AND_EXTENSIONS_CONTEXT`
+for v3 and `CORE_V2_CONTEXT` for v2 unless a `context` is passed. An
+array reader checks the fill value against the data type the document
+names, and the chunk grid (in v2, the `chunks`) against the shape. A v3
+reader also checks the codecs as a
+pipeline, each codec against the chunk it receives. A v3 reader compares
+the members of an array this way only once each has its type, so fixing
+a problem can show another. Each reader does one
+read and returns a reading: what it read, every problem it found in `problems`
 (a tuple of `ValidationProblem`, each with a machine-readable `kind`),
 and the model in `metadata` when there are no problems. A reader is the
 form of the model's constructor that returns problems as values instead
@@ -48,7 +54,8 @@ that every equal model gives, apart from the order of the members of an
 object. `to_key_value` writes
 the model as it is, with a `JSONWriter`, or a mapping of its settings, deciding how
 the bytes are spelled (indentation, key order, ASCII escaping, trailing
-newline); the default is that of `json.dumps`. A v3 group reads its
+newline) and whether a float that is NaN or an infinity is written; the
+default is that of `json.dumps`. A v3 group reads its
 `consolidated_metadata` as an envelope and does not read the documents
 it lists, because consolidated
 metadata is a convention of the reference implementation, not core

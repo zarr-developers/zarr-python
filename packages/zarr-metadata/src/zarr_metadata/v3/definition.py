@@ -1,7 +1,7 @@
 """The kinds of metadata in a Zarr v3 document, and the scopes this package provides for it.
 
-The kind of metadata a definition defines is its type: `CodecDefinition`
-(built as one of its kinds, `ArrayArrayCodecDefinition`,
+Each kind of metadata is a class of definition: `CodecDefinition`
+(built as one of its three concrete subclasses, `ArrayArrayCodecDefinition`,
 `ArrayBytesCodecDefinition` or `BytesBytesCodecDefinition`, with its
 `size`: `"static"` if the output size is determined by the input size,
 or `"dynamic"` if it depends on the values), `DataTypeDefinition`, `ChunkGridDefinition`,
@@ -15,7 +15,7 @@ for each kind: `data_types`, `chunk_grids`, `chunk_key_encodings`,
 `group_extra_fields`. `CORE_CONTEXT`, `CORE_AND_EXTENSIONS_CONTEXT` and `ZARR_PYTHON_CONTEXT` are
 the v3 scopes this package provides.
 
-A scope reads whole documents as well as declarations.
+A `ZarrV3Context` reads whole documents as well as declarations.
 `read_array_metadata_v3(document, context=CONTEXT)`, from
 `zarr_metadata.model`, reads each extension point of a v3 array document
 through the definitions in `CONTEXT`, and so do the model's `from_json` and
@@ -33,8 +33,8 @@ A member that accepts only codecs of static size is annotated
 `ZarrV3StaticCodecDeclaration`. A shard's `index_codecs` uses this, because a
 reader locates the index from a size it knows before reading it. A codec
 of dynamic size in such a member is a problem at its location, when the
-declaration is read in a scope. A name that nothing claims is not checked, and
-its size is unknown, like everything else about it.
+declaration is read in a scope. The size of a name that nothing claims is
+not checked: it is unknown, like everything else a definition would say.
 `ZarrV3DeclarationJSON` describes the same JSON, but it is checked
 only as JSON, so a definition rejects a member typed with it. An
 extension with nothing to configure uses `EmptyConfiguration`, and is
@@ -69,9 +69,10 @@ length, or chunks that do not cover the dimension), located in the
 configuration. A grid that does not declare shape rules fits every
 shape. It also declares the lengths of its chunks along each axis of an
 array it fits, with `chunk_lengths`: a set per axis, because a
-rectilinear grid's chunks differ in length. A reading stores both
-results for the grid it read: an entry for each dimension of the shape,
-with None where the lengths are unknown.
+rectilinear grid's chunks differ in length. A reading that compared the
+document's members stores both results for the grid it read: an entry
+for each dimension of the shape, with None where the lengths are
+unknown.
 
 A codec is checked against its input. The array passes its first codec
 a `Chunk`: the lengths of the grid's chunks along each of the array's
@@ -81,7 +82,9 @@ declares the spec violations for a given chunk with `chunk_rules`, located in it
 example, a `transpose` whose `order` has the wrong number of axes). An
 array -> array codec declares what it passes to the next codec with
 `transition`, whatever its chunk rules found. For example, `transpose`
-permutes the axes. A reading reads the codec declarations as a pipeline. It
+permutes the axes. A reading reads the codec declarations as a pipeline,
+once each member of the document has its type, so that the members can
+be compared. It
 checks their order (array -> array codecs, one array -> bytes codec,
 bytes -> bytes codecs), then checks each codec against the chunk it
 receives, and records a `Stage` for each codec with that chunk. A codec

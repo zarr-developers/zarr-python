@@ -19,11 +19,11 @@ from zarr_metadata._json import (
     frozen,
     is_json_object,
     is_object,
+    missing_key,
     not_an_object,
     object_at,
     prefixed,
     refine_json,
-    refine_user_data,
     refined_object,
     said,
     shown,
@@ -734,12 +734,8 @@ def _read_consolidated_v2(
 ]:
     """Read `data`, a `.zmetadata` document. Return the document as read, with its keys in the order it writes them and each entry as read; the model of each node read in `context`, by path; the entry key of each node's files, by path and then by file name; and every problem, located in the document.
 
-    Each entry is read as the kind of document its key names. An entry
-    for a node's file is refined as user data, and its reader judges each
-    value the spec interprets: a `.zattrs` entry is user data, and a
-    `.zarray` or `.zgroup` reader refuses a non-finite number in a member
-    the spec defines, as it does in a store. Any other entry must be JSON
-    by RFC 8259. A `.zarray` or `.zgroup` entry is read as that document,
+    Each entry is read as the kind of document its key names, and must be
+    JSON. A `.zarray` or `.zgroup` entry is read as that document,
     merged with its sibling `.zattrs`. Its problems are located under its own entry,
     and problems with the attributes under the `.zattrs` entry. The
     nodes and their files are empty when there is any problem.
@@ -748,9 +744,7 @@ def _read_consolidated_v2(
         return {}, {}, {}, not_an_object(data)
     doc = data
     problems: list[ValidationProblem] = [
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in ("zarr_consolidated_format", "metadata")
-        if key not in doc
+        missing_key((), key) for key in ("zarr_consolidated_format", "metadata") if key not in doc
     ]
     problems.extend(unexpected_keys(frozenset({"zarr_consolidated_format", "metadata"}), doc))
     problems.extend(check_literal(doc, "zarr_consolidated_format", 1))
@@ -767,8 +761,7 @@ def _read_consolidated_v2(
             for key, value in entries.items():
                 if not isinstance(key, str):
                     continue
-                refine = refine_user_data if key.rsplit("/", 1)[-1] in _NODE_FILES else refine_json
-                entry, found = refine(value, ("metadata", key))
+                entry, found = refine_json(value, ("metadata", key))
                 problems.extend(found)
                 refined[key] = entry
     nodes: dict[str, ZarrV2NodeMetadata] = {}

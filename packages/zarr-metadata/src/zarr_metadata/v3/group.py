@@ -26,7 +26,7 @@ class ZarrV3GroupMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
     node_type: Literal["group"]
     """The kind of node the document describes, `"group"`."""
     attributes: NotRequired[Mapping[str, JSONValue]]
-    """User attributes: arbitrary JSON values by string key."""
+    """User attributes: arbitrary JSON values by string key. A float here may also be NaN or an infinity, which is not JSON, and which Python's `json` module writes by default as the bare token `NaN`, `Infinity` or `-Infinity`."""
 
 
 ZarrV3GroupMetadataStoreKey = Literal["zarr.json"]

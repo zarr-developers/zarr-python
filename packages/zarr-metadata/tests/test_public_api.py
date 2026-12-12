@@ -355,7 +355,6 @@ _STANDALONE_VOCAB = frozenset(
         "JSONWriter",
         "JSONWriterSchema",
         "JSONWriterLike",
-        "UserJSONValue",
         # A pydantic field's scope, fixed: `Annotated[Model, InScope(CONTEXT)]`.
         "InScope",
         "MetadataValidationError",

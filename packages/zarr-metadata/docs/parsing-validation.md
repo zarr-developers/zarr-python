@@ -40,7 +40,7 @@ The correct shape varies per member. The Zarr V3 spec defines a [**generic metad
 
 The `data_type` member must comply with this shape. The `codecs` member must be a non-empty JSON array of values that comply with this shape.
 
-The spec does not define a shape for **extra** fields. Instead, the [relevant section of the spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#unknown) says that a reader must refuse to open an array with an extra field. The exception is a field that is a JSON object with [`"must_understand": false`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand). Like an unknown name, which we will see later, an extra field is not a problem with the document. It's a field that some readers can't use. So at this stage we don't check extra fields; we just note which of them a reader must understand.
+The spec does not define a shape for **extra** fields. Instead, the [relevant section of the spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#unknown) says to interpret them by the spec's section on extensions. [That section](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand) says that a reader must fail to open an array with a field it does not recognize. The exception is a field that is a JSON object with `"must_understand": false`. Like an unknown name, which we will see later, an extra field is not a problem with the document. It's a field that some readers can't use. So at this stage we don't check extra fields; we just note which of them a reader must understand.
 
 !!! note
     At this stage we don't need to know **which** data type, or chunk grid, or codecs, are declared in the metadata document. We are only looking at **how** those members are declared. We will resolve the raw JSON to a specific data type, chunk grid, etc. in a later validation pass.
@@ -96,16 +96,16 @@ That registry is keyed by string identifiers, which almost all[^1] data types, c
 
 For example, the string `"float64"` should resolve to the 64-bit floating point data type with the same name defined in the [Zarr V3 spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/data-types/index.html#core-data-types).
 
-We say "should" because that's what the Zarr V3 spec says about this. There is not a hard requirement that all implementations resolve the string `"float64"` to the 64-bit floating point data type. Someone could write their own (deviant) Zarr implementation that gives the name `"float64"` to a boolean data type. The registry holds the mapping from JSON identifier (a string) to metadata type (a definition). This stage of validation is where the registry comes in.
+We say "should" because the Zarr V3 spec says only that all implementations SHOULD implement its data types, so an implementation may lack `"float64"`. The spec does fix what the name means: it defines `float64` as the IEEE 754 double-precision floating point type. Someone could still write their own Zarr implementation that gives the name `"float64"` to a boolean data type. It would not conform to the spec, but nothing in the document prevents it. The registry holds the mapping from JSON identifier (a string) to metadata type (a definition). This stage of validation is where the registry comes in.
 
 For each declaration, we do two steps:
 
 1. **Resolve** the name. We look up the name of the declaration in the registry.
 2. **Validate** the configuration. If we found a match, we must then ensure that the configuration of the JSON value works for the type we resolved.
 
-What if a name isn't in the registry? This is **not** a problem with the document. The document might be perfectly valid, and written by a program with a bigger registry than ours. An unknown name tells us something about our registry, not about the document. So we don't report it as a problem. Instead we mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only needs to list the arrays in a hierarchy might be fine with an unknown codec. A program that decodes chunks is not, and it can try again with a more comprehensive registry.
+What if a name isn't in the registry? This is **not** a problem with the document. The document might be perfectly valid, and written by a program with a bigger registry than ours. An unknown name tells us something about our registry, not about the document. So we don't report it as a problem. Instead we mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only needs to list the arrays in a hierarchy might be fine with an unknown codec. A program that decodes chunks is not, and it can try again with a more comprehensive registry. There is one exception. The spec has a [naming rule](https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst#L1571-L1607) for registered names. A name that breaks that rule and is not a URI, such as `"MyCodec"`, is reported as a problem, whatever the registry holds.
 
-If the name is in the registry, we validate the configuration. Suppose our metadata JSON had the following `chunk_grid` member: `"chunk_grid": {"name": "regular", "configuration": "error"}`. Say we resolved the name `"regular"` to the [regular chunk grid](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/chunk-grids/regular-grid/index.html) defined in the core spec. Before we can interpret this chunk grid, we must check the structure of the `configuration` member. The spec requires `configuration` to be a JSON object with a `chunk_shape` member. `chunk_shape` must be a JSON array of positive integers. Our `"configuration": "error"` member has the wrong type, so this is a problem localized to `/chunk_grid/configuration`.
+If the name is in the registry, we validate the configuration. Suppose our metadata JSON had the following `chunk_grid` member: `"chunk_grid": {"name": "regular", "configuration": "error"}`. Say we resolved the name `"regular"` to the [regular chunk grid](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/chunk-grids/regular-grid/index.html) defined in the core spec. Before we can interpret this chunk grid, we must check the structure of the `configuration` member. The spec requires `configuration` to be a JSON object with a `chunk_shape` member. `chunk_shape` must be a JSON array of integers. Our `"configuration": "error"` member has the wrong type, so this is a problem localized to `/chunk_grid/configuration`.
 
 Validating a configuration might require resolving more declarations. Consider this example:
 
@@ -164,7 +164,7 @@ We can't check this ordering until we know the kind of each codec, and we only k
 
 Each codec in the pipeline is also handed a value produced by everything that came before it. The first codec is handed a chunk with the data type of the array and the shape of the chunk grid's chunks. An array → array codec may change that shape or data type before handing it on. Some codecs have rules about what they are handed. For example:
 
-- The [`bytes`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/bytes/index.html#configuration-parameters) codec requires an `endian` member in its configuration when the data type it is handed takes more than one byte per element. `{"name": "bytes"}` is valid for a `uint8` array, but a problem for a `float64` array.
+- The [`bytes`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/bytes/index.html#configuration-parameters) codec requires an `endian` member in its configuration when byte order applies to the data type it is handed, as it does for a number that takes more than one byte. `{"name": "bytes"}` is valid for a `uint8` array, but a problem for a `float64` array.
 - The [`sharding_indexed`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/sharding-indexed/index.html#configuration-parameters) codec requires that its inner `chunk_shape` evenly divides the shape of the chunk it is handed. That chunk is the outer chunk, or shard.
 
 To check these rules, we walk the pipeline in order, tracking the chunk that each codec is handed. For codecs that hold pipelines of their own, like `sharding_indexed`, we walk those inner pipelines too.
@@ -178,9 +178,11 @@ This procedure yields one of two values:
 
 ## How `zarr-metadata` implements these stages
 
-`zarr-metadata` does not run each stage as a separate function. Instead, a single read of the document collects the problems from every stage, so a caller gets the full list of problems at once.
+The readers in `zarr-metadata` take a parsed JSON value, not bytes, so the JSON stage happens before a reader is called. A model's `from_key_value` does that stage with Python's `json.loads`, which accepts more than the JSON stage above describes: bytes encoded as UTF-16 or UTF-32, and the bare tokens `NaN`, `Infinity` and `-Infinity` (see [Non-finite numbers](validation-rules.md#non-finite-numbers)).
 
-The **registry** from the resolve-and-validate stage is called a **context** in this library. For Zarr V3 it is a [`ZarrV3Context`](api/v3/definition.md) object. It has one slot for each kind of declaration (`data_types`, `codecs`, `chunk_grids`, ...). Every reader takes a `context` argument. The default context is `CORE_AND_EXTENSIONS_CONTEXT`, which holds the data types, codecs, chunk grids, etc. defined in the Zarr V3 spec and in [zarr-extensions](https://github.com/zarr-developers/zarr-extensions/). `CORE_CONTEXT` holds only the definitions from the Zarr V3 spec. `ZARR_PYTHON_CONTEXT` adds the data types that zarr-python writes but no specification registers.
+`zarr-metadata` does not run each later stage as a separate function. Instead, a single read of the parsed document runs them. Each member is checked on its own, and each declaration is resolved and validated on its own, so a problem in one does not hide a problem in another. The checks that compare one member with another (the context-free checks and the checks between members above) run only on a document with the right shape, as the stages above are ordered. A document with a missing member, or a member of the wrong type, reports that first, and the problems between its members once it is fixed. [Checks across the document](validation-rules.md#checks-across-the-document) states the rule in full.
+
+The **registry** from the resolve-and-validate stage is called a **context** in this library. For Zarr V3 it is a [`ZarrV3Context`](api/v3/definition.md) object. It has one slot for each kind of declaration (`data_types`, `codecs`, `chunk_grids`, ...). Every reader takes a `context` argument. The default context is `CORE_AND_EXTENSIONS_CONTEXT`, which holds the data types, codecs, chunk grids, etc. defined in the Zarr V3 spec, and those of the definitions in [zarr-extensions](https://github.com/zarr-developers/zarr-extensions/) that this package defines. It does not hold every extension registered there. `CORE_CONTEXT` holds the definitions from the Zarr V3 spec, and also the `consolidated_metadata` group field, which the v3.1.0 spec does not define. Text merged into the core spec after v3.1.0 defines it (see [Consolidated metadata](consolidated-metadata.md)). `ZARR_PYTHON_CONTEXT` adds the data types that zarr-python writes but no specification registers.
 
 `read_array_metadata_v3` reads a JSON document and returns a "reading". `reading.problems` is a tuple of the problems, and `reading.metadata` is the validated model, or `None` if there are problems. Each problem has a `loc`, which is its position in the document as a tuple, a `kind`, like `missing_key` or `invalid_value`, and a human-readable `message`:
 
@@ -203,7 +205,7 @@ for problem in reading.problems:
     print(problem.loc, problem.kind)
 # ('fill_value',) invalid_value
 # ('chunk_grid', 'configuration', 'chunk_shape') invalid_value
-# ('codecs', 0, 'configuration', 'endian') missing_key
+# ('codecs', 0, 'configuration') missing_key
 ```
 
 If you only want the model, `ZarrV3ArrayMetadata.from_json(raw)` returns it, or raises `MetadataValidationError` with every problem in `.problems`.
@@ -224,7 +226,9 @@ for problem in problems:
 
 A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it.
 
-To report each of these as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
+Here the package is stricter than the spec. The spec [allows](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand) `"must_understand": false` on a codec or a storage transformer. The package reports it there as a problem of kind `invalid_value`, so it refuses a document the spec allows. Only an extra field can waive `must_understand`. The reason is given in the [validation rules](validation-rules.md).
+
+To report each unclaimed declaration that a reader must understand as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
 
 1. the problems of `read_node_metadata_v3`,
 2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims.

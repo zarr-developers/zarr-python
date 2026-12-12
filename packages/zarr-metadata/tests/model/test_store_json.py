@@ -1,10 +1,12 @@
-"""Tests for where a non-finite number is allowed: in a node's attributes, as user data.
+"""Tests for reading and writing store bytes that hold a non-finite number.
 
 zarr-python writes attributes with the defaults of Python's `json` module,
 so an attribute may hold `NaN`, `Infinity` or `-Infinity`. The model reads
-such a store, validates it, and writes it back the same way. Wherever the
-spec interprets a value, a non-finite number is refused when read. A
-document that the reader would refuse produces no model, so it is not written.
+such a store, validates it, and writes it back the same way. A non-finite
+number is JSON wherever a number may stand. Where the spec gives one a
+spelling, as for a float fill value, the data type refuses the bare
+number when it is read. A document that the reader would refuse produces
+no model, so it is not written.
 """
 
 from __future__ import annotations
@@ -236,28 +238,19 @@ def test_a_sequence_is_written_as_an_array() -> None:
 
 _V2_ARRAY: dict[str, object] = dict(ZarrV2ArrayMetadata.create_default().to_json())
 
-# Each case: a reader, a store it refuses, and the location of the non-finite number.
+_FLOAT_ARRAY: dict[str, object] = {**_ARRAY, "data_type": "float32"}
+_V2_FLOAT_ARRAY: dict[str, object] = {**_V2_ARRAY, "dtype": "<f4"}
+
+# Each case: a reader, a store it refuses, and the location of the non-finite
+# fill value.
 _Refused = tuple[
     Callable[[Mapping[str, bytes]], object], Mapping[str, bytes], tuple[str | int, ...]
 ]
 _REFUSED: dict[str, _Refused] = {
     "fill-value": (
         ZarrV3ArrayMetadata.from_key_value,
-        _stored("zarr.json", {**_ARRAY, "fill_value": math.nan}),
+        _stored("zarr.json", {**_FLOAT_ARRAY, "fill_value": math.nan}),
         ("fill_value",),
-    ),
-    "codec-configuration": (
-        ZarrV3ArrayMetadata.from_key_value,
-        _stored(
-            "zarr.json",
-            {
-                **_ARRAY,
-                "codecs": [
-                    {"name": "bytes", "configuration": {"endian": "little", "scale": math.inf}}
-                ],
-            },
-        ),
-        ("codecs", 0, "configuration", "scale"),
     ),
     # A group does not read the documents its consolidated metadata lists;
     # reading them finds the number.
@@ -270,17 +263,16 @@ _REFUSED: dict[str, _Refused] = {
                 "node_type": "group",
                 "consolidated_metadata": {
                     **_INLINE,
-                    "metadata": {"a": {**_ARRAY, "fill_value": math.nan}},
+                    "metadata": {"a": {**_FLOAT_ARRAY, "fill_value": math.nan}},
                 },
             },
         ),
         ("metadata", "a", "fill_value"),
     ),
-    # A v2 array's attributes live in `.zattrs`. Its `.zarray` must be RFC 8259
-    # JSON throughout, and zarr-python 3.0 once wrote a bare `NaN` there.
+    # zarr-python 3.0 once wrote a bare `NaN` fill value in a `.zarray`.
     "zarray": (
         ZarrV2ArrayMetadata.from_key_value,
-        _stored(".zarray", {**_V2_ARRAY, "fill_value": math.nan}),
+        _stored(".zarray", {**_V2_FLOAT_ARRAY, "fill_value": math.nan}),
         (".zarray", "fill_value"),
     ),
     # Each `.zmetadata` entry is validated as the document type its key names.
@@ -292,7 +284,7 @@ _REFUSED: dict[str, _Refused] = {
                 "zarr_consolidated_format": 1,
                 "metadata": {
                     "a/.zattrs": {"x": math.nan},
-                    "a/.zarray": {**_V2_ARRAY, "fill_value": math.nan},
+                    "a/.zarray": {**_V2_FLOAT_ARRAY, "fill_value": math.nan},
                 },
             },
         ),
@@ -302,13 +294,14 @@ _REFUSED: dict[str, _Refused] = {
 
 
 @pytest.mark.parametrize(("read", "store", "loc"), list(_REFUSED.values()), ids=list(_REFUSED))
-def test_error_a_non_finite_number_outside_attributes_is_located_when_read(
+def test_error_a_non_finite_float_fill_value_is_located_when_read(
     read: Callable[[Mapping[str, bytes]], object],
     store: Mapping[str, bytes],
     loc: tuple[str | int, ...],
 ) -> None:
-    # Python's decoder reads a bare `NaN` as a float. Where the spec
-    # interprets a value, the document's validator reports its location.
+    # Python's decoder reads a bare `NaN` as a float, and a number of any
+    # value is JSON. The spec writes a float's non-finite fill value by its
+    # name, so the reader reports the number where it sits.
     with pytest.raises(MetadataValidationError) as raised:
         read(store)
     assert [(problem.loc, problem.kind) for problem in raised.value.problems] == [
@@ -321,7 +314,7 @@ def test_error_a_non_finite_number_outside_attributes_is_located_when_read(
     [
         (
             lambda: ZarrV3ArrayMetadata.create_default(
-                fill_value=math.nan, attributes={"x": math.nan}
+                data_type="float32", fill_value=math.nan, attributes={"x": math.nan}
             ),
             [(("fill_value",), "invalid_value")],
         ),

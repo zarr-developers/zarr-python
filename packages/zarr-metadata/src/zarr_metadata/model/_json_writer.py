@@ -24,6 +24,8 @@ class JSONWriterSchema(TypedDict, total=False, closed=True):
     """`JSONWriter.sort_keys`."""
     ensure_ascii: bool
     """`JSONWriter.ensure_ascii`."""
+    allow_nan: bool
+    """`JSONWriter.allow_nan`."""
     trailing_newline: bool
     """`JSONWriter.trailing_newline`."""
 
@@ -34,8 +36,9 @@ class JSONWriter:
     """How a document is written as JSON bytes. `encode` does the writing.
 
     The defaults are those of `json.dumps`: everything on one line, keys
-    in document order, non-ASCII characters escaped, and no trailing
-    newline. zarr-python indents its metadata by its `json_indent`
+    in document order, non-ASCII characters escaped, a float that is NaN
+    or an infinity written as a bare token, and no trailing newline.
+    zarr-python indents its metadata by its `json_indent`
     setting, which is 2 unless configured otherwise, so it writes what
     `JSONWriter(indent=2)` writes.
 
@@ -54,6 +57,8 @@ class JSONWriter:
     """Write the keys of every object in sorted order instead of document order."""
     ensure_ascii: bool = True
     """Escape every non-ASCII character (`"\\u00b5"`). Off, the bytes are UTF-8 text."""
+    allow_nan: bool = True
+    """Write a float that is NaN or an infinity as the bare token `NaN`, `Infinity` or `-Infinity`. The tokens are not JSON, and a strict JSON parser rejects the text that holds one. Off, `encode` raises `ValueError` for a document that holds such a float, as `json.dumps` does."""
     trailing_newline: bool = False
     """End the bytes with `"\\n"`, for stores whose files are read by line-oriented tools."""
 
@@ -68,7 +73,7 @@ class JSONWriter:
         if isinstance(indent, str) and indent.strip(" \t\n\r") != "":
             msg = f"indent must hold only JSON whitespace, got {indent!r}"
             raise ValueError(msg)
-        for name in ("sort_keys", "ensure_ascii", "trailing_newline"):
+        for name in ("sort_keys", "ensure_ascii", "allow_nan", "trailing_newline"):
             flag = cast("object", getattr(self, name))
             if not isinstance(flag, bool):
                 msg = f"{name} must be a bool, got {type(flag).__name__}"
@@ -100,6 +105,7 @@ class JSONWriter:
             "indent": self.indent,
             "sort_keys": self.sort_keys,
             "ensure_ascii": self.ensure_ascii,
+            "allow_nan": self.allow_nan,
             "trailing_newline": self.trailing_newline,
         }
 
@@ -108,10 +114,11 @@ class JSONWriter:
 
         The separators are those of Python's `json` module: `", "` between
         items and `": "` after a key, with the item separator becoming
-        `","` when `indent` is set. A non-finite number is written as a
-        bare token (`NaN`, `Infinity`, `-Infinity`), as zarr-python writes
-        attributes; the readers keep such numbers out of every other place
-        in a document. With `ensure_ascii` off, a lone surrogate (a string
+        `","` when `indent` is set. A float that is NaN or an infinity is
+        written as a bare token (`NaN`, `Infinity`, `-Infinity`), as
+        Python's `json` module writes it. With `allow_nan` off, `value`
+        is not written if it holds such a float: `ValueError` is raised,
+        as `json.dumps` raises it. With `ensure_ascii` off, a lone surrogate (a string
         a reader accepts from an escape such as `"\\ud800"`, but which
         UTF-8 cannot encode) is still written as that escape.
         """
@@ -120,7 +127,7 @@ class JSONWriter:
             indent=self.indent,
             sort_keys=self.sort_keys,
             ensure_ascii=self.ensure_ascii,
-            allow_nan=True,
+            allow_nan=self.allow_nan,
         )
         if self.trailing_newline:
             text += "\n"

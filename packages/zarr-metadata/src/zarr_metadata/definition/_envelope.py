@@ -6,9 +6,12 @@ kind of another format (the v2 kinds) overrides each method that uses it.
 
 import functools
 import re
+from collections.abc import Mapping
 from typing import Final
 
-from zarr_metadata._json import ValidationProblem, is_object, shown, shown_key
+from zarr_metadata._common import JSONValue, ZarrV3NamedConfigJSON
+from zarr_metadata._json import ValidationProblem, is_object, shown, within
+from zarr_metadata._typed_json import Loc, Parsed, Parser, parser, problem
 
 ENVELOPE_KEYS: frozenset[str] = frozenset({"name", "configuration", "must_understand"})
 """The keys a declaration's envelope declares. Any other key is an unknown key."""
@@ -58,69 +61,56 @@ def name_problem(name: str, at: tuple[str | int, ...]) -> ValidationProblem | No
     return ValidationProblem(at, message, "invalid_value")
 
 
+def _opaque(annotation: object) -> Parser | None:
+    """The leaf the envelope's checker uses: the configuration, once found to be an object, is passed on unread. Whoever reads the configuration checks its keys and values (its definition, or the kind's check of an unread one), so the envelope check walks only the envelope and reports nothing twice."""
+    if annotation == Mapping[str, JSONValue]:
+        return _an_object
+    return None
+
+
+def _an_object(value: object, loc: Loc) -> Parsed:
+    if is_object(value):
+        return value, ()
+    return value, problem(loc, f"expected an object, got {shown(value)}")
+
+
+_ENVELOPE: Final[Parser] = parser(str | ZarrV3NamedConfigJSON, _opaque)
+"""The checker of a v3 declaration's envelope, compiled from its annotation: a name, or an object with `name`, `configuration` and `must_understand`, and nothing else."""
+
+
 def envelope_problems(
-    value: object, *, allow_must_understand_false: bool
+    value: object, loc: Loc = (), *, allow_must_understand_false: bool
 ) -> tuple[ValidationProblem, ...]:
     """Every reason `value` is not a valid v3 declaration envelope. The contents of the configuration are not checked.
 
-    The envelope is the part around the configuration: a `name` that is a
-    valid extension name under the spec, a `configuration` that is an
-    object with string keys, a boolean `must_understand`, and no other
-    keys. `resolve` calls this on a declaration it has already narrowed to JSON,
-    so the configuration is walked only once.
+    The envelope's TypedDict, `ZarrV3NamedConfigJSON`, says what it holds:
+    a string `name`, an object `configuration`, a boolean
+    `must_understand`, and no other keys. What its annotation cannot say
+    is checked after it: the name must be a valid extension name under the
+    spec, and `must_understand` must not be `false` where a reader must
+    understand the declaration. `loc` is where the declaration is, from the
+    root, so depth is counted from there; each problem is located in the
+    declaration.
     """
-    if isinstance(value, str):
-        bad = name_problem(value, ())
-        return () if bad is None else (bad,)
-    if not is_object(value):
-        return (
-            ValidationProblem(
-                (),
-                f"expected a declaration (string or extension object), got {shown(value)}",
-                "invalid_type",
-            ),
-        )
-    declaration = value
-    problems: list[ValidationProblem] = []
-    for key in declaration:
-        if not isinstance(key, str):
-            problems.append(
-                ValidationProblem(
-                    (), f"non-string declaration key {shown_key(key)}", "invalid_type"
-                )
-            )
-        elif key not in ENVELOPE_KEYS:
-            problems.append(ValidationProblem((key,), f"unexpected key {key!r}", "unknown_key"))
-    if "name" not in declaration:
-        problems.append(ValidationProblem(("name",), "missing required key", "missing_key"))
-    elif not isinstance(declaration["name"], str):
-        problems.append(ValidationProblem(("name",), "expected a string name", "invalid_type"))
-    elif (bad := name_problem(declaration["name"], ("name",))) is not None:
+    _, found = _ENVELOPE(value, loc)
+    problems = list(within(found, loc))
+    name, at = (value, ()) if isinstance(value, str) else (None, ("name",))
+    if is_object(value):
+        name = value.get("name")
+    if isinstance(name, str) and (bad := name_problem(name, at)) is not None:
         problems.append(bad)
-    if "configuration" in declaration:
-        configuration = declaration["configuration"]
-        if not is_object(configuration):
-            problems.append(
-                ValidationProblem(("configuration",), "expected an object", "invalid_type")
+    if (
+        is_object(value)
+        and not allow_must_understand_false
+        and value.get("must_understand") is False
+    ):
+        problems.append(
+            ValidationProblem(
+                ("must_understand",),
+                "false is not supported at this extension point",
+                "invalid_value",
             )
-        elif not all(isinstance(k, str) for k in configuration):
-            problems.append(
-                ValidationProblem(("configuration",), "expected string keys", "invalid_type")
-            )
-    if "must_understand" in declaration:
-        must_understand = declaration["must_understand"]
-        if not isinstance(must_understand, bool):
-            problems.append(
-                ValidationProblem(("must_understand",), "expected a boolean", "invalid_type")
-            )
-        elif not allow_must_understand_false and not must_understand:
-            problems.append(
-                ValidationProblem(
-                    ("must_understand",),
-                    "false is not supported at this extension point",
-                    "invalid_value",
-                )
-            )
+        )
     return tuple(problems)
 
 

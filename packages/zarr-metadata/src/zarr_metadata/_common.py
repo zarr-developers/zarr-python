@@ -34,16 +34,13 @@ Defined via `TypeAliasType` (rather than a plain `TypeAlias`) so the
 self-reference is a named recursion point that pydantic can resolve when
 building a `TypeAdapter`; a bare recursive `TypeAlias` raises
 `PydanticUserError`/`RecursionError` at validation time.
-"""
 
-UserJSONValue = TypeAliasType("UserJSONValue", JSONValue)
-"""User data in a document, such as a node's attributes: a `JSONValue` in which a number may also be `NaN`, `Infinity` or `-Infinity`.
-
-The spec only requires attributes to be JSON values, and zarr-python
-writes these numbers as bare tokens, so a reader accepts them where a
-document holds user data. A configuration member annotated with this
-alias is checked that way; a member annotated `JSONValue` must hold
-finite numbers, as RFC 8259 requires.
+A `float` here may be NaN or an infinity, though JSON has no such
+number: RFC 8259 does not permit them, and Python's `json` module reads
+and writes them as the bare tokens `NaN`, `Infinity` and `-Infinity`
+unless told not to. The package does not check that a number is finite.
+To refuse such a float, do it where the text is parsed, or where it is
+written, with the `allow_nan` setting of a `JSONWriter`.
 """
 
 

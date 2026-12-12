@@ -23,7 +23,11 @@ from zarr_metadata.v3._types.data_type import (
     Float64SpecialFillValue,
     HexFloat64,
 )
-from zarr_metadata.v3.data_type._float import float_fill_value_canonical, float_fill_value_rules
+from zarr_metadata.v3.data_type._float import (
+    float_fill_value_canonical,
+    float_fill_value_named,
+    float_fill_value_rules,
+)
 
 _HEX_FLOAT64_RE: Final = re.compile(r"^0x[0-9a-fA-F]{16}$")
 
@@ -46,6 +50,7 @@ FLOAT64_DATA_TYPE: Final = DataTypeDefinition(
     fill_value_default=ConstantFillValue(0.0),
     fill_value_rules=float_fill_value_rules("float64", hex_float64),
     fill_value_canonical=float_fill_value_canonical(64),
+    fill_value_named=float_fill_value_named,
     storage=multi_byte,
     number_class="floating_point",
 )

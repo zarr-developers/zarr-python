@@ -10,7 +10,7 @@ from typing import Final, Literal
 
 from typing_extensions import TypedDict
 
-from zarr_metadata._common import UserJSONValue
+from zarr_metadata._common import JSONValue
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.group import ZarrV3GroupMetadataJSON
 
@@ -23,9 +23,7 @@ class ZarrV3ConsolidatedMetadataEnvelopeJSON(TypedDict, closed=True):
     reasons, and fixes its envelope: `kind` is `"inline"`,
     `must_understand` is false, and `metadata` is an object. The spec
     leaves the entries of `metadata` to the reference implementation, so
-    here they are any JSON, as user data: the attributes of a listed
-    document may hold `NaN`, `Infinity` and `-Infinity`.
-    `ZarrV3ConsolidatedMetadataJSON` types the
+    here they are any JSON. `ZarrV3ConsolidatedMetadataJSON` types the
     entries as the reference implementation writes them: an array or group
     document at each path.
 
@@ -36,7 +34,7 @@ class ZarrV3ConsolidatedMetadataEnvelopeJSON(TypedDict, closed=True):
     """How the entries are carried, `"inline"`: in the group's own document."""
     must_understand: Literal[False]
     """Always `false`: a reader that does not recognize consolidated metadata may ignore it."""
-    metadata: Mapping[str, UserJSONValue]
+    metadata: Mapping[str, JSONValue]
     """The entries, by each node's path from the group, as any JSON."""
 
 

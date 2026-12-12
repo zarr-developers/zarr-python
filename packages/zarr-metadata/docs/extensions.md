@@ -84,8 +84,9 @@ names `acme.lz4` is then checked against this definition.
 A number may carry bounds from annotated-types: `Gt`, `Ge`, `Lt`, `Le` or
 `Interval`, and an integer a step, `MultipleOf`. An array or a string may
 bound its length with `MinLen`, `MaxLen` or `Len`, so
-`Annotated[tuple[int, ...], MinLen(1)]` is never empty. Any other
-`Annotated` metadata is refused when the definition is built.
+`Annotated[tuple[int, ...], MinLen(1)]` is never empty. `Annotated` may
+also carry a note, as a string or a `Doc`. Any other `Annotated` metadata
+is refused when the definition is built.
 
 **The rules function**
 
@@ -96,15 +97,18 @@ bound its length with `MinLen`, `MaxLen` or `Len`, so
 - Show values in messages with `zarr_metadata.problems.shown`. Then they
   read like the package's own messages.
 
-**Pickling.** Define each function at module top level. A model holds the
-definitions that read it, so the model can be pickled only if they can.
+**Pickling.** Define each function at module top level. A model holds its
+context, so the model can be pickled only if every definition in that
+context can.
 
 ## Other kinds of definition
 
 Other kinds declare more:
 
 - A data type declares its fill value (`fill_value`, `fill_value_rules`,
-  `fill_value_canonical`), and the fill value an array gets when
+  `fill_value_canonical`), how it writes a non-finite number in a fill
+  value (`fill_value_named`, such as `"NaN"` for a float, which the
+  repair readers use), and the fill value an array gets when
   `create_default` is given none (`fill_value_default`, such as
   `ConstantFillValue(0)`). It also declares how its values are stored
   (`storage`), and the array -> bytes codec an array gets when

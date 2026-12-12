@@ -21,11 +21,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from typing_extensions import TypeAliasType
 
-from zarr_metadata._json import ValidationProblem, is_object, said, shown
+from zarr_metadata._json import (
+    ValidationProblem,
+    is_object,
+    missing_key,
+    refine_json,
+    said,
+    shown,
+)
+from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import (
     C,
     Definition,
@@ -209,7 +217,16 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
         return None, None, ()
 
     @classmethod
-    def _envelope_problems(cls, value: object) -> Problems:
+    def _refined(
+        cls, data: object, loc: Loc, definition: Definition[Any] | None
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        # A v2 envelope is checked on JSON, so a declaration that is not
+        # JSON is not read.
+        refined, found = refine_json(data, loc)
+        return (UNSET if len(found) != 0 else refined), found
+
+    @classmethod
+    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
         if isinstance(value, str):
             bad = typestr_problem(value, ())
             return () if bad is None else (bad,)
@@ -286,7 +303,15 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
         )
 
     @classmethod
-    def _envelope_problems(cls, value: object) -> Problems:
+    def _refined(
+        cls, data: object, loc: Loc, definition: Definition[Any] | None
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        # As for a v2 data type: the envelope is checked on JSON.
+        refined, found = refine_json(data, loc)
+        return (UNSET if len(found) != 0 else refined), found
+
+    @classmethod
+    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
         if not is_object(value):
             return (
                 ValidationProblem(
@@ -295,7 +320,7 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
             )
         entry = value
         if "id" not in entry:
-            return (ValidationProblem(("id",), "missing required key", "missing_key"),)
+            return (missing_key((), "id"),)
         if not isinstance(entry["id"], str):
             return (
                 ValidationProblem(

@@ -20,8 +20,8 @@ Each one works in three steps:
 - **A chunk length of 0 along an empty dimension**, in a v3
   [`regular` chunk grid](https://zarr-specs.readthedocs.io/en/latest/v3/chunk-grids/regular-grid/index.html#description).
   zarr-python 3.0 and 3.1 wrote it. The repair writes 1.
-- **`consolidated_metadata: null` on a v3 group.** zarr-python 3.0 and 3.1
-  wrote it. The spec
+- **`consolidated_metadata: null` on a v3 group.** zarr-python 3.0.0
+  through 3.1.3 wrote it. Text merged into the core spec after v3.1.0
   [requires an object](https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816).
   The repair removes the key.
 - **A `consolidated_metadata` member in a `.zgroup` entry of a
@@ -33,11 +33,20 @@ Each one works in three steps:
   zarr-python 3.0.0 to 3.0.6 wrote it. The repair writes the string the
   [v2 spec](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#fill-value-encoding)
   uses, such as `"NaN"`.
-- **A bare non-finite float or complex fill value in a v3 group's
-  consolidated metadata.** zarr-python 3.0.0 to 3.0.6 wrote it. The repair
-  writes the string the
+- **A bare non-finite number in a fill value in a v3 group's
+  consolidated metadata.** zarr-python 3.0.0 to 3.0.6 wrote it for a float
+  or complex array. The repair writes the string the
   [v3 spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/data-types/index.html#permitted-fill-values)
-  uses, such as `"NaN"`.
+  uses, such as `"NaN"`, also in a struct's float fields.
+
+The two fill value repairs ask the array's data type what to write, and
+only for a fill value the data type's rules refuse. The data type is
+read in the scope the repair is given (`context`; by default
+`CORE_AND_EXTENSIONS_CONTEXT` for v3 and `CORE_V2_CONTEXT` for v2), and
+its `fill_value_named` writes each non-finite number as the type writes
+it. Only those numbers change. So an extension data type that declares
+`fill_value_named` is repaired too, and a data type nothing in the scope
+reads is left for the strict read.
 
 ## Bugs the repair readers do not undo
 
