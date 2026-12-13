@@ -257,6 +257,8 @@ class FsspecStore(Store):
             protocol = split_protocol(head)[0] or head
         else:
             protocol = opts.get("protocol") or split_protocol(url)[0] or "file"
+        # Only async-capable fsspec filesystems accept asynchronous=True; sync
+        # filesystems (e.g., ssh/sftp) reject it and are wrapped by _make_async below.
         if getattr(get_filesystem_class(protocol), "async_impl", False):
             opts.setdefault("asynchronous", True)
 

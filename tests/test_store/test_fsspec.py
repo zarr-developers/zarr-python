@@ -10,6 +10,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+from fsspec.asyn import AsyncFileSystem
+from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+from fsspec.registry import _registry
+from fsspec.spec import AbstractFileSystem
 from packaging.version import parse as parse_version
 
 import zarr.api.asynchronous
@@ -791,20 +795,17 @@ async def test_memory_scheme() -> None:
 )
 def test_from_url_ssh_does_not_pass_asynchronous(monkeypatch: pytest.MonkeyPatch) -> None:
     """Regression test for https://github.com/zarr-developers/zarr-python/issues/3576 ."""
-    import inspect
 
-    paramiko = pytest.importorskip("paramiko")
-    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
-    from fsspec.implementations.sftp import SFTPFileSystem
+    class _SyncSSHFS(AbstractFileSystem):  # type: ignore[misc]
+        protocol = "ssh"
+        async_impl = False
 
-    orig_connect = paramiko.SSHClient.connect
-    connect_sig = inspect.signature(orig_connect)
+        def __init__(self, **kwargs: Any) -> None:
+            if "asynchronous" in kwargs:
+                raise TypeError("unexpected keyword argument 'asynchronous'")
+            super().__init__(**kwargs)
 
-    def fake_connect(client: Any, hostname: str, *args: Any, **kwargs: Any) -> None:
-        connect_sig.bind(client, hostname, *args, **kwargs)
-
-    monkeypatch.setattr(paramiko.SSHClient, "connect", fake_connect)
-    monkeypatch.setattr(paramiko.SSHClient, "open_sftp", lambda _self: object())
+    monkeypatch.setitem(_registry, "ssh", _SyncSSHFS)
 
     storage_options: dict[str, Any] = {"username": "tester"}
     store = FsspecStore.from_url(
@@ -813,9 +814,9 @@ def test_from_url_ssh_does_not_pass_asynchronous(monkeypatch: pytest.MonkeyPatch
 
     assert storage_options == {"username": "tester"}
     assert isinstance(store.fs, AsyncFileSystemWrapper)
-    assert isinstance(store.fs.sync_fs, SFTPFileSystem)
+    assert isinstance(store.fs.sync_fs, _SyncSSHFS)
     assert store.fs.asynchronous
-    assert store.path == "/tmp/test.zarr"
+    assert store.path == "example.invalid/tmp/test.zarr"
 
 
 @pytest.mark.skipif(
@@ -824,15 +825,6 @@ def test_from_url_ssh_does_not_pass_asynchronous(monkeypatch: pytest.MonkeyPatch
 )
 def test_from_url_sync_and_async_protocols(monkeypatch: pytest.MonkeyPatch) -> None:
     """``from_url`` only defaults ``asynchronous=True`` for async-capable filesystems."""
-    import importlib
-
-    from fsspec.asyn import AsyncFileSystem
-    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
-    from fsspec.spec import AbstractFileSystem
-
-    reg_mod = importlib.import_module("fsspec.registry")
-    reg_dict = getattr(reg_mod, "_registry", reg_mod.registry)
-
     sync_proto = "_test_sync_proto"
     async_proto = "_test_async_proto"
 
@@ -849,8 +841,8 @@ def test_from_url_sync_and_async_protocols(monkeypatch: pytest.MonkeyPatch) -> N
         protocol = async_proto
         async_impl = True
 
-    monkeypatch.setitem(reg_dict, sync_proto, _SyncStrictFS)
-    monkeypatch.setitem(reg_dict, async_proto, _AsyncFS)
+    monkeypatch.setitem(_registry, sync_proto, _SyncStrictFS)
+    monkeypatch.setitem(_registry, async_proto, _AsyncFS)
 
     store_direct = FsspecStore.from_url(f"{sync_proto}://bucket/data.zarr")
     assert isinstance(store_direct.fs, AsyncFileSystemWrapper)
