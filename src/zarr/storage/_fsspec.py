@@ -313,9 +313,13 @@ class FsspecStore(Store):
                     await self.fs._cat_file(path, start=byte_range.offset, end=None)
                 )
             elif isinstance(byte_range, SuffixByteRequest):
-                value = prototype.buffer.from_bytes(
-                    await self.fs._cat_file(path, start=-byte_range.suffix, end=None)
-                )
+                if byte_range.suffix == 0:
+                    # -0 is 0, so _cat_file would return the whole value
+                    value = prototype.buffer.from_bytes(b"")
+                else:
+                    value = prototype.buffer.from_bytes(
+                        await self.fs._cat_file(path, start=-byte_range.suffix, end=None)
+                    )
             else:
                 raise ValueError(f"Unexpected byte_range, got {byte_range}.")
         except self.allowed_exceptions:
@@ -405,8 +409,13 @@ class FsspecStore(Store):
                 starts.append(byte_range.offset)
                 stops.append(None)
             elif isinstance(byte_range, SuffixByteRequest):
-                starts.append(-byte_range.suffix)
-                stops.append(None)
+                if byte_range.suffix == 0:
+                    # -0 is 0, so this range would return the whole value
+                    starts.append(0)
+                    stops.append(0)
+                else:
+                    starts.append(-byte_range.suffix)
+                    stops.append(None)
             else:
                 raise ValueError(f"Unexpected byte_range, got {byte_range}.")
         # TODO: expectations for exceptions or missing keys?

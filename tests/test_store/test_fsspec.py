@@ -14,7 +14,7 @@ from packaging.version import parse as parse_version
 
 import zarr.api.asynchronous
 from zarr import Array
-from zarr.abc.store import OffsetByteRequest
+from zarr.abc.store import OffsetByteRequest, SuffixByteRequest
 from zarr.core.buffer import Buffer, cpu, default_buffer_prototype
 from zarr.core.sync import _collect_aiterator, sync
 from zarr.errors import ZarrUserWarning
@@ -783,3 +783,19 @@ async def test_memory_scheme() -> None:
     store = await make_store("memory://test")
     assert isinstance(store, FsspecStore)
     assert store.fs.protocol == "memory"
+
+
+async def test_suffix_byte_request_zero() -> None:
+    """SuffixByteRequest(0) returns no bytes, like the other stores (#4645)."""
+    store = await make_store("memory://test-suffix-zero")
+    assert isinstance(store, FsspecStore)
+    await store.set("k", cpu.Buffer.from_bytes(b"0123456789"))
+    got = await store.get(
+        "k", prototype=default_buffer_prototype(), byte_range=SuffixByteRequest(0)
+    )
+    assert got is not None
+    assert got.to_bytes() == b""
+    partial = await store.get_partial_values(
+        default_buffer_prototype(), [("k", SuffixByteRequest(0)), ("k", SuffixByteRequest(3))]
+    )
+    assert [p.to_bytes() if p is not None else None for p in partial] == [b"", b"789"]
