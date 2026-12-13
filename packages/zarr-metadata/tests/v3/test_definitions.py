@@ -7,10 +7,9 @@ import dataclasses
 import math
 import pickle
 import re
-from collections.abc import (
-    Mapping,
-)
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Final, NotRequired, cast
 
 import pytest
@@ -21,7 +20,7 @@ from zarr_metadata import (
     JSONValue,
     ValidationProblem,
 )
-from zarr_metadata._json import refine_json
+from zarr_metadata._json import is_object, refine_json
 from zarr_metadata.definition import (
     AcceptedDeclaration,
     Context,
@@ -34,7 +33,12 @@ from zarr_metadata.definition import (
     configuration_of,
     resolve,
 )
-from zarr_metadata.definition._definition import item_at, resolve_refined
+from zarr_metadata.definition._definition import (
+    item_at,
+    resolve_refined,
+    with_defaults,
+    without_defaults,
+)
 from zarr_metadata.model import (
     UNSET,
     ZarrV3ArrayMetadata,
@@ -58,6 +62,7 @@ from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
     ArrayArrayCodecDefinition,
+    ArrayExtraFieldDefinition,
     BytesBytesCodecDefinition,
     ChunkGridDefinition,
     ChunkKeyEncodingDefinition,
@@ -860,16 +865,30 @@ def test_error_null_is_not_a_declaration() -> None:
     assert (configuration, _locs(found)) == (None, [((), "invalid_type")])
 
 
-def test_error_a_value_that_is_not_json() -> None:
-    # The JSON is stored as `UNSET`, because no document can hold a value
-    # that is not JSON. Its name still identifies the definition that claims it.
+@pytest.mark.parametrize("level", [math.nan, b"9"], ids=["not-finite", "bytes"])
+def test_error_a_level_gzip_does_not_read(level: object) -> None:
+    # Its name still identifies the definition that claims it, which
+    # reports the level. A number that is not finite is JSON, so the
+    # refusal holds the declaration as written; a value that is not JSON
+    # is stored as `UNSET`, because no document can hold it.
     resolved, found = resolve(
-        {"name": "gzip", "configuration": {"level": math.nan}}, CodecDefinition, CONTEXT
+        {"name": "gzip", "configuration": {"level": level}}, CodecDefinition, CONTEXT
     )
-    assert resolved == RefusedDeclaration(
-        json=UNSET, name="gzip", read_as=CodecDefinition, definition=GZIP_CODEC
-    )
-    assert _locs(found) == [(("configuration", "level"), "invalid_value")]
+    assert isinstance(resolved, RefusedDeclaration)
+    assert (resolved.name, resolved.definition) == ("gzip", GZIP_CODEC)
+    held = resolved.json
+    if isinstance(level, float):
+        assert is_object(held)
+        configuration = held["configuration"]
+        assert is_object(configuration)
+        assert (held["name"], set(held), math.isnan(cast("float", configuration["level"]))) == (
+            "gzip",
+            {"name", "configuration"},
+            True,
+        )
+    else:
+        assert held is UNSET
+    assert [loc for loc, _ in _locs(found)] == [("configuration", "level")]
 
 
 def test_error_a_value_that_is_not_a_declaration() -> None:
@@ -933,6 +952,52 @@ def test_error_a_nested_envelope_s_problem_is_its_own_and_the_rules_are_asked() 
         (("configuration", "codecs", 1), "invalid_value"),
         (("configuration", "codecs", 0, "must_understand"), "invalid_value"),
     ]
+
+
+def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_that_is_not_json() -> None:
+    # The stack's rule reads each nested declaration's name. A nested
+    # declaration that holds a value of no JSON type is refused at its
+    # location, and the rule does not run: it would read a declaration that
+    # is not there. So the bytes codec beside it is not reported.
+    unread = {"name": "gzip", "configuration": {"level": b"5"}}
+    declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [
+        (("configuration", "codecs", 0, "configuration", "level"), "invalid_type")
+    ]
+
+
+def test_error_a_container_rule_is_asked_of_a_nested_declaration_holding_a_non_finite_number() -> (
+    None
+):
+    # The readers do not check that a number is finite, so the nested
+    # declaration is read, and the stack's rule runs: it refuses the bytes codec beside it. The nested
+    # codec's kind refuses its level, which is not an integer.
+    unread = {"name": "gzip", "configuration": {"level": math.nan}}
+    declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [
+        (("configuration", "codecs", 1), "invalid_value"),
+        (("configuration", "codecs", 0, "configuration", "level"), "invalid_type"),
+    ]
+
+
+def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_whose_configuration_is_not_an_object() -> (
+    None
+):
+    # The stack's rule reads each nested declaration's name and
+    # configuration, so a nested declaration whose configuration is not an
+    # object keeps the rule from running: the bytes codec beside it is not
+    # reported.
+    declaration = {
+        "name": "acme.stack",
+        "configuration": {"codecs": [{"name": "gzip", "configuration": 5}, "bytes"]},
+    }
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [(("configuration", "codecs", 0, "configuration"), "invalid_type")]
 
 
 def test_error_a_container_rule_is_not_asked_of_a_malformed_nested_declaration() -> None:
@@ -1606,14 +1671,46 @@ def test_error_a_bad_name_is_a_problem_when_the_declaration_is_not_json_too() ->
     # On both paths the name is refused before any definition is consulted.
     # A declaration whose configuration is not JSON reports its name problem as
     # the JSON path does, and no definition is asked to claim it.
-    declaration = {"name": "Acme", "configuration": {"x": float("nan")}}
+    declaration = {"name": "Acme", "configuration": {"x": b"x"}}
     resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert resolved.definition is None
     assert [(p.loc, p.kind) for p in problems] == [
         (("name",), "invalid_value"),
-        (("configuration", "x"), "invalid_value"),
+        (("configuration", "x"), "invalid_type"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("envelope", "name_problem"),
+    [({}, "missing_key"), ({"name": 3}, "invalid_type"), ({"name": None}, "invalid_type")],
+    ids=["no-name", "a-number", "null"],
+)
+def test_error_a_declaration_with_no_name_reports_a_configuration_that_is_not_json(
+    envelope: dict[str, object], name_problem: str
+) -> None:
+    """A declaration whose name is missing or not a string is refused for its name, and each value in its configuration that is not JSON is still reported, as for a name that is spelled badly. Otherwise one problem would hide the other."""
+    declaration = {**envelope, "configuration": {"x": b"x", "y": 1}}
+    resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert resolved.name is None
+    assert [(p.loc, p.kind) for p in problems] == [
+        (("name",), name_problem),
+        (("configuration", "x"), "invalid_type"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{1: {"x": b"x"}}, {"a": 1, "b": b"x"}, {}, b"x"],
+    ids=["a-key-that-is-not-a-string", "two-keys", "no-key", "not-an-object"],
+)
+def test_error_a_value_that_is_not_an_extension_member_has_one_problem(value: object) -> None:
+    """An extension field is an object with one string key. A value of any other shape is refused with that one problem, at the member, whatever else it holds: what it holds is not looked at, because it is not known which part would be the member."""
+    resolved, problems = resolve(value, ArrayExtraFieldDefinition, CORE_CONTEXT, ("f",))
+    assert isinstance(resolved, RefusedDeclaration)
+    assert [(p.loc, p.kind) for p in problems] == [(("f",), "invalid_type")]
+    assert "expected a member, as an object with one string key" in problems[0].message
 
 
 @pytest.mark.parametrize("name", ["Acme", "acme/x", "", "x"])
@@ -1632,7 +1729,7 @@ def test_error_a_declaration_without_a_name_is_missing_one() -> None:
     resolved, problems = resolve({"configuration": {}}, CodecDefinition, CORE_CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert [(p.loc, p.kind, p.message) for p in problems] == [
-        (("name",), "missing_key", "missing required key")
+        (("name",), "missing_key", "missing required key 'name'")
     ]
 
 
@@ -1853,6 +1950,104 @@ def test_error_resolve_refuses_a_kind_of_the_other_format_whatever_the_declarati
     """`resolve` with a kind of one format and a scope of the other raises one `TypeError`, before it reads the declaration. So the message is the same for a declaration with a name that a scope could look up and for a value with no name."""
     with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
         resolve(declaration, kind, context)
+
+
+@pytest.mark.parametrize(
+    ("canonical", "configuration", "expected"),
+    [
+        (without_defaults(checksum=False), {"level": 3, "checksum": False}, {"level": 3}),
+        (without_defaults(checksum=False), {"level": 3, "checksum": True}, None),
+        (without_defaults(checksum=False), {"level": 3}, None),
+        (without_defaults(checksum=False), {"level": 3, "checksum": 0}, None),
+        (without_defaults(a="x", b=None), {"a": "x", "b": None, "c": 1}, {"c": 1}),
+        (without_defaults(a=1), {"a": 1.0}, None),
+    ],
+    ids=[
+        "drops-the-default",
+        "keeps-another-value",
+        "keeps-absent",
+        "zero-is-not-false",
+        "drops-each-default",
+        "an-integer-is-not-a-float",
+    ],
+)
+def test_without_defaults_drops_each_member_written_with_its_default(
+    canonical: Callable[[Mapping[str, JSONValue]], Mapping[str, JSONValue]],
+    configuration: dict[str, JSONValue],
+    expected: dict[str, JSONValue] | None,
+) -> None:
+    """`without_defaults` removes each member written with the value its absence means, and leaves every other member as written. It compares a value as JSON, so `0` is not `False` and `1.0` is not `1`. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither. `expected` is None where the configuration is already canonical."""
+    before = copy.deepcopy(configuration)
+    for given in (configuration, MappingProxyType(configuration)):
+        assert dict(canonical(given)) == (configuration if expected is None else expected)
+        assert configuration == before
+
+
+@pytest.mark.parametrize(
+    ("canonical", "configuration", "expected"),
+    [
+        (with_defaults(level=1), {}, {"level": 1}),
+        (with_defaults(level=1), {"level": 5}, {"level": 5}),
+        (with_defaults(level=0, preset=None), {"level": 2}, {"level": 2, "preset": None}),
+        (with_defaults(level=0, preset=None), {"level": 2, "preset": 1, "x": 0}, None),
+        (
+            with_defaults(level=0, preset=None),
+            {"x": 0, "preset": 1, "level": 2},
+            {"level": 2, "preset": 1, "x": 0},
+        ),
+    ],
+    ids=[
+        "writes-the-default",
+        "keeps-a-written-value",
+        "writes-each-absent-default",
+        "returns-what-is-already-canonical",
+        "orders-the-members",
+    ],
+)
+def test_with_defaults_writes_each_absent_member_with_its_default(
+    canonical: Callable[[Mapping[str, JSONValue]], Mapping[str, JSONValue]],
+    configuration: dict[str, JSONValue],
+    expected: dict[str, JSONValue] | None,
+) -> None:
+    """`with_defaults` writes each absent member with the value its absence means, and leaves every written member as written. The members with a default come first, in the order of the defaults. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither. `expected` is None where the configuration is already canonical: it is then returned as it is, which tells the caller that nothing was written."""
+    before = copy.deepcopy(configuration)
+    for given in (configuration, MappingProxyType(configuration)):
+        found = canonical(given)
+        if expected is None:
+            assert found is given
+        else:
+            assert dict(found) == expected
+            assert list(found) == list(expected)
+        assert configuration == before
+
+
+def test_declared_defaults_are_values() -> None:
+    """Two canonical forms built from the same defaults, given in the same order, are equal and hash equal, so two definitions that hold them are the same definition. The order counts because `with_defaults` writes the members in it, so equal forms write a configuration the same way. They survive a pickle, a copy, and `dataclasses.replace`, which keeps the form in step with its new defaults. A canonical form that drops defaults is not one that writes them, and `0` and `False` are two defaults."""
+    assert without_defaults(a=0, b="x") == without_defaults(a=0, b="x")
+    assert hash(without_defaults(a=0, b="x")) == hash(without_defaults(a=0, b="x"))
+    assert without_defaults(a=0) != without_defaults(a=False)
+    assert without_defaults(a=0) != with_defaults(a=0)
+    assert with_defaults(a=1, b=2) != with_defaults(b=2, a=1)
+    assert list(with_defaults(b=2, a=1)({"c": 0, "a": 5})) == ["b", "a", "c"]
+    for canonical in (without_defaults(a=0, b="x"), with_defaults(a=None)):
+        for again in (pickle.loads(pickle.dumps(canonical)), copy.deepcopy(canonical)):
+            assert again == canonical
+            assert hash(again) == hash(canonical)
+    replaced = dataclasses.replace(cast("Any", without_defaults(a=0)), defaults=(("a", 1),))
+    assert replaced == without_defaults(a=1)
+    assert replaced({"a": 1}) == {}
+
+
+@pytest.mark.parametrize("build", [without_defaults, with_defaults])
+def test_error_a_declared_default_that_is_not_a_scalar_is_refused(
+    build: Callable[..., object],
+) -> None:
+    """A default is a string, a number, a boolean or null. Any other value raises `TypeError` where the definition is written, because a default that is a list or an object could be changed after the definition is built. The value checks its own defaults, so `dataclasses.replace` raises the same error."""
+    refused = r"takes a string, a number, a boolean or null for 'a', got \[1\]"
+    with pytest.raises(TypeError, match=refused):
+        build(a=cast("Any", [1]))
+    with pytest.raises(TypeError, match=refused):
+        dataclasses.replace(cast("Any", build(a=0)), defaults=(("a", [1]),))
 
 
 @pytest.mark.parametrize(

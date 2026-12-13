@@ -112,6 +112,27 @@ def test_properties_are_what_the_reading_holds() -> None:
             True,
         ),
         ({"filters": [{"id": "crc32"}]}, {"filters": [{"id": "crc32", "location": "start"}]}, True),
+        (
+            {"dtype": "<f4", "fill_value": 0.1},
+            {"dtype": "<f4", "fill_value": 0.10000000149011612},
+            True,
+        ),
+        (
+            {"dtype": "<f8", "fill_value": 0.1},
+            {"dtype": "<f8", "fill_value": 0.10000000149011612},
+            False,
+        ),
+        ({"dtype": "|S3", "fill_value": "YQ=="}, {"dtype": "|S3", "fill_value": "YQAA"}, True),
+        ({"dtype": "|V1", "fill_value": "QQ=="}, {"dtype": "|V1", "fill_value": "QR=="}, True),
+        ({"dtype": "<U3", "fill_value": "a"}, {"dtype": "<U3", "fill_value": "a\x00"}, True),
+        ({"dtype": "<U2", "fill_value": "ab"}, {"dtype": "<U2", "fill_value": "abc"}, True),
+        ({"dtype": "<U0", "fill_value": ""}, {"dtype": "<U0", "fill_value": "a"}, False),
+        ({"dtype": "<U0", "fill_value": "a"}, {"dtype": "<U0", "fill_value": "ab"}, True),
+        (
+            {"dtype": [["x", "|u1"]], "fill_value": "QQ=="},
+            {"dtype": [["x", "|u1"]], "fill_value": "QR=="},
+            True,
+        ),
         ({"fill_value": 0.0}, {"fill_value": -0.0}, False),
         ({"dtype": "<f4"}, {"dtype": ">f4"}, False),
         ({"compressor": {"id": "zstd", "level": 0}}, {"compressor": {"id": "zstd"}}, True),
@@ -128,6 +149,15 @@ def test_properties_are_what_the_reading_holds() -> None:
         "key-order",
         "numcodecs-default",
         "numcodecs-default-filter",
+        "float32-rounding",
+        "float64-no-rounding",
+        "bytes-padding",
+        "void-base64",
+        "str-padding",
+        "str-cut",
+        "str-zero-size",
+        "str-zero-size-cut",
+        "struct-base64",
         "signed-zero",
         "byte-order",
         "numcodecs-default-omitted",
@@ -140,7 +170,7 @@ def test_properties_are_what_the_reading_holds() -> None:
 def test_models_are_equal_by_what_their_documents_mean(
     left: dict[str, Any], right: dict[str, Any], same: bool
 ) -> None:
-    """Two models are equal when their documents mean the same in their scopes. A typestr with two spellings, a fill value written as an integer or a float, or a codec parameter written or left to its numcodecs default, gives equal models. No `.zattrs` and an empty one give equal models, since both mean no attributes, as in v3. A different byte order or a codec parameter away from its default gives different models. Equal models have equal hashes, and refine each other: read in one scope, `refines` is that equality."""
+    """Two models are equal when their documents mean the same in their scopes. A typestr with two spellings, a fill value written as an integer or a float, two numbers that read as one float of the dtype's width, two base64 spellings of the same bytes, a string or byte string with or without its padding, a string and the part of it that fits the item, or a codec parameter written or left to its numcodecs default, gives equal models. No `.zattrs` and an empty one give equal models, since both mean no attributes, as in v3. A different byte order or a codec parameter away from its default gives different models. Equal models have equal hashes, and refine each other: read in one scope, `refines` is that equality."""
     one, other = ZarrV2ArrayMetadata(_document(left)), ZarrV2ArrayMetadata(_document(right))
     assert (one == other) is same
     assert one.refines(other) is same

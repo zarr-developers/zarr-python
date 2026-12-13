@@ -131,10 +131,10 @@ def test_a_reading_without_problems_builds_the_model_without_reading_again() -> 
 def test_error_a_document_with_a_problem_is_refused_at_construction() -> None:
     """The constructor raises `MetadataValidationError` with every problem, as `from_json` does."""
     with pytest.raises(MetadataValidationError) as raised:
-        ZarrV3ArrayMetadata({**ARRAY, "fill_value": 300, "shape": [-1]})
+        ZarrV3ArrayMetadata({**ARRAY, "dimension_names": 5, "shape": [-1]})
     assert sorted(problem.loc for problem in raised.value.problems) == [
-        ("fill_value",),
-        ("shape",),
+        ("dimension_names",),
+        ("shape", 0),
     ]
 
 
@@ -639,7 +639,7 @@ def test_error_consolidated_metadata_with_a_problem_is_refused_at_the_documents_
     member = {**MEMBER, "metadata": {"a": {**ARRAY, "shape": [-1]}}}
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV3ConsolidatedMetadata(member)
-    assert [problem.loc for problem in raised.value.problems] == [("metadata", "a", "shape")]
+    assert [problem.loc for problem in raised.value.problems] == [("metadata", "a", "shape", 0)]
     reading = read_consolidated_metadata_v3(member)
     assert reading.problems == raised.value.problems
     assert reading.metadata is None

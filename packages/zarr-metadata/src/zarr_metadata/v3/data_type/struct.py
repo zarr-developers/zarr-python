@@ -14,6 +14,7 @@ from zarr_metadata.definition._definition import (
     Nested,
     default_fill_value,
     fill_value_problems,
+    named_fill_value,
     spelled_canonically,
 )
 from zarr_metadata.v3._definition import (
@@ -108,6 +109,33 @@ def _fill_value_canonical(
     return spelled
 
 
+def _fill_value_named(
+    configuration: StructConfiguration, nested: Nested, value: StructFillValue
+) -> dict[str, JSONValue] | UNSET:
+    """Return the fill value with each field's fill value written as that field's type writes its non-finite numbers (`named_fill_value`). `UNSET` when no field's type writes any.
+
+    Entries keep their order. An entry for no field, for a field whose
+    type the reading of the struct does not hold, or that its field's type
+    accepts as written, is kept as written.
+    """
+    written: dict[str, JSONValue] = dict(value)
+    found = False
+    for index, member in enumerate(configuration["fields"]):
+        name = member["name"]
+        field_type = nested.get(("fields", index, "data_type"))
+        if (
+            field_type is None
+            or name not in value
+            or len(fill_value_problems(field_type, value[name])) == 0
+        ):
+            continue
+        named = named_fill_value(field_type, value[name])
+        if named is not UNSET:
+            written[name] = named
+            found = True
+    return written if found else UNSET
+
+
 def _fill_value_default(
     configuration: StructConfiguration, nested: Nested
 ) -> dict[str, JSONValue] | UNSET:
@@ -157,6 +185,7 @@ STRUCT_DATA_TYPE: Final = DataTypeDefinition(
     fill_value_default=_fill_value_default,
     fill_value_rules=_fill_value_rules,
     fill_value_canonical=_fill_value_canonical,
+    fill_value_named=_fill_value_named,
     storage=_storage,
     number_class="non_numeric",
 )

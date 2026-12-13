@@ -18,7 +18,9 @@ import re
 import sys
 import textwrap
 import types
+from collections import UserList
 from collections.abc import Mapping
+from enum import IntEnum, StrEnum
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -53,6 +55,7 @@ from typing_extensions import Doc, ReadOnly, TypeAliasType, TypedDict, is_typedd
 import zarr_metadata.definition
 import zarr_metadata.v2
 import zarr_metadata.v3
+from zarr_metadata._json import JSON_DEPTH
 from zarr_metadata._typed_json import (
     Parsed,
     Parser,
@@ -85,6 +88,14 @@ if TYPE_CHECKING:
 
 Level = NewType("Level", int)
 Width = TypeAliasType("Width", int)
+
+
+class Color(StrEnum):
+    RED = "red"
+
+
+class Size(IntEnum):
+    LARGE = 3
 
 
 class Options(TypedDict, closed=True):
@@ -172,7 +183,7 @@ def _found(parsed: Parsed) -> list[tuple[Loc, str]]:
         (tuple[str | None, ...], ["a", None], ("a", None)),
         (int | str, "a", "a"),
         (Mapping[str, int], {"k": 1}, {"k": 1}),
-        (JSONValue, {"any": [1, None]}, {"any": [1, None]}),
+        (JSONValue, {"any": [1, None]}, {"any": (1, None)}),
         (Level, 5, 5),
         (Width, 5, 5),
     ],
@@ -199,8 +210,59 @@ def test_a_value_of_the_shape_reads_as_itself(
     annotation: object, value: object, parsed: object
 ) -> None:
     # The shapes JSON values take, and no others, each compiled once from its
-    # annotation. An array is returned as a tuple; other values unchanged.
+    # annotation. An array is returned as a tuple, also inside a JSON value;
+    # other values unchanged.
     assert _read(annotation, value) == (parsed, ())
+
+
+@pytest.mark.parametrize(
+    ("annotation", "value", "parsed"),
+    [
+        (str, Color.RED, "red"),
+        (int, Size.LARGE, 3),
+        (Literal["red"], Color.RED, "red"),
+        (Literal[3], Size.LARGE, 3),
+        (tuple[int, ...], UserList([1, 2]), (1, 2)),
+        (tuple[str, int], UserList([Color.RED, Size.LARGE]), ("red", 3)),
+        (str | tuple[str, ...], UserList([Color.RED]), ("red",)),
+        (Mapping[str, int], types.MappingProxyType({"a": Size.LARGE}), {"a": 3}),
+        (JSONValue, {"a": UserList([Color.RED])}, {"a": ("red",)}),
+        (JSONValue, [math.inf], (math.inf,)),
+        (Mapping[str, JSONValue], {"a": math.nan}, {"a": math.nan}),
+        (float, -math.inf, -math.inf),
+    ],
+    ids=[
+        "str-enum",
+        "int-enum",
+        "literal-of-a-str-enum",
+        "literal-of-an-int-enum",
+        "sequence",
+        "fixed-tuple",
+        "union",
+        "mapping-proxy",
+        "json",
+        "non-finite",
+        "non-finite-in-a-mapping",
+        "non-finite-number",
+    ],
+)
+def test_a_value_as_a_document_holds_it_reads_as_its_json(
+    annotation: object, value: object, parsed: object
+) -> None:
+    # A parser refines what it reads: a value that stands for JSON reads as
+    # that JSON. A number need not be finite: whether JSON text may hold it
+    # is for the routines that write it.
+    typed, found = _read(annotation, value)
+    assert found == ()
+    # Compared as JSON text, so that NaN equals itself and a type is checked.
+    assert json.dumps(typed) == json.dumps(parsed)
+    assert type(typed) is type(parsed)
+
+
+def test_error_an_array_past_the_levels_is_refused_where_it_sits() -> None:
+    # Counted from the root: the location says how deep the value already is.
+    deep = parser(tuple[int, ...], no_leaf)([1], (0,) * JSON_DEPTH)
+    assert _found(deep) == [((0,) * JSON_DEPTH, "invalid_value")]
 
 
 @pytest.mark.parametrize(
@@ -218,7 +280,7 @@ def test_a_value_of_the_shape_reads_as_itself(
         (tuple[int, ...], 5, (), "invalid_type"),
         (int | str, 2.5, (), "invalid_type"),
         (Mapping[str, int], {"k": "v"}, ("k",), "invalid_type"),
-        (JSONValue, {"k": object()}, (), "invalid_type"),
+        (JSONValue, {"k": object()}, ("k",), "invalid_type"),
         (
             Blosc | Gzip,
             {"name": "gzip", "configuration": {"level": "x"}},
@@ -272,7 +334,7 @@ def test_error_a_value_of_another_shape_is_located(
             {"level": 1, "more": "two"},
             [(("more",), "invalid_type")],
         ),
-        (Open, {"level": 1, "more": [2]}, {"level": 1, "more": [2]}, []),
+        (Open, {"level": 1, "more": [2]}, {"level": 1, "more": (2,)}, []),
         (Small | Large, {"x": 1, "y": 2}, {"x": 1, "y": 2}, []),
         (Small | Large, {"x": 1, "z": 2}, {"x": 1}, [(("z",), "unknown_key")]),
         (Option1 | Option2, {"two": [1]}, {"two": (1,)}, []),
@@ -1831,15 +1893,11 @@ def test_error_check_names_what_no_parser_reads() -> None:
 @pytest.mark.parametrize(
     ("value", "loc", "kind"),
     [
-        ({"level": math.nan}, ("level",), "invalid_value"),
-        ({"level": 1, "note": math.inf}, ("note",), "invalid_value"),
         ({"level": 1, 2: 3}, (), "invalid_type"),
         ({"level": 1, "note": {1}}, ("note",), "invalid_type"),
-        ({"level": 1, "note": [{3: 1}]}, ("note", 0), "invalid_type"),
+        ({"level": 1, "note": {"a": [{3: 1}]}}, ("note",), "invalid_type"),
     ],
     ids=[
-        "nan",
-        "infinity",
         "a-key-that-is-not-a-string",
         "a-set",
         "nested-key-that-is-not-a-string",
@@ -1848,10 +1906,33 @@ def test_error_check_names_what_no_parser_reads() -> None:
 def test_error_check_locates_a_value_that_is_not_json(
     value: dict[object, object], loc: Loc, kind: str
 ) -> None:
-    # Rejected before any TypedDict is checked: `check` compares only JSON values.
+    # Each value is refined where the TypedDict reads it: a part that is not
+    # JSON is reported where it sits, and a member of the wrong type is
+    # reported once, whatever it holds.
     typed, problems = check(value, Options)
     assert typed is None
     assert [(problem.loc, problem.kind) for problem in problems] == [(loc, kind)]
+
+
+@pytest.mark.parametrize(
+    ("junk", "kind"),
+    [
+        (object(), "invalid_type"),
+        (b"x", "invalid_type"),
+        ({1: 2}, "invalid_type"),
+    ],
+    ids=["object", "bytes", "non-string-key"],
+)
+def test_error_check_refuses_a_value_that_is_not_json_under_an_undeclared_key(
+    junk: object, kind: str
+) -> None:
+    # The key is reported and left out, and what it holds is still checked.
+    typed, problems = check({"level": 1, "junk": junk}, Options)
+    assert typed is None
+    assert [(problem.loc, problem.kind) for problem in problems] == [
+        (("junk",), "unknown_key"),
+        (("junk",), kind),
+    ]
 
 
 def test_error_check_refuses_null() -> None:
