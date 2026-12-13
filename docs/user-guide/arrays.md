@@ -558,9 +558,11 @@ or the square bracket operator. Remove repeated indices if the result matters.
 
 ### Block indexing
 
-Zarr also supports block indexing, which allows selections of whole chunks based on their
-logical indices along each dimension of an array. For example, this allows selecting
-a subset of chunk aligned rows and/or columns from a 2-dimensional array. E.g.:
+Block indexing selects data by block coordinates along each dimension. On an
+unsharded array, each block is a chunk. On a [sharded array](#sharding), each
+block is a shard. This applies to both reads and writes.
+
+The following unsharded array has a chunk shape of `(3, 3)`.
 
 ```python exec="true" session="arrays" source="above"
 data = np.arange(100).reshape(10, 10)
@@ -620,6 +622,21 @@ Any combination of integer and slice can be used for block indexing:
 ```python exec="true" session="arrays" source="above" result="ansi"
 print(z.blocks[2, 1:3])
 ```
+
+Now store the same 10 by 10 array with a chunk shape of `(2, 2)` and a shard
+shape of `(4, 4)`. Each dimension has five chunks but only three shards, so
+the nonnegative block indices run from 0 to 2. The last block along each
+dimension stops at the array boundary.
+
+```python exec="true" session="arrays" source="above" result="ansi"
+sharded = zarr.create_array({}, data=data, chunks=(2, 2), shards=(4, 4))
+print(sharded.get_block_selection((0, 1)))
+print(sharded.blocks[0, 2])
+```
+
+These selections correspond to `sharded[:4, 4:8]` and `sharded[:4, 8:10]`.
+Use ordinary slicing to read a single chunk. For example, `sharded[:2, 4:6]`
+returns the top-left chunk of shard `(0, 1)`.
 
 ## Sharding
 
