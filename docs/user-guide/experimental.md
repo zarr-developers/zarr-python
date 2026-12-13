@@ -75,7 +75,8 @@ zarr.config.set(
 
 ### Threading
 
-By default the synchronous pipeline runs fully threaded i.e., `os.cpu_count()`.
+By default, the synchronous pipeline sizes its thread pool using `os.process_cpu_count()` on Python 3.13 and later,
+or `os.cpu_count()` on Python 3.12. If the count is unavailable, it uses one worker.
 For memory-backed workflows, you may find that setting `max_workers` to 1 helps (since requests for data from the store are GIL-locked, unlike, say, file-backed i/o).
 
 ```python exec="true" session="experimental-fused" source="above"
@@ -88,7 +89,7 @@ zarr.config.set({"codec_pipeline.max_workers": 8})
 zarr.config.set({"codec_pipeline.max_workers": None})
 ```
 
-On many-core nodes a pool sized to `cpu_count` can oversubscribe workloads that already parallelize at a higher level (e.g. Dask).
+On many-core nodes the default pool can oversubscribe workloads that already parallelize at a higher level (e.g. Dask).
 `codec_pipeline.max_workers` only affects `FusedCodecPipeline`; the default `BatchedCodecPipeline` ignores it.
 
 ## `CacheStore`
