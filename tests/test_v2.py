@@ -424,14 +424,11 @@ def test_pickle_codec_read_enabled_via_config() -> None:
 
 @ignore_pickle_deprecation
 @pytest.mark.usefixtures("allow_numcodecs_unpickle")
-@pytest.mark.parametrize(("env_value", "allowed"), [("True", True), ("false", False)])
+@pytest.mark.parametrize(("env_value", "allowed"), [("True", True), ("False", False)])
 def test_pickle_codec_read_enabled_via_env_var(
     monkeypatch: pytest.MonkeyPatch, env_value: str, allowed: bool
 ) -> None:
-    """
-    The opt-in can be set with an environment variable. Only a value that parses to ``True``
-    enables it: donfig keeps ``false`` as a (truthy) string, which must not enable it.
-    """
+    """The opt-in can be set with an environment variable that parses to a bool."""
     arr = _pickle_compressed_array()
     monkeypatch.setenv("ZARR_ARRAY__ALLOW_UNSAFE_PICKLE_DECODE", env_value)
     config.refresh()
@@ -440,6 +437,31 @@ def test_pickle_codec_read_enabled_via_env_var(
     else:
         with pytest.raises(PickleCodecDisabledError):
             arr[:]
+
+
+@ignore_pickle_deprecation
+@pytest.mark.usefixtures("allow_numcodecs_unpickle")
+def test_pickle_codec_read_with_non_bool_config_value_raises() -> None:
+    """
+    `config.set` does not validate values, so the opt-in must be the bool `True`: a truthy
+    string such as `"true"` does not enable the pickle codec.
+    """
+    arr = _pickle_compressed_array()
+    with (
+        config.set({"array.allow_unsafe_pickle_decode": "true"}),
+        pytest.raises(PickleCodecDisabledError),
+    ):
+        arr[:]
+
+
+def test_pickle_codec_env_var_that_is_not_a_bool_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    An environment value that does not parse to a bool is rejected when the configuration is
+    read, rather than being kept as a string. `false` parses to the string `"false"`.
+    """
+    monkeypatch.setenv("ZARR_ARRAY__ALLOW_UNSAFE_PICKLE_DECODE", "false")
+    with pytest.raises(ValueError, match=r"'array\.allow_unsafe_pickle_decode': expected bool"):
+        config.refresh()
 
 
 def test_pickle_opt_in_does_not_affect_other_codecs() -> None:
