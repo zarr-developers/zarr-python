@@ -266,8 +266,9 @@ class FsspecStore(Store):
         except ValueError:
             # Not a protocol name: fsspec reads a chain head like this as a local path.
             fs_class = None
-        # Only async-capable fsspec filesystems accept asynchronous=True; sync
-        # filesystems (e.g., ssh/sftp) reject it and are wrapped by _make_async below.
+        # Pass asynchronous=True only to an async filesystem class. Sync filesystems
+        # don't need it, and some (e.g., sftp, which hands it to paramiko) reject it;
+        # _make_async below wraps them instead.
         if getattr(fs_class, "async_impl", False):
             opts.setdefault("asynchronous", True)
 
