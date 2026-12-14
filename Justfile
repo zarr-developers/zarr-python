@@ -164,6 +164,10 @@ zarr-metadata *args:
 zarr-indexing *args:
     just --justfile packages/zarr-indexing/justfile "$@"
 
+# Run a zarr-storage recipe, or list its recipes with no arguments
+zarr-storage *args:
+    just --justfile packages/zarr-storage/justfile "$@"
+
 # Run a zarr-http-server recipe, or list its recipes with no arguments
 zarr-http-server *args:
     just --justfile packages/zarr-http-server/justfile "$@"

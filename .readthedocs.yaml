@@ -27,7 +27,7 @@ build:
         if [ "$READTHEDOCS_VERSION_TYPE" = "external" ];
         then
           git fetch --quiet --unshallow origin main pull/$READTHEDOCS_VERSION_NAME/head || true;
-          if git diff --quiet origin/main...HEAD -- :!packages/zarr-metadata :!packages/zarr-indexing :!packages/zarr-http-server;
+          if git diff --quiet origin/main...HEAD -- :!packages/zarr-metadata :!packages/zarr-indexing :!packages/zarr-storage :!packages/zarr-http-server;
           then
             exit 183;
           fi
