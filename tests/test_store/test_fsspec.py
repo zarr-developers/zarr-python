@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import pathlib
 import re
 import threading
 import warnings
@@ -24,7 +25,6 @@ from zarr.storage._fsspec import _make_async
 from zarr.testing.store import StoreTests
 
 if TYPE_CHECKING:
-    import pathlib
     from collections.abc import Generator
     from pathlib import Path
 
@@ -817,6 +817,8 @@ def registered_test_filesystems(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(fsspec_registry._registry, ASYNC_PROTOCOL, _AsyncFS)
 
 
+LocalFileSystem = fsspec.get_filesystem_class("file")
+
 requires_async_wrapper = pytest.mark.skipif(
     parse_version(fsspec.__version__) < parse_version("2024.12.0"),
     reason="No AsyncFileSystemWrapper",
@@ -848,6 +850,27 @@ requires_async_wrapper = pytest.mark.skipif(
             id="sync-protocol-option",
             marks=requires_async_wrapper,
         ),
+        pytest.param(
+            f"{SYNC_PROTOCOL}::memory://bucket/data.zarr",
+            {"protocol": ASYNC_PROTOCOL},
+            _SyncStrictFS,
+            id="sync-chained-protocol-option",
+            marks=requires_async_wrapper,
+        ),
+        pytest.param(
+            "a::memory://bucket/data.zarr",
+            {},
+            LocalFileSystem,
+            id="chain-head-is-path",
+            marks=requires_async_wrapper,
+        ),
+        pytest.param(
+            pathlib.Path("bucket/data.zarr"),
+            {},
+            LocalFileSystem,
+            id="path-object",
+            marks=requires_async_wrapper,
+        ),
         pytest.param(f"{ASYNC_PROTOCOL}://bucket/data.zarr", {}, _AsyncFS, id="async-url"),
         pytest.param(
             f"{ASYNC_PROTOCOL}::memory://bucket/data.zarr", {}, _AsyncFS, id="async-chained"
@@ -858,7 +881,7 @@ requires_async_wrapper = pytest.mark.skipif(
     ],
 )
 def test_from_url_asynchronous(
-    url: str, storage_options: dict[str, Any], fs_type: type[Any]
+    url: str | pathlib.Path, storage_options: dict[str, Any], fs_type: type[Any]
 ) -> None:
     """
     `from_url` passes `asynchronous=True` only to an async filesystem, and wraps a sync one.
@@ -866,7 +889,8 @@ def test_from_url_asynchronous(
     Regression test for https://github.com/zarr-developers/zarr-python/issues/3576.
     """
     given = dict(storage_options)
-    store = FsspecStore.from_url(url, storage_options=storage_options)
+    # `from_url` is typed for `str`, but has always accepted a path object too.
+    store = FsspecStore.from_url(url, storage_options=storage_options)  # type: ignore[arg-type]
     assert storage_options == given
     assert store.fs.asynchronous
     # A wrapped sync filesystem is the wrapper's `sync_fs`.
