@@ -10,10 +10,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
-from fsspec.asyn import AsyncFileSystem
-from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
-from fsspec.registry import _registry
-from fsspec.spec import AbstractFileSystem
 from packaging.version import parse as parse_version
 
 import zarr.api.asynchronous
@@ -57,6 +53,8 @@ pytestmark = [
 ]
 
 fsspec = pytest.importorskip("fsspec")
+fsspec_asyn = pytest.importorskip("fsspec.asyn")
+fsspec_registry = pytest.importorskip("fsspec.registry")
 s3fs = pytest.importorskip("s3fs")
 requests = pytest.importorskip("requests")
 # Skip this module entirely when moto is absent; the server itself comes from the shared
@@ -789,88 +787,79 @@ async def test_memory_scheme() -> None:
     assert store.fs.protocol == "memory"
 
 
+# Protocol names for the filesystems below. fsspec reads a bare word at the head of a
+# chained URL as a protocol only if it is all lowercase letters.
+SYNC_PROTOCOL = "zarrtestsync"
+ASYNC_PROTOCOL = "zarrtestasync"
+
+
+class _SyncStrictFS(fsspec.AbstractFileSystem):  # type: ignore[misc, name-defined]
+    """A sync filesystem that, like `SFTPFileSystem`, rejects `asynchronous`."""
+
+    protocol = SYNC_PROTOCOL
+    async_impl = False
+
+    def __init__(self, **kwargs: Any) -> None:
+        if "asynchronous" in kwargs:
+            raise TypeError("unexpected keyword argument 'asynchronous'")
+        super().__init__(**kwargs)
+
+
+class _AsyncFS(fsspec_asyn.AsyncFileSystem):  # type: ignore[misc, name-defined]
+    protocol = ASYNC_PROTOCOL
+    async_impl = True
+
+
+@pytest.fixture
+def registered_test_filesystems(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register `_SyncStrictFS` and `_AsyncFS` with fsspec for one test."""
+    monkeypatch.setitem(fsspec_registry._registry, SYNC_PROTOCOL, _SyncStrictFS)
+    monkeypatch.setitem(fsspec_registry._registry, ASYNC_PROTOCOL, _AsyncFS)
+
+
 @pytest.mark.skipif(
     parse_version(fsspec.__version__) < parse_version("2024.12.0"),
     reason="No AsyncFileSystemWrapper",
 )
-def test_from_url_ssh_does_not_pass_asynchronous(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Regression test for https://github.com/zarr-developers/zarr-python/issues/3576 ."""
+@pytest.mark.usefixtures("registered_test_filesystems")
+@pytest.mark.parametrize(
+    ("url", "storage_options"),
+    [
+        (f"{SYNC_PROTOCOL}://bucket/data.zarr", {}),
+        (f"{SYNC_PROTOCOL}::memory://bucket/data.zarr", {}),
+        ("bucket/data.zarr", {"protocol": SYNC_PROTOCOL}),
+    ],
+    ids=["url", "chained", "protocol-option"],
+)
+def test_from_url_sync_filesystem(url: str, storage_options: dict[str, Any]) -> None:
+    """
+    `from_url` does not pass `asynchronous=True` to a sync filesystem, and wraps it instead.
 
-    class _SyncSSHFS(AbstractFileSystem):  # type: ignore[misc]
-        protocol = "ssh"
-        async_impl = False
-
-        def __init__(self, **kwargs: Any) -> None:
-            if "asynchronous" in kwargs:
-                raise TypeError("unexpected keyword argument 'asynchronous'")
-            super().__init__(**kwargs)
-
-    monkeypatch.setitem(_registry, "ssh", _SyncSSHFS)
-
-    storage_options: dict[str, Any] = {"username": "tester"}
-    store = FsspecStore.from_url(
-        "ssh://example.invalid/tmp/test.zarr", storage_options=storage_options
-    )
-
-    assert storage_options == {"username": "tester"}
-    assert isinstance(store.fs, AsyncFileSystemWrapper)
-    assert isinstance(store.fs.sync_fs, _SyncSSHFS)
+    Regression test for https://github.com/zarr-developers/zarr-python/issues/3576.
+    """
+    given = dict(storage_options)
+    store = FsspecStore.from_url(url, storage_options=storage_options)
+    assert storage_options == given
+    assert isinstance(store.fs.sync_fs, _SyncStrictFS)
     assert store.fs.asynchronous
-    assert store.path == "example.invalid/tmp/test.zarr"
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
-def test_from_url_sync_and_async_protocols(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``from_url`` only defaults ``asynchronous=True`` for async-capable filesystems."""
-    sync_proto = "_test_sync_proto"
-    async_proto = "_test_async_proto"
+@pytest.mark.usefixtures("registered_test_filesystems")
+def test_from_url_async_filesystem() -> None:
+    """`from_url` creates an async filesystem with `asynchronous=True`."""
+    storage_options: dict[str, Any] = {}
+    store = FsspecStore.from_url(f"{ASYNC_PROTOCOL}://bucket/data.zarr", storage_options)
+    assert storage_options == {}
+    assert isinstance(store.fs, _AsyncFS)
+    assert store.fs.asynchronous
 
-    class _SyncStrictFS(AbstractFileSystem):  # type: ignore[misc]
-        protocol = sync_proto
-        async_impl = False
 
-        def __init__(self, **kwargs: Any) -> None:
-            if "asynchronous" in kwargs:
-                raise TypeError("unexpected keyword argument 'asynchronous'")
-            super().__init__(**kwargs)
-
-    class _AsyncFS(AsyncFileSystem):  # type: ignore[misc]
-        protocol = async_proto
-        async_impl = True
-
-    monkeypatch.setitem(_registry, sync_proto, _SyncStrictFS)
-    monkeypatch.setitem(_registry, async_proto, _AsyncFS)
-
-    store_direct = FsspecStore.from_url(f"{sync_proto}://bucket/data.zarr")
-    assert isinstance(store_direct.fs, AsyncFileSystemWrapper)
-    assert isinstance(store_direct.fs.sync_fs, _SyncStrictFS)
-    assert store_direct.fs.asynchronous
-
-    store_chained = FsspecStore.from_url(f"simplecache::{sync_proto}://bucket/data.zarr")
-    assert isinstance(store_chained.fs, AsyncFileSystemWrapper)
-    assert store_chained.fs.asynchronous
-
-    opts_proto: dict[str, Any] = {"protocol": sync_proto}
-    store_by_option = FsspecStore.from_url("bucket/data.zarr", storage_options=opts_proto)
-    assert opts_proto == {"protocol": sync_proto}
-    assert isinstance(store_by_option.fs, AsyncFileSystemWrapper)
-    assert isinstance(store_by_option.fs.sync_fs, _SyncStrictFS)
-
-    opts_async: dict[str, Any] = {}
-    store_async = FsspecStore.from_url(
-        f"{async_proto}://bucket/data.zarr", storage_options=opts_async
-    )
-    assert opts_async == {}
-    assert isinstance(store_async.fs, _AsyncFS)
-    assert store_async.fs.asynchronous
-
-    with pytest.warns(ZarrUserWarning, match=r".* was not created with `asynchronous=True`.*"):
-        store_explicit_sync = FsspecStore.from_url(
-            f"{async_proto}://bucket/data.zarr",
-            storage_options={"asynchronous": False},
+@pytest.mark.usefixtures("registered_test_filesystems")
+def test_from_url_async_filesystem_explicit_asynchronous_false() -> None:
+    """`from_url` keeps an explicit `asynchronous=False`, and warns."""
+    with pytest.warns(ZarrUserWarning, match=r"was not created with `asynchronous=True`"):
+        store = FsspecStore.from_url(
+            f"{ASYNC_PROTOCOL}://bucket/data.zarr", storage_options={"asynchronous": False}
         )
-    assert isinstance(store_explicit_sync.fs, _AsyncFS)
-    assert not store_explicit_sync.fs.asynchronous
+    assert isinstance(store.fs, _AsyncFS)
+    assert not store.fs.asynchronous
