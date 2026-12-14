@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -14,6 +15,7 @@ import zarr
 from zarr.codecs import BytesCodec, CastValue, GzipCodec, TransposeCodec
 from zarr.core.array import _get_chunk_spec
 from zarr.core.buffer.core import default_buffer_prototype
+from zarr.core.buffer.cpu import NDBuffer as CPUNDBuffer
 from zarr.core.codec_pipeline import codecs_from_list
 from zarr.core.config import config as zarr_config
 from zarr.core.indexing import BasicIndexer
@@ -108,6 +110,53 @@ async def test_read_returns_get_results(
     assert len(results) == len(expected_statuses)
     for result, expected_status in zip(results, expected_statuses, strict=True):
         assert result["status"] == expected_status
+
+
+@pytest.mark.parametrize("sharded", [False, True], ids=["chunked", "sharded"])
+def test_async_read_scatter_off_event_loop(
+    pipeline_class: str, sharded: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The async read paths copy decoded chunks into the output off the event loop.
+
+    Every sync-API call shares one event loop, so a copy on the loop thread
+    serializes concurrent readers.
+    """
+    # the fused pipeline reads in a worker thread when the store has sync IO,
+    # so turn that off to exercise its async paths
+    monkeypatch.setattr("zarr.abc.store._store_supports_sync_io", lambda store: False)
+    # copies this small normally stay on the loop
+    monkeypatch.setattr("zarr.core.chunk_utils._SCATTER_IN_THREAD_MIN_BYTES", 0)
+
+    arr = zarr.create_array(
+        MemoryStore(),
+        shape=(8, 8),
+        chunks=(2, 2) if sharded else (4, 4),
+        shards=(4, 4) if sharded else None,
+        dtype="int64",
+        fill_value=-1,
+    )
+    data = np.arange(64, dtype="int64").reshape(8, 8)
+    arr[:4] = data[:4]
+    expected = data.copy()
+    expected[4:] = -1
+
+    copies_on_loop: list[bool] = []
+    real_setitem = CPUNDBuffer.__setitem__
+
+    def traced_setitem(self: CPUNDBuffer, key: Any, value: Any) -> None:
+        try:
+            asyncio.get_running_loop()
+            copies_on_loop.append(True)
+        except RuntimeError:
+            copies_on_loop.append(False)
+        real_setitem(self, key, value)
+
+    monkeypatch.setattr(CPUNDBuffer, "__setitem__", traced_setitem)
+
+    np.testing.assert_array_equal(arr[:], expected)
+    np.testing.assert_array_equal(arr[1:7, 3], expected[1:7, 3])
+    assert copies_on_loop
+    assert not any(copies_on_loop)
 
 
 # ---------------------------------------------------------------------------

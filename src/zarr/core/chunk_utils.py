@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -7,7 +9,7 @@ from zarr.abc.codec import GetResult, SupportsSyncCodec, _codec_supports_sync
 from zarr.core.indexing import is_scalar
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from zarr.abc.codec import Codec
     from zarr.core.array_spec import ArraySpec
@@ -110,6 +112,57 @@ def scatter_chunk(
         selected = selected.squeeze(axis=drop_axes)
     out[out_selection] = selected
     return GetResult(status="present")
+
+
+# A thread hop costs about as much as copying 1-2 MiB, and a smaller copy does
+# not hold the event loop long enough to slow down other readers.
+_SCATTER_IN_THREAD_MIN_BYTES = 1 << 20  # 1 MiB
+
+
+async def scatter_chunks(
+    chunks: Sequence[tuple[NDBuffer | None, ArraySpec, SelectorTuple | None, SelectorTuple]],
+    out: NDBuffer,
+    *,
+    drop_axes: tuple[int, ...],
+) -> tuple[GetResult, ...]:
+    """Scatter a batch of decoded chunks into ``out``, off the event loop if large.
+
+    Each item is ``(chunk_array, chunk_spec, chunk_selection, out_selection)``.
+    ``chunk_selection`` is applied to ``chunk_array`` before scattering;
+    ``None`` means the array is already the selected region (partial decode).
+
+    The copy into ``out`` can be as large as the chunk. Every synchronous API
+    call shares one event loop, so doing it on the loop serializes the copies
+    of all concurrent readers. The output selections of a read do not
+    overlap, so batches can scatter into ``out`` from different threads.
+    Batches below `_SCATTER_IN_THREAD_MIN_BYTES` are copied on the loop.
+    """
+
+    def _scatter_all() -> tuple[GetResult, ...]:
+        results: list[GetResult] = []
+        for chunk_array, chunk_spec, chunk_selection, out_selection in chunks:
+            selected = chunk_array
+            if chunk_array is not None and chunk_selection is not None:
+                selected = chunk_array[chunk_selection]
+            results.append(
+                scatter_chunk(
+                    selected,
+                    out,
+                    chunk_spec=chunk_spec,
+                    out_selection=out_selection,
+                    drop_axes=drop_axes,
+                )
+            )
+        return tuple(results)
+
+    # upper bound: a present chunk is copied at most whole, a missing one is filled
+    nbytes = out.dtype.itemsize * sum(
+        math.prod(chunk_spec.shape if chunk_array is None else chunk_array.shape)
+        for chunk_array, chunk_spec, *_ in chunks
+    )
+    if nbytes < _SCATTER_IN_THREAD_MIN_BYTES:
+        return _scatter_all()
+    return await asyncio.to_thread(_scatter_all)
 
 
 def _merge_chunk_array(
