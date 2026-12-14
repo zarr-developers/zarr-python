@@ -787,8 +787,8 @@ async def test_memory_scheme() -> None:
     assert store.fs.protocol == "memory"
 
 
-# Protocol names for the filesystems below. fsspec reads a bare word at the head of a
-# chained URL as a protocol only if it is all lowercase letters.
+# Protocol names for the filesystems below. fsspec reads a word at the head of a chained
+# URL as a protocol only if it is a built-in protocol name or all lowercase letters.
 SYNC_PROTOCOL = "zarrtestsync"
 ASYNC_PROTOCOL = "zarrtestasync"
 
@@ -817,41 +817,60 @@ def registered_test_filesystems(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(fsspec_registry._registry, ASYNC_PROTOCOL, _AsyncFS)
 
 
-@pytest.mark.skipif(
+requires_async_wrapper = pytest.mark.skipif(
     parse_version(fsspec.__version__) < parse_version("2024.12.0"),
     reason="No AsyncFileSystemWrapper",
 )
+
+
 @pytest.mark.usefixtures("registered_test_filesystems")
 @pytest.mark.parametrize(
-    ("url", "storage_options"),
+    ("url", "storage_options", "fs_type"),
     [
-        (f"{SYNC_PROTOCOL}://bucket/data.zarr", {}),
-        (f"{SYNC_PROTOCOL}::memory://bucket/data.zarr", {}),
-        ("bucket/data.zarr", {"protocol": SYNC_PROTOCOL}),
+        pytest.param(
+            f"{SYNC_PROTOCOL}://bucket/data.zarr",
+            {},
+            _SyncStrictFS,
+            id="sync-url",
+            marks=requires_async_wrapper,
+        ),
+        pytest.param(
+            f"{SYNC_PROTOCOL}::memory://bucket/data.zarr",
+            {},
+            _SyncStrictFS,
+            id="sync-chained",
+            marks=requires_async_wrapper,
+        ),
+        pytest.param(
+            "bucket/data.zarr",
+            {"protocol": SYNC_PROTOCOL},
+            _SyncStrictFS,
+            id="sync-protocol-option",
+            marks=requires_async_wrapper,
+        ),
+        pytest.param(f"{ASYNC_PROTOCOL}://bucket/data.zarr", {}, _AsyncFS, id="async-url"),
+        pytest.param(
+            f"{ASYNC_PROTOCOL}::memory://bucket/data.zarr", {}, _AsyncFS, id="async-chained"
+        ),
+        pytest.param(
+            "bucket/data.zarr", {"protocol": ASYNC_PROTOCOL}, _AsyncFS, id="async-protocol-option"
+        ),
     ],
-    ids=["url", "chained", "protocol-option"],
 )
-def test_from_url_sync_filesystem(url: str, storage_options: dict[str, Any]) -> None:
+def test_from_url_asynchronous(
+    url: str, storage_options: dict[str, Any], fs_type: type[Any]
+) -> None:
     """
-    `from_url` does not pass `asynchronous=True` to a sync filesystem, and wraps it instead.
+    `from_url` passes `asynchronous=True` only to an async filesystem, and wraps a sync one.
 
     Regression test for https://github.com/zarr-developers/zarr-python/issues/3576.
     """
     given = dict(storage_options)
     store = FsspecStore.from_url(url, storage_options=storage_options)
     assert storage_options == given
-    assert isinstance(store.fs.sync_fs, _SyncStrictFS)
     assert store.fs.asynchronous
-
-
-@pytest.mark.usefixtures("registered_test_filesystems")
-def test_from_url_async_filesystem() -> None:
-    """`from_url` creates an async filesystem with `asynchronous=True`."""
-    storage_options: dict[str, Any] = {}
-    store = FsspecStore.from_url(f"{ASYNC_PROTOCOL}://bucket/data.zarr", storage_options)
-    assert storage_options == {}
-    assert isinstance(store.fs, _AsyncFS)
-    assert store.fs.asynchronous
+    # A wrapped sync filesystem is the wrapper's `sync_fs`.
+    assert isinstance(getattr(store.fs, "sync_fs", store.fs), fs_type)
 
 
 @pytest.mark.usefixtures("registered_test_filesystems")

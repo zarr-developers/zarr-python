@@ -250,16 +250,25 @@ class FsspecStore(Store):
 
         from fsspec.core import split_protocol
         from fsspec.registry import get_filesystem_class
+        from fsspec.utils import stringify_path
 
+        url = stringify_path(url)
         opts = dict(storage_options) if storage_options else {}
+        # Find the class of the filesystem that `url_to_fs` passes `asynchronous` to:
+        # the outermost one in a chained URL.
         if "::" in url:
             head = url.split("::", 1)[0]
             protocol = split_protocol(head)[0] or head
         else:
             protocol = opts.get("protocol") or split_protocol(url)[0] or "file"
+        try:
+            fs_class = get_filesystem_class(protocol)
+        except ValueError:
+            # Not a protocol name: fsspec reads a chain head like this as a local path.
+            fs_class = None
         # Only async-capable fsspec filesystems accept asynchronous=True; sync
         # filesystems (e.g., ssh/sftp) reject it and are wrapped by _make_async below.
-        if getattr(get_filesystem_class(protocol), "async_impl", False):
+        if getattr(fs_class, "async_impl", False):
             opts.setdefault("asynchronous", True)
 
         fs, path = url_to_fs(url, **opts)
