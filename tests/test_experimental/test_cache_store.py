@@ -251,6 +251,35 @@ class TestCacheStore:
         assert not await cached._cache.exists("database/chunk")
         assert ("database/chunk", byte_range) in cached._state.cache_order
 
+    async def test_delete_releases_size_budget(self) -> None:
+        cached = CacheStore(MemoryStore(), cache_store=MemoryStore(), max_size=100)
+        await cached.set("a", CPUBuffer.from_bytes(b"x" * 60))
+        assert cached.cache_info()["current_size"] == 60
+
+        await cached.delete("a")
+        assert cached.cache_info()["current_size"] == 0
+
+        # The freed space is usable without evicting anything.
+        await cached.set("b", CPUBuffer.from_bytes(b"x" * 60))
+        await cached.set("c", CPUBuffer.from_bytes(b"x" * 30))
+        assert cached.cache_info()["current_size"] == 90
+        assert cached.cache_stats()["evictions"] == 0
+        assert await cached._cache.exists("b")
+
+    async def test_set_without_caching_releases_size_budget(self) -> None:
+        cached = CacheStore(
+            MemoryStore(), cache_store=MemoryStore(), max_size=100, cache_set_data=False
+        )
+        proto = default_buffer_prototype()
+        await cached._store.set("a", CPUBuffer.from_bytes(b"x" * 60))
+        await cached.get("a", proto)
+        assert cached.cache_info()["current_size"] == 60
+
+        # Overwriting drops the cached copy, so its size is no longer counted.
+        await cached.set("a", CPUBuffer.from_bytes(b"y" * 60))
+        assert not await cached._cache.exists("a")
+        assert cached.cache_info()["current_size"] == 0
+
     async def test_delete_dir_empty_invalidates_both_caches(self) -> None:
         source = MemoryStore()
         cached = CacheStore(source, cache_store=MemoryStore())
