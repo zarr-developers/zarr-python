@@ -37,6 +37,9 @@ def is_zarr_v3_node_type(value: object) -> TypeIs[ZarrV3NodeType]:
 ZarrV3ExtensionField: TypeAlias = JSONValue
 """The JSON value of an unknown top-level v3 metadata field.
 
+A field nothing in scope claims is not interpreted. A definition that
+claims the field decides what it holds.
+
 An object carrying the literal member `must_understand: false` may be ignored.
 Every other JSON shape implicitly requires understanding; recognition itself
 belongs to the reader rather than this structural type.

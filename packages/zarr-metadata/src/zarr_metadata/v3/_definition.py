@@ -36,7 +36,6 @@ from zarr_metadata._json import (
     is_object,
     is_tuple,
     refine_json,
-    refine_user_data,
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
@@ -204,6 +203,14 @@ class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
     different values. It receives the same arguments as the rules. A data
     type that does not declare it has one spelling per value: the value as
     written.
+
+    `fill_value_named` writes each non-finite number in a fill value of
+    that shape as the type writes it, such as a float's `NaN` as `"NaN"`,
+    and returns `UNSET` when there is none. It receives the same arguments
+    as the rules. The repair readers use it, for a fill value the rules
+    refuse, to undo a writer that wrote such a number as a bare
+    token. A data type that does not declare it
+    gives a non-finite number no other spelling.
 
     `storage` declares how the values are stored: in single bytes, in
     several bytes at a time, or each value in as many bytes as it needs.
@@ -430,22 +437,28 @@ class ArrayCodecDefinition(CodecDefinition[C]):
     `chunk_canonical` can: it receives the configuration, the nested
     declarations as the scope read them, and the chunk, and returns the
     simplest configuration that means the same for that chunk. It is
-    called only for a codec that the chunk rules found no problem with.
+    called only for a codec that the chunk rules found no problem with,
+    and that holds no refused declaration at any depth.
     It simplifies only the codec's own members, and it must keep each
-    nested declaration as it is, because each codec of a pipeline the
-    codec contains is simplified for the chunk it receives in turn. What
-    does not depend on the chunk is left to `canonical`, which simplifies
-    the result as it simplifies any configuration. A chunk rule checks
-    only the parts of a chunk that are known, and `chunk_canonical`
-    simplifies only by them: a chunk with nothing known about it,
+    nested declaration as it is given, because each codec of a pipeline
+    the codec contains is simplified for the chunk it receives first.
+    What does not depend on the chunk is left to `canonical`:
+    `chunk_canonical` receives the configuration as `canonical` spells
+    it, with each nested declaration in its simplest spelling, and
+    `canonical` simplifies the result as it simplifies any
+    configuration. The result must be the simplest spelling, so
+    `chunk_canonical` must change nothing when it is asked about its own
+    result as `canonical` spells it. A chunk rule checks only the parts
+    of a chunk that are known, and `chunk_canonical` simplifies only by
+    them: a chunk with nothing known about it,
     `Chunk()`, leaves every configuration as it is. `codec_for_chunk`
-    returns the codec of a `Stage` in that spelling.
+    writes the codec of a `Stage` in that spelling.
     """
 
     chunk_rules: Callable[[C, Nested, Chunk], Iterable[ValidationProblem]] = no_rules
     """The spec violations for this codec with a given input chunk, located in the configuration. A problem at `()` is about the codec as a whole, such as an input it cannot encode, and is reported at the codec."""
     chunk_canonical: Callable[[C, Nested, Chunk], C] = unchanged_for_chunk
-    """A configuration the chunk rules allow for a given input chunk, in the simplest spelling that means the same for that chunk."""
+    """A configuration the chunk rules allow for a given input chunk, as `canonical` spells it, in the simplest spelling that means the same for that chunk."""
     pipelines: Callable[[C, Nested, Chunk], Mapping[str, Chunk]] = no_pipelines
     """The chunk each contained pipeline receives, keyed by the configuration member that holds the pipeline."""
 
@@ -520,12 +533,6 @@ class ExtraFieldDefinition(Definition[C]):
     lists it in `must_understand_fields` unless it says
     `"must_understand": false`.
 
-    `finite` says whether every number in the member must be finite, as
-    RFC 8259 JSON requires. A member that holds user data sets it to
-    False: consolidated metadata holds node documents, whose attributes
-    may hold `NaN`, `Infinity` and `-Infinity`. A member that nothing
-    claims is not read, so like attributes it may hold any number.
-
     The spec lets every extension field carry `"must_understand": false`,
     which tells a reader that does not understand the member that it may
     ignore it. So the configuration declares `must_understand`, and a
@@ -534,19 +541,10 @@ class ExtraFieldDefinition(Definition[C]):
     definition named after one is refused too.
     """
 
-    finite: bool = True
-    """Whether every number in the member must be finite."""
-
     spec_members: ClassVar[frozenset[str]] = frozenset()
     """The members the spec defines in a document this kind reads extra fields of, which are never extra fields."""
 
-    def _finite_numbers(self) -> bool:
-        return self.finite
-
     def _refusal(self) -> str | None:
-        finite = cast("object", self.finite)
-        if not isinstance(finite, bool):
-            return f"{self.name!r}: finite is a boolean, got {finite!r}"
         if not is_typeddict(self.configuration):
             return None
         try:
@@ -580,7 +578,7 @@ class ExtraFieldDefinition(Definition[C]):
     ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
         # A member whose value is not an object has no configuration. Only
         # a definition that claims the member reads it, and `_refined`
-        # refuses such a value then.
+        # keeps it from being read then.
         if not is_object(value) or len(value) != 1:
             return None, None, ()
         ((name, configuration),) = value.items()
@@ -588,10 +586,12 @@ class ExtraFieldDefinition(Definition[C]):
             return None, None, ()
         if not is_object(configuration):
             return name, None, ()
-        return name, {key: item for key, item in configuration.items() if isinstance(key, str)}, ()
+        # Passed on as written, so the configuration's checker reports a key
+        # that is not a string, as for any declaration.
+        return name, cast("Mapping[str, object]", configuration), ()
 
     @classmethod
-    def _envelope_problems(cls, value: object) -> Problems:
+    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
         name = cls._named_configuration(value)[0]
         if name is None:
             return (
@@ -605,23 +605,37 @@ class ExtraFieldDefinition(Definition[C]):
     @classmethod
     def _refined(
         cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | None, Problems]:
-        # The member's value is at the member's location, `loc`. A member
-        # nothing claims is not read, so like attributes it is user data.
-        # A claimed member is user data when its definition says so, and
-        # its value must be an object.
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        # The member's value is at the member's location, `loc`: the
+        # checks that read it decide what it may hold. A claimed member's value must be an object, or no
+        # definition can read it.
         name = cls._named_configuration(data)[0]
         if name is None or not is_object(data):
-            return refine_json(data, loc)
+            refined, found = refine_json(data, loc)
+            return (UNSET if len(found) != 0 else refined), ()
         if definition is not None and not is_object(data[name]):
-            return None, (ValidationProblem(loc, "expected an object", "invalid_type"),)
-        refine = (
-            refine_json
-            if isinstance(definition, ExtraFieldDefinition) and definition.finite
-            else refine_user_data
-        )
-        value, problems = refine(data[name], loc)
-        return (None if len(problems) != 0 else {name: value}), problems
+            return UNSET, (ValidationProblem(loc, "expected an object", "invalid_type"),)
+        value, found = refine_json(data[name], loc)
+        return (UNSET if len(found) != 0 else {name: value}), ()
+
+    @classmethod
+    def _not_json(cls, data: object, loc: Loc) -> Problems:
+        # As `_refined` refines it: the member's value, at the member's
+        # location.
+        name = cls._named_configuration(data)[0]
+        if name is None or not is_object(data):
+            return refine_json(data, loc)[1]
+        return refine_json(data[name], loc)[1]
+
+    @classmethod
+    def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+        # A member nothing claims is not interpreted, like attributes: it
+        # need only be JSON, which `_refined` found it is unless `json` is
+        # `UNSET`. A value that is not a member at all has one problem,
+        # which the envelope check reports.
+        if json is not UNSET or cls._named_configuration(data)[0] is None:
+            return ()
+        return cls._not_json(data, loc)
 
     @classmethod
     def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
@@ -727,7 +741,7 @@ class Chunk:
     lengths: Lengths | None = None
     """For each axis, the chunk lengths along it; None when even the number of axes is unknown."""
     data_type: ResolvedDeclaration[DataTypeDefinition[Any]] | None = None
-    """The data type declaration of the values, as a scope read it. None when no member declares the data type: a document with no data type (its reading holds `UNSET`) passes the pipeline a chunk of unknown type."""
+    """The data type declaration of the values, as a scope read it. None when it is not known: for example, in the chunk a codec receives from a codec that does not say what it passes on."""
 
     def __post_init__(self) -> None:
         lengths = cast("object", self.lengths)

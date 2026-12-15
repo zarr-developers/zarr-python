@@ -8,11 +8,11 @@ This module describes what zarr-python writes. Its definition is in the
 `ZARR_PYTHON_CONTEXT` scope, not in `CORE_AND_EXTENSIONS_CONTEXT`.
 """
 
-import base64
 from collections.abc import Iterator
 from typing import Final
 
 from zarr_metadata._json import ValidationProblem
+from zarr_metadata._numpy import base64_decoded, base64_problems, null_padded_bytes_spelling
 from zarr_metadata.definition._definition import ConstantFillValue, Nested
 from zarr_metadata.v3._definition import DataTypeDefinition, single_byte
 from zarr_metadata.v3._types.data_type import (
@@ -22,7 +22,6 @@ from zarr_metadata.v3._types.data_type import (
     NullTerminatedBytesDataTypeName,
     NullTerminatedBytesFillValue,
 )
-from zarr_metadata.v3.data_type._byte import base64_decoded, base64_problems, base64_spelling
 
 
 def _fill_value_rules(
@@ -58,7 +57,7 @@ def _fill_value_canonical(
     A value is padded with null bytes to `length_bytes`, so `"QQ=="` and
     `"QQAA"` are the same value, as are `"QR=="` and `"QQ=="`.
     """
-    return base64_spelling(base64.b64decode(value).rstrip(b"\x00"))
+    return null_padded_bytes_spelling(value)
 
 
 NULL_TERMINATED_BYTES_DATA_TYPE: Final = DataTypeDefinition(

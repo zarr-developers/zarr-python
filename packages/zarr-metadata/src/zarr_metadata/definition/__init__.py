@@ -20,8 +20,10 @@ it may contain. A definition is a value, not a class to subclass. It has:
   violations a type cannot express (such as constraints between
   members), located in the configuration.
 
-The kind of metadata a definition defines is its type. The v3 kinds are
-in `zarr_metadata.v3.definition`, and the v2 kinds are in
+The kind of metadata a definition defines is the class a scope files it
+under. That is the definition's type, except for a v3 codec: its kind is
+`CodecDefinition`, whichever of the three concrete subclasses built it. The v3
+kinds are in `zarr_metadata.v3.definition`, and the v2 kinds are in
 `zarr_metadata.v2.definition`. This module holds what both formats share:
 `Definition` and `WithFillValue`, which the kinds derive from; `resolve`,
 which reads a declaration in a scope; the three results of a reading; and
@@ -47,12 +49,15 @@ can be used on its own by a caller that has only JSON:
    result is one of three types. `AcceptedDeclaration` is a declaration read by the
    definition that claims its name, with the configuration it checked
    and allowed, and its nested declarations, each read the same way.
-   `UnclaimedDeclaration` is a name that nothing in scope claims. It is not
-   checked, which is what keeps the format open. `RefusedDeclaration` is a
+   `UnclaimedDeclaration` is a name that nothing in scope claims. Its
+   envelope is checked. Its configuration is not, which is what keeps the
+   format open, except that a value in it that JSON has no type for, such
+   as a Python set, or one nested past the depth limit, refuses the
+   declaration. `RefusedDeclaration` is a
    declaration with problems that explain why it was rejected. Each type has the
    declaration's JSON, the `name` it is written with, the kind it was read as
-   (`read_as`), the `definition` that claims its name (None for
-   `UnclaimedDeclaration`), and its nested declarations as the scope read them
+   (`read_as`), the `definition` that claims its name (None when nothing
+   claims it), and its nested declarations as the scope read them
    (`nested`). The two types a model can hold, `AcceptedDeclaration` and
    `UnclaimedDeclaration`, have a `configuration` and `to_json()`, which
    returns the declaration as a document writes it. Two of them are equal when
@@ -86,10 +91,18 @@ can be used on its own by a caller that has only JSON:
 
 Problems are values, not exceptions: `ValidationProblem(loc, message,
 kind)`, with `kind` one of `invalid_type`, `invalid_value`,
-`missing_key`, `unknown_key` and `invalid_json`. A declaration with an
+`missing_key`, `unknown_key`, `invalid_json` and `unclaimed_declaration`,
+which only `read_openable_node_metadata_v3` reports. A declaration with an
 unknown key is still read: the key is reported, and the configuration
-is checked without it. So a consumer that tolerates unknown keys can
-filter problems by kind and use the result. The declaration is valid only
+is checked without it. What the key holds must still be JSON. So a
+consumer that tolerates unknown keys can filter problems by kind and use
+the result. A problem with the envelope (an extra member, or a
+`must_understand` that is not a boolean) is reported and does not
+refuse the declaration. Its `json` keeps the envelope as written, and
+`to_json()` and `==` leave that member out. At a v3 extension point, a
+`must_understand` of `false` is reported the same way. On a codec or a
+storage transformer the v3 spec allows it, so there the package refuses
+a document the spec allows. The declaration is valid only
 when there are no problems at all. Each problem stores the content of
 its message as data, as pydantic's errors and zod's issues do: `input`
 is the value found at `loc` (the `12` above), and `ctx` is what was
@@ -111,8 +124,9 @@ should show a value as JSON, as the package's own messages do, with
 `zarr_metadata.problems.shown`: `null`, `[1, 2]`, `"C"`. A rule reports the location of a
 problem. The value at that location becomes the problem's `input`
 automatically. Define each function at module top level. A model holds
-the definitions that read its declarations, so the model can be pickled, and
-compares equal after loading, only if its definitions can. A lambda or
+its scope, so the model can be pickled only if every definition in that
+scope can, and it compares equal after loading only if each definition
+that reads a name in its document does. A lambda or
 a closure cannot be pickled, and a `functools.partial` can be pickled
 but does not compare equal to its loaded copy.
 
@@ -163,16 +177,21 @@ a TypedDict, `Mapping[str, V]`, a `NewType` and a type alias. A number's
 type may carry bounds, written with annotated-types and read the way
 pydantic reads them: `Gt`, `Ge`, `Lt`, `Le` and `Interval`, at most one
 from each side, at any depth. For example,
-`tuple[Annotated[int, Ge(1)], ...]` bounds each element. An integer's
+`tuple[Annotated[int, Ge(1)], ...]` bounds each element. The checker
+does not check that a number is finite: in a member typed `float` it
+accepts the Python floats `nan`, `inf` and `-inf`, which are not JSON
+(RFC 8259, section 6). A bound excludes `nan` and the infinity on the
+bounded side, and still admits the infinity on the other, so a rule that
+converts a `float` to an integer checks it first. An integer's
 type may carry a step, `MultipleOf`, at most one. An array's or a
 string's type may bound its length with `MinLen`, `MaxLen` and `Len`, so
 `Annotated[tuple[int, ...], MinLen(1)]` is never empty. A value out of
 bounds is an `invalid_value` problem. Its message says what the type
 admits ("expected an integer >= 1, got 0"), and its `ctx` holds the
 bounds. The rules run only on a configuration within its bounds, so a
-rule can rely on them, as pydantic's after-validators and zod's
-refinements do. Until a value out of bounds is fixed, it is the only
-problem reported for the configuration. `Annotated` may also carry a
+rule can rely on them, as pydantic's after-validators do. Until every
+value is within its bounds, the rules do not run, so the problems they
+would find are not reported. `Annotated` may also carry a
 note, as a string or a `Doc`. Any other metadata (a `Predicate`,
 pydantic's `Field`) is rejected when the definition is
 built, because a type whose constraint the checker does not enforce
@@ -209,6 +228,18 @@ the type has none, which is what a data type that does not declare it
 gets. `ConstantFillValue(0)` is a default that does not depend on the
 configuration. `default_fill_value(data_type)` calls it for a data type
 declaration the scope read.
+`NaN`, `Infinity` and `-Infinity` are not JSON numbers (RFC 8259,
+section 6), though Python's `json` module reads and writes them as bare
+tokens. A type may give each a spelling of its own: a float's fill
+value may be NaN, written as the string `"NaN"`. Such a type's rules
+refuse the number itself (a Python `nan` or `inf`) in a fill value, and
+`fill_value_named` writes each such number in a fill value as
+the type writes it, returning `UNSET` when there is none, which is what
+a data type that does not declare it gets. A struct writes each field
+as that field's type does. `named_fill_value(data_type, value)` calls it
+for a data type declaration the scope read. The `non_finite_fill_value`
+repair uses it and changes only the non-finite numbers, so a data type
+in the repair's scope decides what the repair writes.
 
 **The simplest spelling.** A declaration without problems has a simplest
 equivalent spelling, and declarations are compared by it. Each nested declaration is
@@ -235,8 +266,10 @@ using the data type that read it.
 in `zarr_metadata.v2.definition`, are the scopes of each format. They
 are separate classes, and `Context` is the protocol both implement: the
 Zarr format a scope reads, and `claimant`, which says which definition
-of a kind reads a name. That is all `resolve` needs, so any object that
-provides these two can be a scope. A scope has one slot for each kind of
+of a kind reads a name. That is all `resolve` needs, so it reads a
+declaration in any object that provides these two. The document readers
+and the models take only a `ZarrV3Context` or a `ZarrV2Context`, and
+raise `TypeError` for any other object. A scope has one slot for each kind of
 declaration its format has, named like the document member that holds such
 declarations: `ZarrV3Context(codecs=[...], data_types=[...])` builds one, and
 `context.codecs["gzip"]` reads one slot. A type checker rejects a
@@ -266,15 +299,16 @@ function (`rules`, `canonical`, `fill_value_rules`, `storage`,
 `shape_rules`, `chunk_lengths`, `chunk_rules`, `chunk_canonical`,
 `transition`, `pipelines`) that is not a function; a data type's `fill_value` that no
 checker reads, or that contains a declaration, which a value of the
-data type never does; a codec `kind` that is not one of the three, or a
-`size` that is not `"static"` or `"dynamic"`; a function that is never
-called for a codec of its kind (chunk rules or pipelines of a
-bytes -> bytes codec, which receives bytes, or a `transition` of a codec
-that outputs bytes); a data type named the way raw bits of one size are
-written; an extra field named after a member the spec defines, whose
-`finite` is not a boolean, or whose configuration does not declare
-`must_understand`. Building a definition files it nowhere: only a scope
-built from it does.
+data type never does; a codec `size` that is not `"static"` or
+`"dynamic"`; a data type named the way raw bits of one size are
+written; an extra field named after a member the spec defines, or whose
+configuration does not declare `must_understand`. A codec is built as
+one of the three concrete subclasses of `CodecDefinition`, and each takes only
+the functions that are called for it. So the constructor also raises
+`TypeError` for `CodecDefinition` itself, for chunk rules or pipelines
+given to a bytes -> bytes codec, which receives bytes, and for a
+`transition` given to a codec that outputs bytes. Building a definition
+files it nowhere: only a scope built from it does.
 """
 
 from zarr_metadata._common import EmptyConfiguration
@@ -293,6 +327,7 @@ from zarr_metadata.definition._definition import (
     configuration_of,
     default_fill_value,
     fill_value_problems,
+    named_fill_value,
     resolve,
     with_problems,
 )
@@ -321,6 +356,7 @@ __all__ = [
     "configuration_of",
     "default_fill_value",
     "fill_value_problems",
+    "named_fill_value",
     "resolve",
     "with_problems",
 ]

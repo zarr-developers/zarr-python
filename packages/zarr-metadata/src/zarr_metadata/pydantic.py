@@ -3,8 +3,8 @@
 Importing this module requires pydantic; the core package deliberately does
 not depend on it, so this module is never imported by `zarr_metadata` itself.
 
-Each exported name is an `Annotated` field type over the corresponding core
-model class — the instances ARE the core classes, so values interoperate
+Each exported name that ends in `Field` is an `Annotated` field type over the
+corresponding core model class — the instances ARE the core classes, so values interoperate
 freely with non-pydantic code (equality, isinstance, nesting). Validation
 delegates to the library: a raw document routes through `from_json` (the
 single source of truth for validation and normalization, so pydantic's
@@ -36,8 +36,11 @@ Mixed.model_validate(data, context={"zarr_metadata_context": V3, "zarr_metadata_
 ```
 
 An existing model instance passes through unchanged when no scope is
-given. When one is, the instance is read again in it with `refined_in`, so
-an instance that scope reads differently is refused. Serialization emits
+given. When one is, the instance is read again in it with `refined_in`.
+The instance is refused when that scope reads a name with another
+definition, or with none, where the instance's own scope read it with
+one. A scope that claims more names is accepted, unless a definition it
+adds finds a problem in the document. Serialization emits
 the document as it was written, via `to_json`. A failed parse
 raises a pydantic `ValidationError` with one line error per problem, in
 the same format pydantic uses for its own errors. Each line error has the
@@ -48,13 +51,17 @@ contains a ctx placeholder, the message is passed in the ctx as
 `InScope`, not with a bare core class, because pydantic cannot build a
 schema for the core classes.
 
-A node's attributes may hold `NaN`, `Infinity` or `-Infinity`, which the
-models read and write as zarr-python does. Pydantic writes JSON by its own
-rules, and by default writes such a number as `null`. To keep these
-numbers, a `BaseModel` with one of these fields needs
+The models do not check that a number is finite: they accept a float
+that is NaN or an infinity, for example in `attributes`, and write it as
+the bare token `NaN`, `Infinity` or `-Infinity`, as Python's `json`
+module does by default, unless the `JSONWriter` is told to refuse it.
+(A float fill value that is NaN or an infinity is written as a string,
+such as `"NaN"`, and is not affected.) Pydantic writes JSON by its own
+rules, and by default writes such a number as `null`, which changes the
+document, and which a member typed as a number refuses when it is read
+back. To keep these numbers, a `BaseModel` with one of these fields needs
 `ser_json_inf_nan="constants"` in its `model_config`. A `TypeAdapter`
-over a field type takes no `config`, so write its value with the model's
-`to_key_value` instead.
+over a field type takes the same setting in its `config`.
 
 Pydantic's own JSON code paths limit nesting to less than the 256 levels
 the readers support: `validate_json` rejects a document nested about 200
@@ -443,8 +450,9 @@ class InScope:
     """A field type's scope, fixed: `Annotated[ZarrV3ArrayMetadata, InScope(CONTEXT)]` is a field of that model class read in `CONTEXT`, whatever the validation context holds.
 
     A document is read in `context`, and a model instance is read again
-    in it with `refined_in`, so an instance that `context` reads
-    differently is refused rather than passed through in its own scope.
+    in it with `refined_in`, so an instance is refused, rather than passed
+    through in its own scope, when `context` reads a name with another
+    definition, or with none, where the instance's scope read it with one.
     The field writes the document as written, and a type checker sees the
     model class. A scope of the other format raises `TypeError` when
     pydantic builds the schema. `InScope` builds the field's whole schema,
