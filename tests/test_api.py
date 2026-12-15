@@ -461,6 +461,31 @@ async def test_open_array_config(
     assert observed == expected
 
 
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_open_array_mismatched_existing_array(zarr_format: ZarrFormat) -> None:
+    """open_array raises when the existing array does not match the given parameters."""
+    store = MemoryStore()
+    zarr.create_array(store, shape=(10,), dtype="float32", chunks=(5,), zarr_format=zarr_format)
+    with pytest.raises(ValueError, match="does not match"):
+        zarr.open_array(store, mode="a", shape=(100,), zarr_format=zarr_format)
+    with pytest.raises(ValueError, match="does not match"):
+        zarr.open_array(store, mode="a", dtype="int64", zarr_format=zarr_format)
+    with pytest.raises(ValueError, match="does not match"):
+        zarr.open_array(store, mode="a", chunks=(2,), zarr_format=zarr_format)
+    # matching parameters still open the existing array
+    arr = zarr.open_array(
+        store, mode="a", shape=(10,), dtype="float32", chunks=(5,), zarr_format=zarr_format
+    )
+    assert arr.shape == (10,)
+
+
+def test_open_array_create_without_shape() -> None:
+    """open_array says a shape is required when it would have to create the array."""
+    store = MemoryStore()
+    with pytest.raises(ValueError, match="shape is required"):
+        zarr.open_array(store, mode="a")
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_open_array_unknown_config_key(exists: bool) -> None:
     """
