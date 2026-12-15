@@ -2892,8 +2892,9 @@ def test_v2_chunk_spec_via_grid(tmp_path: Path) -> None:
         ((90, 80), (30, 40), ((30, 30, 30), (40, 40))),
         ((60, 100), [[10, 20, 30], [50, 50]], ((10, 20, 30), (50, 50))),
         ((10,), (10,), ((10,),)),
+        ((0, 80), (30, 40), ((), (40, 40))),
     ],
-    ids=["regular", "regular-exact", "rectilinear", "single-chunk"],
+    ids=["regular", "regular-exact", "rectilinear", "single-chunk", "zero-length"],
 )
 def test_chunk_sizes(
     shape: tuple[int, ...], chunks: Any, expected: tuple[tuple[int, ...], ...]

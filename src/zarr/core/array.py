@@ -156,7 +156,7 @@ from zarr.registry import (
     _parse_bytes_bytes_codec,
     get_pipeline_class,
 )
-from zarr.storage._common import StorePath, make_store_path
+from zarr.storage._common import StorePath, make_store_path, resolve_zarr_format
 from zarr.storage._memory import MemoryStore
 from zarr.storage._utils import _relativize_path
 
@@ -469,6 +469,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Deprecated in favor of [`zarr.api.asynchronous.create_array`][].
         """
 
+        zarr_format = resolve_zarr_format(store, zarr_format)
         dtype_parsed = parse_dtype(dtype, zarr_format=zarr_format)
         store_path = await make_store_path(store)
 
@@ -782,6 +783,8 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         cls,
         store: StoreLike,
         zarr_format: ZarrFormat | None = 3,
+        *,
+        config: ArrayConfigLike | None = None,
     ) -> AnyAsyncArray:
         """
         Async method to open an existing Zarr array from a given store.
@@ -794,6 +797,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             for a description of all valid StoreLike values.
         zarr_format : ZarrFormat | None, optional
             The Zarr format version (default is 3).
+        config : ArrayConfigLike or None, default=None
+            Runtime configuration for the opened array. Keys not specified are taken from
+            the global configuration.
 
         Returns
         -------
@@ -821,11 +827,12 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         # <AsyncArray memory://... shape=(100, 100) dtype=int32>
         ```
         """
+        zarr_format = resolve_zarr_format(store, zarr_format)
         store_path = await make_store_path(store)
         metadata_dict = await get_array_metadata(store_path, zarr_format=zarr_format)
         # TODO: remove this cast when we have better type hints
         _metadata_dict = cast("ArrayMetadataJSON_V3", metadata_dict)
-        return cls(store_path=store_path, metadata=_metadata_dict)
+        return cls(store_path=store_path, metadata=_metadata_dict, config=config)
 
     @property
     def store(self) -> Store:
@@ -882,7 +889,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         When sharding is used, returns the inner chunk sizes.
         Otherwise, returns the outer chunk sizes (same as `write_chunk_sizes`).
@@ -921,7 +930,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Always returns the outer chunk sizes, regardless of sharding.
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         Returns
         -------
@@ -1003,20 +1014,6 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         return next(
             codec for codec in self.metadata.inner_codecs if isinstance(codec, ArrayBytesCodec)
         )
-
-    @property
-    @deprecated("Use AsyncArray.compressors instead.", category=ZarrDeprecationWarning)
-    def compressor(self) -> Numcodec | None:
-        """
-        Compressor that is applied to each chunk of the array.
-
-        !!! warning "Deprecated"
-            `Array.compressor` is deprecated since v3.0.0 and will be removed in a future release.
-            Use [`Array.compressors`][zarr.AsyncArray.compressors] instead.
-        """
-        if self.metadata.zarr_format == 2:
-            return self.metadata.compressor
-        raise TypeError("`compressor` is not available for Zarr format 3 arrays.")
 
     @property
     def compressors(self) -> tuple[Numcodec, ...] | tuple[BytesBytesCodec, ...]:
@@ -2056,6 +2053,8 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
     def open(
         cls,
         store: StoreLike,
+        *,
+        config: ArrayConfigLike | None = None,
     ) -> Self:
         """Opens an existing Array from a store.
 
@@ -2065,13 +2064,16 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             Store containing the Array. See the
             [storage documentation in the user guide][user-guide-store-like]
             for a description of all valid StoreLike values.
+        config : ArrayConfigLike or None, default=None
+            Runtime configuration for the opened array. Keys not specified are taken from
+            the global configuration.
 
         Returns
         -------
         Array
             Array opened from the store.
         """
-        async_array = sync(AsyncArray.open(store))
+        async_array = sync(AsyncArray.open(store, config=config))
         return cls(async_array)
 
     @property
@@ -2128,7 +2130,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         When sharding is used, returns the inner chunk sizes.
         Otherwise, returns the outer chunk sizes (same as `write_chunk_sizes`).
@@ -2166,7 +2170,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Always returns the outer chunk sizes, regardless of sharding.
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         Returns
         -------
@@ -2296,18 +2302,6 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Array-to-bytes codec to use for serializing the chunks into bytes.
         """
         return self.async_array.serializer
-
-    @property
-    @deprecated("Use Array.compressors instead.", category=ZarrDeprecationWarning)
-    def compressor(self) -> Numcodec | None:
-        """
-        Compressor that is applied to each chunk of the array.
-
-        !!! warning "Deprecated"
-            `array.compressor` is deprecated since v3.0.0 and will be removed in a future release.
-            Use [`array.compressors`][zarr.Array.compressors] instead.
-        """
-        return self.async_array.compressor
 
     @property
     def compressors(self) -> tuple[Numcodec, ...] | tuple[BytesBytesCodec, ...]:
@@ -3016,8 +3010,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing values to be stored into the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
         prototype : BufferPrototype, optional
             The prototype of the buffer used for setting the data. If not provided, the
             default buffer prototype is used.
@@ -3251,8 +3246,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like array containing the data to be stored in the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
         prototype : BufferPrototype, optional
             The prototype of the buffer used for setting the data. If not provided, the
             default buffer prototype is used.
@@ -3326,6 +3322,10 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Orthogonal indexing is also known as outer indexing.
 
         Slices with step > 1 are supported, but slices with negative step are not.
+
+        If `selection` names an element more than once, the element is set to one of the
+        values given for it, and which one is unspecified, as in NumPy. Remove repeated
+        indices if the result matters.
 
         Related
         -------
@@ -3459,8 +3459,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing values to be stored into the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
 
         Examples
         --------
@@ -3639,8 +3640,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing values to be stored into the array.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
 
         Examples
         --------
@@ -3682,6 +3684,10 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Slices are not supported. Coordinate arrays must be provided for all dimensions
         of the array.
 
+        If `selection` names an element more than once, the element is set to one of the
+        values given for it, and which one is unspecified, as in NumPy. Remove repeated
+        indices if the result matters.
+
         Related
         -------
         [get_basic_selection][zarr.Array.get_basic_selection],
@@ -3703,19 +3709,21 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         # setup indexer
         indexer = CoordinateIndexer(selection, self.shape, self._chunk_grid)
 
+        # the dtype of one element of `value`: the named field, or the whole record
+        value_dtype = check_fields(check_no_multi_fields(fields), self.dtype)
         # handle value - need ndarray-like flatten value
-        if not is_scalar(value, self.dtype):
+        if not is_scalar(value, value_dtype):
             try:
                 from numcodecs.compat import ensure_ndarray_like
 
                 value = ensure_ndarray_like(value)  # TODO replace with agnostic
             except TypeError:
                 # Handle types like `list` or `tuple`
-                value = np.array(value)  # TODO replace with agnostic
+                value = np.array(value, dtype=value_dtype)  # TODO replace with agnostic
         if hasattr(value, "shape") and len(value.shape) > 1:
             value = np.array(value).reshape(-1)
 
-        if not is_scalar(value, self.dtype) and (
+        if not is_scalar(value, value_dtype) and (
             isinstance(value, NDArrayLike) and indexer.shape != value.shape
         ):
             raise ValueError(
@@ -3847,8 +3855,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         value : npt.ArrayLike
             An array-like containing the data to be stored in the block selection.
         fields : str or sequence of str, optional
-            For arrays with a structured dtype, one or more fields can be specified to set
-            data for.
+            For arrays with a structured dtype, a single field to set data for. The other
+            fields of each selected record keep their values. Naming several fields
+            raises `IndexError`.
         prototype : BufferPrototype, optional
             The prototype of the buffer used for setting the data. If not provided, the
             default buffer prototype is used.
@@ -4399,6 +4408,7 @@ async def from_array(
     """
     mode: Literal["a"] = "a"
     config_parsed = parse_array_config(config)
+    zarr_format = resolve_zarr_format(store, zarr_format)
     store_path = await make_store_path(store, path=name, mode=mode, storage_options=storage_options)
 
     (
@@ -4802,10 +4812,13 @@ async def create_array(
         filters are applied (if any are specified) and the data is serialized into bytes.
 
         For Zarr format 3, a "compressor" is a codec that takes a bytestream, and
-        returns another bytestream. Multiple compressors may be provided for Zarr format 3.
-        If no `compressors` are provided, a default set of compressors will be used.
-        These defaults can be changed by modifying the value of `array.v3_default_compressors`
-        in [`zarr.config`][zarr.config].
+        returns another bytestream. These values must be instances of
+        [`zarr.abc.codec.BytesBytesCodec`][], or dict representations of
+        [`zarr.abc.codec.BytesBytesCodec`][]. Multiple compressors may be provided
+        for Zarr format 3. Codecs that take an array and return bytes are serializers
+        and must be supplied with `serializer` instead.
+        If no `compressors` are provided, the default for Zarr format 3 is
+        `(ZstdCodec(),)`.
         Use `None` to omit default compressors.
 
         For Zarr format 2, a "compressor" can be any numcodecs codec. Only a single compressor may
@@ -4817,9 +4830,11 @@ async def create_array(
     serializer : dict[str, JSON] | ArrayBytesCodec, optional
         Array-to-bytes codec to use for encoding the array data.
         Zarr format 3 only. Zarr format 2 arrays use implicit array-to-bytes conversion.
-        If no `serializer` is provided, a default serializer will be used.
-        These defaults can be changed by modifying the value of `array.v3_default_serializer`
-        in [`zarr.config`][zarr.config].
+        Codecs that are instances of [`zarr.abc.codec.ArrayBytesCodec`][] must be
+        supplied here, not with `compressors`.
+        If no `serializer` is provided, a default serializer is chosen based on the data type:
+        `VLenUTF8Codec` for variable-length strings, `VLenBytesCodec` for variable-length
+        bytes, and `BytesCodec` otherwise.
     fill_value : Any, optional
         Fill value for the array.
     order : {"C", "F"}, optional
@@ -4902,6 +4917,7 @@ async def create_array(
     else:
         mode: Literal["a"] = "a"
 
+        zarr_format = resolve_zarr_format(store, zarr_format)
         store_path = await make_store_path(
             store, path=name, mode=mode, storage_options=storage_options
         )
@@ -5844,8 +5860,9 @@ async def _set_selection(
     dtype = zdtype.to_native_dtype()
 
     # check fields are sensible
-    check_fields(fields, dtype)
     fields = check_no_multi_fields(fields)
+    # the dtype of the values being written: a single field, or the whole record
+    value_dtype = check_fields(fields, dtype)
 
     # check value shape
     if np.isscalar(value):
@@ -5854,20 +5871,38 @@ async def _set_selection(
             # TODO: need to handle array types that don't support __array_function__
             # like PyTorch and JAX
             array_like_ = cast("np._typing._SupportsArrayFunc", array_like)
-        value = np.asanyarray(value, dtype=dtype, like=array_like_)
+        value = np.asanyarray(value, dtype=value_dtype, like=array_like_)
     else:
         if not hasattr(value, "shape"):
-            value = np.asarray(value, dtype)
+            value = np.asarray(value, value_dtype)
         # assert (
         #     value.shape == indexer.shape
         # ), f"shape of value doesn't match indexer shape. Expected {indexer.shape}, got {value.shape}"
-        if not hasattr(value, "dtype") or value.dtype.name != dtype.name:
+        if not hasattr(value, "dtype") or value.dtype.name != value_dtype.name:
             if hasattr(value, "astype"):
                 # Handle things that are already NDArrayLike more efficiently
-                value = value.astype(dtype=dtype, order="A")
+                value = value.astype(dtype=value_dtype, order="A")
             else:
-                value = np.array(value, dtype=dtype, order="A")
+                value = np.array(value, dtype=value_dtype, order="A")
     value = cast("NDArrayLike", value)
+
+    if fields is not None:
+        # A field write must preserve the other fields of each record, so read the
+        # selected records, replace the field, and write the whole records back.
+        # Missing chunks are read as the fill value, as for any partial chunk write.
+        records = prototype.nd_buffer.empty(shape=indexer.shape, dtype=dtype)
+        await _get_selection(
+            store_path,
+            metadata,
+            codec_pipeline,
+            replace(config, read_missing_chunks=True),
+            chunk_grid,
+            indexer,
+            prototype=prototype,
+            out=records,
+        )
+        records[fields] = value
+        value = records.as_ndarray_like()
 
     # We accept any ndarray like object from the user and convert it
     # to an NDBuffer (or subclass). From this point onwards, we only pass

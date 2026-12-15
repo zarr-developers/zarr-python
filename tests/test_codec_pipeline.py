@@ -314,7 +314,8 @@ def test_codecs_from_list_outcome_matches_order_rules(labels: list[str]) -> None
         with pytest.raises(TypeError):
             codecs_from_list(codecs)
     elif expected == "ValueError":
-        with pytest.raises(ValueError):
+        # Raised for a missing array-to-bytes codec and for a second one.
+        with pytest.raises(ValueError, match="ArrayBytesCodec"):
             codecs_from_list(codecs)
     else:
         # Valid ordering: must classify without raising.

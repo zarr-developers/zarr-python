@@ -114,11 +114,11 @@ def concurrent_iter[T: tuple[Any, ...], V](
     Tasks are returned in input order; callers that want completion order
     should wrap the result in `asyncio.as_completed`.
 
-    Every task is scheduled (via `ensure_future`) before this function
-    returns, not on first iteration of the result. That matters for callers
-    that await the returned tasks one at a time — without eager scheduling,
-    each coroutine would only start when individually awaited, serializing
-    the work and defeating the semaphore. It also makes the return type
+    Every task is scheduled before this function returns, not on first
+    iteration of the result. That matters for callers that await the
+    returned tasks one at a time — without eager scheduling, each coroutine
+    would only start when individually awaited, serializing the work and
+    defeating the semaphore. It also makes the return type
     honest (real `Task`s support `.cancel()`, `.done()`, callbacks) rather
     than bare coroutines.
 
@@ -126,6 +126,7 @@ def concurrent_iter[T: tuple[Any, ...], V](
     "Note that simply calling a coroutine will not schedule it to be executed:"
     """
     if limit is None:
+        # `func` may return any awaitable, which `create_task` would reject.
         return [asyncio.ensure_future(func(*item)) for item in items]
 
     sem = asyncio.Semaphore(limit)
@@ -134,7 +135,7 @@ def concurrent_iter[T: tuple[Any, ...], V](
         async with sem:
             return await func(*item)
 
-    return [asyncio.ensure_future(run(item)) for item in items]
+    return [asyncio.create_task(run(item)) for item in items]
 
 
 async def concurrent_map[T: tuple[Any, ...], V](
@@ -218,6 +219,27 @@ def parse_name(data: JSON, expected: str | None = None) -> str:
     if expected is None or data == expected:
         return data
     raise ValueError(f"Expected '{expected}'. Got {data} instead.")
+
+
+@overload
+def expand_short_hand_name(data: str) -> dict[str, JSON]: ...
+
+
+@overload
+def expand_short_hand_name[T](data: T) -> T: ...
+
+
+def expand_short_hand_name(data: object) -> object:
+    """
+    Expand the short-hand name form of a Zarr V3 extension definition: a bare string `name`
+    is equivalent to the object `{"name": name}`. Any other value is returned unchanged.
+
+    Zarr V3.1 permits the short-hand form at every extension point of array metadata. See
+    https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#short-hand-names
+    """
+    if isinstance(data, str):
+        return {"name": data}
+    return data
 
 
 def parse_configuration(data: JSON) -> JSON:
