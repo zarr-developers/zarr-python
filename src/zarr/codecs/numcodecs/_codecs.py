@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from zarr.core.buffer import Buffer, NDBuffer
 
 CODEC_PREFIX = "numcodecs."
+_DTYPE_KEYS = frozenset({"dtype", "astype", "encode_dtype", "decode_dtype"})
 
 
 def _expect_name_prefix(codec_name: str) -> str:
@@ -101,6 +102,12 @@ class _NumcodecsCodec(Metadata):
                 f"Codec id does not match {unprefixed_codec_name}. Got: {codec_config['id']}."
             )  # pragma: no cover
 
+        # numpy dtypes and scalar types (e.g. np.float32) are not JSON serializable,
+        # so store them as dtype strings like numcodecs' own get_config does
+        for key in _DTYPE_KEYS & codec_config.keys():
+            value: object = codec_config[key]
+            if isinstance(value, np.dtype | type):
+                codec_config[key] = np.dtype(value).str
         object.__setattr__(self, "codec_config", codec_config)
 
     @cached_property
