@@ -39,8 +39,8 @@ from zarr.core.indexing import (
     oindex_set,
     replace_ellipsis,
 )
-from zarr.errors import VindexInvalidSelectionError
 from zarr.core.sync import sync
+from zarr.errors import VindexInvalidSelectionError
 from zarr.registry import get_ndbuffer_class
 from zarr.storage import MemoryStore, StorePath
 
