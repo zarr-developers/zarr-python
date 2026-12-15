@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing as mp
+import os
 import sys
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -409,21 +410,43 @@ def test_thread_pool_read_worker_exception_propagates() -> None:
             arr[:]
 
 
-def test_resolve_max_workers_warns_and_falls_back_on_invalid_config() -> None:
+@pytest.mark.parametrize(
+    ("has_process_cpu_count", "process_count", "expected"),
+    [(True, 2, 2), (True, None, 1), (False, None, 12)],
+    ids=["process-cpus", "unknown-cpu-count", "system-cpus"],
+)
+def test_resolve_max_workers_default(
+    monkeypatch: pytest.MonkeyPatch,
+    has_process_cpu_count: bool,
+    process_count: int | None,
+    expected: int,
+) -> None:
+    import zarr.core.codec_pipeline as cp_mod
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
+    if has_process_cpu_count:
+        monkeypatch.setattr(os, "process_cpu_count", lambda: process_count, raising=False)
+    else:
+        monkeypatch.delattr(os, "process_cpu_count", raising=False)
+    with zarr_config.set({"codec_pipeline.max_workers": None}):
+        assert cp_mod._resolve_max_workers() == expected
+
+
+def test_resolve_max_workers_warns_and_falls_back_on_invalid_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """`codec_pipeline.max_workers` arrives via the config/env layer (e.g.
     `ZARR_CODEC_PIPELINE__MAX_WORKERS`), so garbage input should warn and fall
     back to the default rather than raising mid-read.
     """
-    import os
-
     import zarr.core.codec_pipeline as cp_mod
     from zarr.errors import ZarrUserWarning
 
-    default = os.cpu_count() or 1
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 2, raising=False)
     with zarr_config.set({"codec_pipeline.max_workers": "fast"}):
         with pytest.warns(ZarrUserWarning, match="max_workers"):
             result = cp_mod._resolve_max_workers()
-    assert result == default
+    assert result == 2
 
 
 async def test_encode_and_write_as_completed_cancels_stray_writes_on_failure() -> None:
