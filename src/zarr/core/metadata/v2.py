@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypedDict, cast
 
 from zarr.abc.metadata import Metadata
 from zarr.abc.numcodec import Numcodec, _is_numcodec
-from zarr.core.dtype import get_data_type_from_json
+from zarr.core.dtype import ZDType, get_data_type_from_json
 from zarr.core.dtype.common import OBJECT_CODEC_IDS, DTypeSpec_V2
 from zarr.errors import ZarrUserWarning
 from zarr.registry import get_numcodec
@@ -20,11 +20,7 @@ if TYPE_CHECKING:
 
     from zarr.core.buffer import Buffer, BufferPrototype
     from zarr.core.chunk_grids import ChunkGrid
-    from zarr.core.dtype.wrapper import (
-        TBaseDType,
-        TBaseScalar,
-        ZDType,
-    )
+    from zarr.core.dtype.wrapper import TBaseDType, TBaseScalar
     from zarr.core.metadata.repair import ArrayDocument
 
 from dataclasses import dataclass, field, fields, replace
@@ -93,6 +89,12 @@ class ArrayV2Metadata(Metadata):
         """
         Metadata for a Zarr format 2 array.
         """
+        # a numpy dtype or string is not a ZDType, see #3253
+        if not isinstance(dtype, ZDType):
+            raise TypeError(
+                f"dtype must be a ZDType, got {type(dtype).__name__!r}. "
+                "Use zarr.dtype.parse_data_type to convert a numpy dtype or string."
+            )
         shape_parsed = parse_shapelike(shape)
         chunks_parsed = parse_chunks(chunks, shape_parsed)
         compressor_parsed = parse_compressor(compressor)
