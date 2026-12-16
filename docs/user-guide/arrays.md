@@ -729,6 +729,28 @@ z_regular = zarr.create_array(
 print(z_regular.write_chunk_sizes)
 ```
 
+A zero-length dimension has zero chunks, so its tuple is empty (`()`), as
+`cdata_shape` reports. A regular grid has ceil(0 / chunk length) = 0 chunks
+along such a dimension. For a rectilinear grid, the
+[rectilinear chunk grid spec](https://github.com/zarr-developers/zarr-extensions/tree/main/chunk-grids/rectilinear)
+says an integer chunk edge length on an axis of length 0 declares zero chunks,
+and for listed edge lengths zarr-python counts only the chunks that overlap the
+array extent. dask writes such a dimension as
+`(0,)` and rejects `()`, so replace `()` with `(0,)` before passing these sizes
+to dask:
+
+```python exec="true" session="arrays" source="above" result="ansi"
+z_empty = zarr.create_array(
+    store=zarr.storage.MemoryStore(),
+    shape=(0, 80),
+    chunks=(30, 40),
+    dtype='int32',
+)
+print(z_empty.write_chunk_sizes)
+dask_chunks = tuple((0,) if sizes == () else sizes for sizes in z_empty.write_chunk_sizes)
+print(dask_chunks)
+```
+
 Note that the `.chunks` property is not available for non-sharded rectilinear
 arrays, since there is no single uniform chunk shape — use `.write_chunk_sizes`
 (or `.read_chunk_sizes`) instead. Sharded arrays always have `.chunks`: it

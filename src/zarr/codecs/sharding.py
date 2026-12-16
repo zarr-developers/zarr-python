@@ -52,9 +52,7 @@ from zarr.core.common import (
     product,
 )
 from zarr.core.config import config as zarr_config
-from zarr.core.dtype.common import HasEndianness
 from zarr.core.dtype.npy.int import UInt64
-from zarr.core.dtype.npy.structured import Struct
 from zarr.core.indexing import (
     BasicIndexer,
     ChunkProjection,
@@ -1187,8 +1185,6 @@ class ShardingCodec(
           dtype/endian view with no reordering. A trailing crc32c is NOT accepted
           (the bulk path can't verify per-chunk checksums, so crc shards keep the
           per-chunk path's corruption detection);
-        - the data type is not structured (the byte-order handling below has no
-          `Struct` branch);
         - `indexer` is an identity full-shard read (`_is_identity_full_read`);
         - the stored index is dense (every chunk present, equal fixed length,
           exactly tiling the data section) so the data section is a regular
@@ -1197,7 +1193,8 @@ class ShardingCodec(
         Chunk positions are read from the stored index, so this is correct for
         any `subchunk_write_order` (morton / lexicographic / colexicographic /
         unordered). The on-disk byte order is taken from the BytesCodec's
-        `endian`, so big- and little-endian shards both decode correctly.
+        `endian` (`BytesCodec._stored_dtype`), so big- and little-endian shards,
+        structured ones included, decode as they do on the per-chunk path.
         """
         # --- gate on a trivial, fixed-size inner codec chain ---
         if not self._inner_codecs_fixed_size:
@@ -1211,12 +1208,6 @@ class ShardingCodec(
         if len(self.codecs) != 1 or not isinstance(self.codecs[0], BytesCodec):
             return None
         ab_codec = self.codecs[0]
-
-        # The byte-order handling below lacks the structured-dtype branch of
-        # `BytesCodec._decode_sync` (which applies `newbyteorder` to multi-byte
-        # struct fields), so structured dtypes must take the per-chunk path.
-        if isinstance(shard_spec.dtype, Struct):
-            return None
 
         chunks_per_shard = self._get_chunks_per_shard(shard_spec)
         chunk_spec = self._get_chunk_spec(shard_spec)
@@ -1257,21 +1248,16 @@ class ShardingCodec(
         # a dense, crc-free, fixed-size layout the payload length is exactly the
         # encoded item-bytes of one chunk.
         native_dtype = shard_spec.dtype.to_native_dtype()
-        raw = shard_bytes.as_numpy_array().view(np.uint8)
+        # `as_array_like`, not `as_numpy_array`: the payloads must stay in the
+        # buffer's own memory (a CuPy array under `zarr.config.enable_gpu()`), or
+        # assigning them into a device `out` below fails.
+        raw = shard_bytes.as_array_like()
         payload = chunk_byte_length
         cs = self.chunk_shape
-
         # On-disk byte order is carried by the BytesCodec's `endian`, NOT by the
-        # data type (zarr v3). Build the read-view dtype from the codec's endian
-        # exactly as BytesCodec._decode_sync does, so a big-endian shard read on a
-        # little-endian host (or vice versa) is interpreted correctly. Assigning
-        # into the native-dtype `out` then performs any needed byteswap. `endian`
-        # is now a plain Literal['little', 'big'] | None string (no longer an enum).
-        endian_str = ab_codec.endian
-        if isinstance(chunk_spec.dtype, HasEndianness):
-            stored_dtype = replace(chunk_spec.dtype, endianness=endian_str).to_native_dtype()  # type: ignore[call-arg]
-        else:
-            stored_dtype = chunk_spec.dtype.to_native_dtype()
+        # data type (zarr v3). Assigning the stored-order view into the
+        # native-dtype `out` performs any needed byteswap.
+        stored_dtype = ab_codec._stored_dtype(chunk_spec.dtype)
 
         offsets = index.offsets_and_lengths[..., 0].reshape(-1)  # localized coords, C-order
         coords_c = list(np.ndindex(chunks_per_shard))
@@ -1280,7 +1266,7 @@ class ShardingCodec(
         )
         for flat, coord in enumerate(coords_c):
             start = int(offsets[flat])
-            chunk = raw[start : start + payload].view(stored_dtype).reshape(cs)
+            chunk = raw[start : start + payload].view(stored_dtype).reshape(cs)  # type: ignore[attr-defined]
             sel = tuple(slice(c * s, c * s + s) for c, s in zip(coord, cs, strict=True))
             out[sel] = chunk
         return out

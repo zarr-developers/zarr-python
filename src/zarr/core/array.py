@@ -889,7 +889,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         When sharding is used, returns the inner chunk sizes.
         Otherwise, returns the outer chunk sizes (same as `write_chunk_sizes`).
@@ -928,7 +930,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Always returns the outer chunk sizes, regardless of sharding.
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         Returns
         -------
@@ -2126,7 +2130,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         When sharding is used, returns the inner chunk sizes.
         Otherwise, returns the outer chunk sizes (same as `write_chunk_sizes`).
@@ -2164,7 +2170,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Always returns the outer chunk sizes, regardless of sharding.
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         Returns
         -------

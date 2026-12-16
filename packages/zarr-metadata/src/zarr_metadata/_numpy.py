@@ -1,13 +1,22 @@
-"""NumPy encodings that both Zarr formats use in fill values: numpy time ticks and `NaT`, and base64 byte strings.
+"""What NumPy and base64 fix for both Zarr formats: numpy time units, ticks and `NaT`, base64 byte strings, and the padding of a byte string.
 
-A v3 data type and a v2 dtype of the same NumPy family write their fill
-values the same way, so each encoding is defined once here.
+Each Zarr format has its own spec, and each definition states its own
+rules and cites its own spec. This module holds what both formats take
+from NumPy or from base64: which strings are base64 and which bytes they
+hold, that NumPy reads `μs` and `us` as one unit, that NumPy stores
+not-a-time as the smallest int64, and that NumPy pads a byte string with
+null bytes. Which values a format accepts is in the format's own
+definition, as is the reason that the format follows NumPy.
 """
 
+import base64
 import re
-from typing import Annotated, Final, Literal, NewType
+from collections.abc import Iterator, Mapping
+from typing import Annotated, Final, Literal, NewType, TypeVar, cast
 
 from annotated_types import Interval
+
+from zarr_metadata._json import ValidationProblem, shown
 
 NUMPY_TIME_UNITS: Final = (
     "Y",
@@ -51,6 +60,22 @@ The `numpy.timedelta64` spec says the same
 """
 
 
+_TimeConfiguration = TypeVar("_TimeConfiguration", bound=Mapping[str, object])
+
+
+def numpy_time_canonical(configuration: _TimeConfiguration) -> _TimeConfiguration:
+    """Return the configuration of a numpy time type with the unit `μs` written as `us`, as NumPy writes it.
+
+    NumPy reads both as microseconds: `np.dtype("<M8[μs]") ==
+    np.dtype("<M8[us]")`, and the `str` of both is `<M8[us]`
+    (https://numpy.org/doc/stable/reference/arrays.datetime.html#datetime-units).
+    Each format's definition says why it follows NumPy here.
+    """
+    if configuration.get("unit") != "μs":
+        return configuration
+    return cast("_TimeConfiguration", {**configuration, "unit": "us"})
+
+
 def numpy_time_fill_value_canonical(
     configuration: object, nested: object, value: NumpyTimeTicks | Literal["NaT"]
 ) -> NumpyTimeTicks | Literal["NaT"]:
@@ -76,6 +101,44 @@ def base64_bytes(value: str) -> Base64Bytes:
     return Base64Bytes(value)
 
 
+def base64_problems(value: str) -> Iterator[ValidationProblem]:
+    """Check that a fill value written as a string is standard-alphabet base64."""
+    try:
+        base64_bytes(value)
+    except ValueError:
+        yield ValidationProblem(
+            (), f"expected standard-alphabet base64, got {shown(value)}", "invalid_value"
+        )
+
+
+def base64_decoded(value: str) -> bytes | None:
+    """The bytes that `value` encodes in standard-alphabet base64; None when it is not such base64."""
+    try:
+        return base64.b64decode(base64_bytes(value))
+    except ValueError:
+        return None
+
+
+def base64_spelling(data: bytes) -> str:
+    """`data` in the single spelling of a base64 fill value, standard-alphabet base64: `"QR=="` decodes to the byte that `"QQ=="` spells."""
+    return base64.b64encode(data).decode("ascii")
+
+
+def base64_respelled(value: str) -> str:
+    """Return the bytes that the base64 `value` holds, in base64 again: `"QR=="` holds the byte that `"QQ=="` spells, so both become `"QQ=="`."""
+    return base64_spelling(base64.b64decode(value))
+
+
+def null_padded_bytes_spelling(value: str) -> str:
+    """Return the bytes that the base64 `value` holds, without their trailing null bytes, in base64 again: one spelling for each value of NumPy's `S`.
+
+    NumPy pads a value of `S` with null bytes to the type's size, and
+    reads it back without them, so `"QQ=="` and `"QQAA"` are the same
+    value. `"QR=="` decodes to the same byte as `"QQ=="`.
+    """
+    return base64_spelling(base64.b64decode(value).rstrip(b"\x00"))
+
+
 __all__ = [
     "NOT_A_TIME_TICKS",
     "NUMPY_TIME_MAX_SCALE_FACTOR",
@@ -84,5 +147,11 @@ __all__ = [
     "NumpyTimeScaleFactor",
     "NumpyTimeTicks",
     "base64_bytes",
+    "base64_decoded",
+    "base64_problems",
+    "base64_respelled",
+    "base64_spelling",
+    "null_padded_bytes_spelling",
+    "numpy_time_canonical",
     "numpy_time_fill_value_canonical",
 ]

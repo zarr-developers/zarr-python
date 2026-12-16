@@ -1,8 +1,11 @@
 """JSON values and the problems found in them. This is the lowest layer of the reader.
 
 `refine_json` is the single walk that both normalizes and checks a value.
-`refine_user_data` is the same walk over user data, where a non-finite
-number is kept as a float.
+It does not check that a number is finite. JSON has no NaN or infinity,
+but Python's `json` module reads and writes them, and whether text may
+hold one is for the code that parses and writes it to decide. An integer with more digits than the
+interpreter converts to text is refused, so every message and comparison
+can still write it; `json.loads` never builds one.
 Every layer (the checker, the definitions and the model) reports with
 `ValidationProblem` and `MetadataValidationError`.
 """
@@ -11,7 +14,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -321,7 +323,12 @@ def _holdable(value: object) -> bool:
     nested deeper than that. Such a value is not stored, because
     `is_canonical_json` rejects it.
     """
-    return is_canonical_json(value, finite=False)
+    return is_canonical_json(value)
+
+
+def missing_key(loc: tuple[str | int, ...], key: str) -> ValidationProblem:
+    """The problem for `key`, a required key that the object at `loc` does not hold. Every reader builds the problem here, so a missing key is reported the same way whichever reader finds it."""
+    return ValidationProblem((*loc, key), f"missing required key {key!r}", "missing_key")
 
 
 def not_an_object(value: object) -> tuple[ValidationProblem, ...]:
@@ -330,7 +337,7 @@ def not_an_object(value: object) -> tuple[ValidationProblem, ...]:
 
 
 def validate_json(value: object, loc: tuple[str | int, ...] = ()) -> tuple[ValidationProblem, ...]:
-    """Return every reason that `value`, located at `loc`, is not JSON, each at its own location: a non-finite float, a non-string key, a value of no JSON type, or nesting deeper than `JSON_DEPTH`, counted from the document root above `loc`."""
+    """Return every reason that `value`, located at `loc`, is not JSON, each at its own location: a non-string key, a value of no JSON type, or nesting deeper than `JSON_DEPTH`, counted from the document root above `loc`."""
     return with_input(refine_json(value, loc)[1], value, loc)
 
 
@@ -345,12 +352,12 @@ def is_object(value: object) -> TypeGuard[Mapping[object, object]]:
 
 
 def refined_object(value: object) -> dict[str, JSONValue]:
-    """Refine `value`, an object that a read found no problems in, as user data. The result is the document a model holds.
+    """Refine `value`, an object that a read found no problems in. The result is the document a model holds.
 
     Raises `TypeError` if `value` is not an object. This cannot happen
     after a read that found no problems.
     """
-    refined, _ = refine_user_data(value)
+    refined, _ = refine_json(value)
     if not isinstance(refined, dict):
         msg = f"expected an object a read found nothing wrong with, got {shown(value)}"
         raise TypeError(msg)
@@ -394,30 +401,20 @@ def refine_json(
     """`value` as JSON with arrays as tuples, or None with every reason it is not JSON.
 
     A single walk both normalizes and checks: a mapping becomes a `dict`
-    with string keys, a sequence becomes a tuple, and a float must be
-    finite. For a value that is not JSON, the result is None, with the
-    problems located at the leaves that are not JSON. JSON's `null` is
-    also None, but with no problems, so `value` is JSON exactly when there
-    are no problems.
+    with string keys, and a sequence becomes a tuple. For a value that is
+    not JSON, the result is None, with the problems located at the leaves
+    that are not JSON. JSON's `null` is also None, but with no problems, so
+    `value` is JSON exactly when there are no problems.
+
+    A float is JSON whatever its value. Python's `json` module reads and
+    writes `NaN`, `Infinity` and `-Infinity`, and whether a document may
+    hold them is left to the routines that read and write its text. Where
+    the spec gives such a number a meaning (a fill value), its own rule
+    says how it is written. An integer with more digits than the
+    interpreter converts to text is not JSON, since no message, comparison
+    or writer could write it.
     """
-    return _refine(value, loc, finite=True)
-
-
-def refine_user_data(
-    value: object, loc: tuple[str | int, ...] = ()
-) -> tuple[JSONValue | None, tuple[ValidationProblem, ...]]:
-    """Refine user data the same way `refine_json` refines JSON, but keep a non-finite number as a float.
-
-    A node's attributes are user data. The spec only requires each to be a
-    JSON value, and does not interpret any of them. zarr-python writes them
-    with the defaults of Python's `json` module, so an attribute can hold
-    `NaN`, `Infinity` or `-Infinity` (for example xarray's `_FillValue` or
-    a CF `missing_value`), which RFC 8259 does not allow. Wherever the spec
-    interprets a value, it writes those numbers as strings. So a validator
-    uses `refine_json` for values the spec interprets, and this function
-    only for user data.
-    """
-    return _refine(value, loc, finite=False)
+    return _refine(value, loc)
 
 
 _Refined = tuple[JSONValue | None, tuple[ValidationProblem, ...]]
@@ -464,22 +461,18 @@ def within(
     return tuple(dataclasses.replace(p, loc=p.loc[len(at) :]) for p in problems)
 
 
-def _refine(value: object, loc: tuple[str | int, ...], *, finite: bool) -> _Refined:
-    """`refine_json`, but a non-finite number counts as JSON unless `finite` is true."""
+def _refine(value: object, loc: tuple[str | int, ...]) -> _Refined:
+    """`refine_json` of `value` at `loc`."""
     # Check the exact types `json.loads` builds first, by type alone. Nearly
     # every value is one of these, so only the remaining values reach the
     # subclass checks below (a `StrEnum` member, an `IntEnum` member, a
     # mapping proxy).
-    if type(value) is str or type(value) is bool or value is None:
+    if type(value) is str or type(value) is bool or type(value) is float or value is None:
         return value, ()
     if type(value) is int:
         if _writable(value):
             return value, ()
         return None, (ValidationProblem(loc, _too_many_digits(value), "invalid_value"),)
-    if type(value) is float:
-        if not finite or math.isfinite(value):
-            return value, ()
-        return None, (_not_finite(value, loc),)
     cls = type(value)
     if cls is dict:
         mapping = True
@@ -487,9 +480,7 @@ def _refine(value: object, loc: tuple[str | int, ...], *, finite: bool) -> _Refi
         mapping = False
     else:
         if isinstance(value, float):
-            if not finite or math.isfinite(value):
-                return float(value), ()
-            return None, (_not_finite(value, loc),)
+            return float(value), ()
         if isinstance(value, int) and not isinstance(value, bool) and not _writable(value):
             return None, (ValidationProblem(loc, _too_many_digits(value), "invalid_value"),)
         if isinstance(value, bool):
@@ -519,13 +510,9 @@ def _refine(value: object, loc: tuple[str | int, ...], *, finite: bool) -> _Refi
         found_in_members: list[ValidationProblem] = []
         for key, item in cast("Mapping[object, object]", value).items():
             if not isinstance(key, str):
-                found_in_members.append(
-                    ValidationProblem(
-                        loc, f"non-string key {shown_key(key)} in JSON object", "invalid_type"
-                    )
-                )
+                found_in_members.append(non_string_key(key, loc))
                 continue
-            member, found = _refine(item, (*loc, key), finite=finite)
+            member, found = _refine(item, (*loc, key))
             found_in_members.extend(found)
             if len(found) == 0:
                 members[key] = member
@@ -533,16 +520,11 @@ def _refine(value: object, loc: tuple[str | int, ...], *, finite: bool) -> _Refi
     entries: list[JSONValue] = []
     found_in_entries: list[ValidationProblem] = []
     for index, item in enumerate(cast("Sequence[object]", value)):
-        entry, found = _refine(item, (*loc, index), finite=finite)
+        entry, found = _refine(item, (*loc, index))
         found_in_entries.extend(found)
         if len(found) == 0:
             entries.append(entry)
     return (tuple(entries) if len(found_in_entries) == 0 else None), tuple(found_in_entries)
-
-
-def _not_finite(value: float, loc: tuple[str | int, ...]) -> ValidationProblem:
-    """The problem for a non-finite number at `loc`, since JSON has no such numbers."""
-    return ValidationProblem(loc, f"non-finite float {value!r} is not JSON", "invalid_value")
 
 
 def _too_many_digits(value: int) -> str:
@@ -591,7 +573,7 @@ def shown(value: object) -> str:
     """`value` as a problem's message shows it: as JSON (`null`, `[1, 2]`), or as its repr when it is not JSON. A value the interpreter will not write (an integer with too many digits, or a value nested too deep) is described instead."""
     if isinstance(value, int) and not isinstance(value, bool) and not _writable(value):
         return f"an integer of {value.bit_length()} bits"
-    refined, problems = _refine(value, (), finite=False)
+    refined, problems = _refine(value, ())
     if any(problem.message == _PAST_THE_LEVELS for problem in problems):
         # Nested deeper than `JSON_DEPTH`. Say so instead of using the repr,
         # which overflows at a depth set by the interpreter and platform.
@@ -608,6 +590,11 @@ def shown(value: object) -> str:
         if isinstance(value, int):
             return f"an integer of {value.bit_length()} bits"
         return shown_by_python(value)
+
+
+def non_string_key(key: object, loc: tuple[str | int, ...]) -> ValidationProblem:
+    """The problem with `key`, a key that is not a string, of the object at `loc`: the one problem every reader reports for it."""
+    return ValidationProblem(loc, f"non-string key {shown_key(key)}", "invalid_type")
 
 
 def shown_key(key: object) -> str:
@@ -698,35 +685,31 @@ def _set_type(value: object) -> str:
     return json_type(value)
 
 
-def is_canonical_json(value: object, *, finite: bool = True) -> TypeGuard[JSONValue]:
+def is_canonical_json(value: object) -> TypeGuard[JSONValue]:
     """Whether `value` already uses the concrete containers in `JSONValue`, nested no deeper than `JSON_DEPTH`.
 
-    A non-finite number counts only when `finite` is false, as in user data
-    such as attributes: the document's reader decides where such a number
-    is allowed. The walk uses one frame per level of
-    nesting, `JSON_DEPTH` at most, as `refine_json` does. A reader does not
-    accept a container deeper than that as JSON, so this function does not
-    either, and the walk stops there.
+    The walk uses one frame per level of nesting, `JSON_DEPTH` at most, as
+    `refine_json` does. A reader does not accept a container deeper than
+    that as JSON, so this function does not either, and the walk stops
+    there.
     """
-    return _is_canonical(value, 0, finite=finite)
+    return _is_canonical(value, 0)
 
 
-def _is_canonical(value: object, depth: int, *, finite: bool) -> bool:
+def _is_canonical(value: object, depth: int) -> bool:
     """`is_canonical_json` of `value`, which is `depth` levels deep."""
-    if isinstance(value, float):
-        return not finite or math.isfinite(value)
-    if isinstance(value, (str, int, bool)) or value is None:
+    if isinstance(value, (str, int, float, bool)) or value is None:
         return True
     if depth >= JSON_DEPTH:
         return False
     if is_list_or_tuple(value):
         for item in value:  # noqa: SIM110 - a loop, not a generator, is one frame per level
-            if not _is_canonical(item, depth + 1, finite=finite):
+            if not _is_canonical(item, depth + 1):
                 return False
         return True
     if is_object(value):
         for key, item in value.items():
-            if not isinstance(key, str) or not _is_canonical(item, depth + 1, finite=finite):
+            if not isinstance(key, str) or not _is_canonical(item, depth + 1):
                 return False
         return True
     return False
@@ -841,13 +824,13 @@ __all__ = [
     "is_json",
     "json_type",
     "listed",
+    "missing_key",
     "nested_past_the_levels",
     "not_an_object",
     "outside_of",
     "parse_json",
     "prefixed",
     "refine_json",
-    "refine_user_data",
     "refused_kind",
     "said",
     "shown",

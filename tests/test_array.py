@@ -2627,6 +2627,25 @@ async def test_create_array_chunks_3d(
     assert arr.write_chunk_sizes == expected
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"zarr_format": 2}, {"shards": (4,)}],
+    ids=["v3", "v2", "sharded"],
+)
+async def test_chunk_sizes_zero_length(kwargs: dict[str, Any]) -> None:
+    """A zero-length dimension has zero chunks, so its chunk sizes are empty."""
+    arr = await create_array(store={}, shape=(0,), chunks=(2,), dtype="uint8", **kwargs)
+    assert arr.read_chunk_sizes == arr.write_chunk_sizes == ((),)
+
+
+def test_chunk_sizes_zero_length_rectilinear() -> None:
+    """A rectilinear array resized to zero length has zero chunks along that axis."""
+    with zarr.config.set({"array.rectilinear_chunks": True}):
+        arr = zarr.create_array({}, shape=(10,), chunks=[[3, 5, 2]], dtype="uint8")
+        arr.resize((0,))
+        assert arr.read_chunk_sizes == arr.write_chunk_sizes == ((),)
+
+
 async def test_create_array_huge_chunk_count() -> None:
     """Array creation must be O(1) in the number of chunks per dimension.
 

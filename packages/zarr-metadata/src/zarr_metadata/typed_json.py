@@ -63,10 +63,10 @@ how its module writes annotations:
 The returned value is a value of the TypedDict: arrays as tuples, and
 each object a new dict of the keys its type allows. Problems are values,
 not exceptions: `ValidationProblem(loc, message, kind)`, where `kind` is
-one of `missing_key`, `invalid_type`, `invalid_value`, `unknown_key` and
-`invalid_json`. A caller that tolerates undeclared keys can therefore
+one of `missing_key`, `invalid_type`, `invalid_value` and `unknown_key`.
+A caller that tolerates undeclared keys can therefore
 distinguish them from wrong values. Each problem carries the data in its
-message, as pydantic's errors and zod's issues do: `input` is the JSON
+message, as pydantic's errors do: `input` is the JSON
 in the value at `loc`, and `ctx` is what was expected there (a type's
 bounds, or the values of a `Literal`).
 
@@ -74,11 +74,13 @@ bounds, or the values of a `Literal`).
 as a JSON Schema.
 
 `check` supports only annotations that describe JSON shapes: `int`,
-`float` for any number, `bool`, `str`, `None`, `JSONValue`,
-`UserJSONValue` (a `JSONValue` whose numbers may also be non-finite, for
-user data such as attributes), a `Literal`,
-`tuple[T, ...]` and `tuple[T1, T2]`, a union, a TypedDict,
-`Mapping[str, V]`, a `NewType` and a type alias. A TypedDict that
+`float` for any number,
+`bool`, `str`, `None`, `JSONValue`, a `Literal`, `tuple[T, ...]` and
+`tuple[T1, T2]`, a union, a TypedDict,
+`Mapping[str, V]`, a `NewType` and a type alias. `check` does not check
+that a number is finite: a member typed `float` or `JSONValue` accepts a
+Python float that is NaN or an infinity, which is not JSON (RFC 8259
+has no such number). A TypedDict that
 contains anything else raises `TypeError`, naming the member and the
 TypedDict that contains it. The same happens for a TypedDict the spec
 itself forbids, such as one with a key that is both `Required` and
@@ -86,12 +88,13 @@ itself forbids, such as one with a key that is both `Required` and
 how its type arguments bind in its bases' keys. A string annotation
 resolves only in its module, so a TypedDict written inside a function
 cannot refer to a class defined in that function. On Python 3.11,
-`typing.TypedDict` does not record a class's bases, so a subclass
-evaluates its inherited annotations in its own module.
-`typing_extensions.TypedDict` records the bases on every version.
+`typing.TypedDict` does not record a class's bases, so a string nested
+inside a base's annotation, as in `tuple["Local", ...]`, is evaluated in
+the subclass's module. `typing_extensions.TypedDict` records the bases
+on every version.
 """
 
-from zarr_metadata._common import JSONValue, UserJSONValue
+from zarr_metadata._common import JSONValue
 from zarr_metadata._typed_json import (
     Loc,
     check,
@@ -100,6 +103,5 @@ from zarr_metadata._typed_json import (
 __all__ = [
     "JSONValue",
     "Loc",
-    "UserJSONValue",
     "check",
 ]

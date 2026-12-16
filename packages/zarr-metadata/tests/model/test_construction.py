@@ -219,7 +219,7 @@ def test_a_model_is_read_when_built_and_written_as_it_is() -> None:
 @pytest.mark.parametrize(
     ("model", "changes", "problems"),
     [
-        (ARRAY, {"fill_value": math.nan}, [(("fill_value",), "invalid_value")]),
+        (ARRAY, {"fill_value": b"0"}, [(("fill_value",), "invalid_type")]),
         (ARRAY, {"dimension_names": ("x", "y")}, [(("dimension_names",), "invalid_value")]),
         # Both problems are reported: the grid and the names each cover one dimension.
         (

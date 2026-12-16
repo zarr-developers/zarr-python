@@ -26,10 +26,9 @@ CONSOLIDATED_METADATA_EXTRA_FIELD: Final[GroupExtraFieldDefinition[Any]] = (
     GroupExtraFieldDefinition(
         name=ZARR_V3_CONSOLIDATED_METADATA_KEY,
         configuration=ZarrV3ConsolidatedMetadataEnvelopeJSON,
-        finite=False,
     )
 )
-"""A group's `consolidated_metadata` member, read as the envelope the core spec fixes. The documents it lists are not read: they may hold the non-finite numbers that node attributes may, and `ZarrV3ConsolidatedMetadata` reads them."""
+"""A group's `consolidated_metadata` member, read as the envelope the core spec fixes. The documents it lists are not read here: its configuration types them as `JSONValue`, and `ZarrV3ConsolidatedMetadata` reads them."""
 
 
 __all__ = [
