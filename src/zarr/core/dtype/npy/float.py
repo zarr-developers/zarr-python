@@ -286,7 +286,9 @@ class BaseFloat[
                 )
         elif zarr_format == 3:
             if check_json_float_v3(data):
-                return self._cast_scalar_unchecked(float_from_json_v3(data))
+                return self._cast_scalar_unchecked(
+                    float_from_json_v3(data, item_size=self.item_size)
+                )
             elif check_json_floatish_str(data):
                 return self._cast_scalar_unchecked(float(data))
             else:

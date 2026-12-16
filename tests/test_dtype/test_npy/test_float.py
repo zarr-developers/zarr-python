@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from tests.test_dtype.test_wrapper import BaseTestZDType
 from zarr.core.dtype.npy.float import Float16, Float32, Float64
@@ -223,3 +224,34 @@ def test_string_float_from_json_scalar() -> None:
     # Test that it works for v2 format too
     result = dtype_instance.from_json_scalar("1.5", zarr_format=2)
     assert result == np.float32(1.5)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "hex_value"),
+    [
+        (Float16(), "0x3f800000"),
+        (Float32(), "0x3c00"),
+        (Float32(), "0x0000000000000001"),
+        (Float64(), "0x3f800000"),
+    ],
+)
+def test_hex_fill_value_wrong_width_rejected(dtype: object, hex_value: str) -> None:
+    """A hex fill value must encode a number of the array's own type;
+    a string of another width is not silently read as that other type.
+    Regression test for
+    https://github.com/zarr-developers/zarr-python/issues/4731."""
+    with pytest.raises(ValueError, match="Invalid hexadecimal float value"):
+        dtype.from_json_scalar(hex_value, zarr_format=3)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "hex_value"),
+    [
+        (Float16(), "0x3c00"),
+        (Float32(), "0x3f800000"),
+        (Float64(), "0x3ff0000000000000"),
+    ],
+)
+def test_hex_fill_value_correct_width_accepted(dtype: object, hex_value: str) -> None:
+    """Correct-width hex fill values still decode as before."""
+    assert dtype.from_json_scalar(hex_value, zarr_format=3) == 1.0  # type: ignore[attr-defined]
