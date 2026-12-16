@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import unicodedata
 import warnings
@@ -43,7 +44,9 @@ from zarr.core.common import (
     NodeType,
     ShapeLike,
     ZarrFormat,
-    concurrent_map,
+    concurrent_iter,
+    expand_short_hand_name,
+    parse_named_configuration,
     parse_shapelike,
 )
 from zarr.core.config import config
@@ -65,6 +68,7 @@ from zarr.errors import (
     GroupNotFoundError,
     MetadataValidationError,
     NodeTypeValidationError,
+    UnknownCodecError,
     ZarrUserWarning,
 )
 from zarr.storage import StoreLike, StorePath
@@ -1639,20 +1643,30 @@ class AsyncGroup:
             else (ZARR_JSON,)
         )
         keys = [key async for key in self.store.list_dir(self.path) if key not in skip_keys]
-        kinds = await concurrent_map(
-            [(self.store_path / key, zarr_format) for key in keys],
-            _read_node_type,
-            limit=config.get("async.concurrency"),
+
+        async def read_kind(key: str) -> tuple[str, NodeType | None]:
+            return key, await _read_node_type(self.store_path / key, zarr_format)
+
+        # Yield each name as soon as its child is read, as `members()` does, so one slow
+        # child does not hold back the others.
+        tasks = concurrent_iter(
+            [(key,) for key in keys], read_kind, limit=config.get("async.concurrency")
         )
-        for key, kind in zip(keys, kinds, strict=True):
-            if kind is None:
-                warnings.warn(
-                    f"Object at {key} is not recognized as a component of a Zarr hierarchy.",
-                    ZarrUserWarning,
-                    stacklevel=1,
-                )
-            elif node_type is None or kind == node_type:
-                yield key
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                key, kind = await next_done
+                if kind is None:
+                    warnings.warn(
+                        f"Object at {key} is not recognized as a component of a Zarr hierarchy.",
+                        ZarrUserWarning,
+                        stacklevel=1,
+                    )
+                elif node_type is None or kind == node_type:
+                    yield key
+        finally:
+            # A caller that stops early, or a child that fails, leaves the other reads running.
+            for task in tasks:
+                task.cancel()
 
     async def keys(self) -> AsyncGenerator[str, None]:
         """Iterate over member names without opening the members."""
@@ -3743,7 +3757,11 @@ async def _iter_members_deep(
 
 
 async def _read_node_type(store_path: StorePath, zarr_format: ZarrFormat) -> NodeType | None:
-    """Read only the metadata needed to identify a node, without parsing codec pipelines."""
+    """Identify the node at `store_path` without requiring its codec implementations.
+
+    Array documents are checked as `_check_array_document` describes. Returns None when
+    there is no node at `store_path`.
+    """
     if zarr_format == 2:
         # Match get_node's precedence when both metadata documents are present.
         for filename, kind in ((ZARRAY_JSON, "array"), (ZGROUP_JSON, "group")):
@@ -3752,6 +3770,8 @@ async def _read_node_type(store_path: StorePath, zarr_format: ZarrFormat) -> Nod
                 metadata = buffer_to_json_object(buffer)
                 if parse_zarr_format(metadata.get("zarr_format")) != 2:
                     raise MetadataValidationError("Expected zarr_format 2")
+                if kind == "array":
+                    _check_array_document(metadata, 2, store_path.path)
                 return cast("NodeType", kind)
         return None
 
@@ -3761,7 +3781,53 @@ async def _read_node_type(store_path: StorePath, zarr_format: ZarrFormat) -> Nod
     metadata = buffer_to_json_object(buffer)
     if parse_zarr_format(metadata.get("zarr_format")) != 3:
         raise MetadataValidationError("Expected zarr_format 3")
-    return parse_node_type(metadata.get("node_type"))
+    node_type = parse_node_type(metadata.get("node_type"))
+    if node_type == "array":
+        _check_array_document(metadata, 3, store_path.path)
+    return node_type
+
+
+def _check_array_document(document: dict[str, JSON], zarr_format: ZarrFormat, path: str) -> None:
+    """Raise for an array document that opening the array would reject, unless the only
+    problem is a codec whose implementation is not installed.
+
+    With an unavailable codec, a format 3 document is checked up to its codecs, which the
+    parser reads after the shape, data type, fill value and chunk layout. A format 2
+    document is checked again with its compressor and then its filters set aside.
+    """
+    if zarr_format == 2:
+        _check_v2_codec_shape(document)
+        for attempt in (document, {**document, "compressor": None}):
+            try:
+                ArrayV2Metadata.from_dict(attempt, path=path)
+            except UnknownCodecError:
+                continue
+            return
+        ArrayV2Metadata.from_dict({**document, "compressor": None, "filters": None}, path=path)
+        return
+
+    codecs = document.get("codecs")
+    if not isinstance(codecs, list):
+        raise MetadataValidationError("codecs", "a list", codecs)
+    for codec in codecs:
+        parse_named_configuration(expand_short_hand_name(codec), require_configuration=False)
+    with contextlib.suppress(UnknownCodecError):
+        ArrayV3Metadata.from_dict(document, path=path)
+
+
+def _check_v2_codec_shape(document: dict[str, JSON]) -> None:
+    """Check that a format 2 compressor and filters are codec configurations, before
+    they are set aside for being unavailable."""
+    compressor = document.get("compressor")
+    filters = document.get("filters")
+    configs = [compressor] if compressor is not None else []
+    if filters is not None:
+        if not isinstance(filters, list):
+            raise MetadataValidationError("filters", "a list or null", filters)
+        configs.extend(filters)
+    for config_ in configs:
+        if not isinstance(config_, dict) or not isinstance(config_.get("id"), str):
+            raise MetadataValidationError("codec", "an object with a string id", config_)
 
 
 async def _read_metadata_v3(store: Store, path: str) -> ArrayV3Metadata | GroupMetadata:
