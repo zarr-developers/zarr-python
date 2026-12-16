@@ -183,3 +183,88 @@ def test_keys_invalid_format(zarr_format: ZarrFormat, filename: str, metadata: b
     )
     with pytest.raises((ValueError, MetadataValidationError)):
         list(group.keys())
+
+
+async def _rewrite_array_metadata(
+    group: zarr.AsyncGroup, name: str, zarr_format: ZarrFormat, **changes: Any
+) -> None:
+    metadata_path = group.store_path / name / (".zarray" if zarr_format == 2 else "zarr.json")
+    buffer = await metadata_path.get()
+    assert buffer is not None
+    metadata = json.loads(buffer.to_bytes()) | changes
+    await metadata_path.set(
+        default_buffer_prototype().buffer.from_bytes(json.dumps(metadata).encode())
+    )
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("uninstalled_codec", [False, True])
+@pytest.mark.parametrize("method", ["keys", "array_keys"])
+@pytest.mark.parametrize(
+    "changes",
+    [{"shape": [-1]}, {"shape": "invalid"}, {"fill_value": "not a number"}],
+    ids=["negative-shape", "string-shape", "bad-fill-value"],
+)
+async def test_keys_reject_malformed_array_metadata(
+    zarr_format: ZarrFormat, uninstalled_codec: bool, method: str, changes: dict[str, Any]
+) -> None:
+    """Listing rejects an array document that opening the array rejects, whether or not
+    its codecs are installed."""
+    group = await zarr.api.asynchronous.create_group(store=MemoryStore(), zarr_format=zarr_format)
+    await group.create_array("broken", shape=(1,), dtype="i4")
+    if uninstalled_codec:
+        if zarr_format == 2:
+            changes = changes | {"compressor": {"id": "example.uninstalled"}}
+        else:
+            changes = changes | {"codecs": [{"name": "example.uninstalled"}]}
+    await _rewrite_array_metadata(group, "broken", zarr_format, **changes)
+    with pytest.raises((ValueError, TypeError, MetadataValidationError)):
+        [key async for key in getattr(group, method)()]
+
+
+@pytest.mark.parametrize(
+    ("zarr_format", "changes"),
+    [
+        (3, {"codecs": "invalid"}),
+        (3, {"codecs": [{"configuration": {}}]}),
+        (2, {"compressor": "invalid"}),
+        (2, {"filters": {"id": "example.uninstalled"}}),
+    ],
+    ids=["v3-codecs-string", "v3-codec-without-name", "v2-compressor-string", "v2-filters-object"],
+)
+async def test_keys_reject_malformed_codecs(
+    zarr_format: ZarrFormat, changes: dict[str, Any]
+) -> None:
+    group = await zarr.api.asynchronous.create_group(store=MemoryStore(), zarr_format=zarr_format)
+    await group.create_array("broken", shape=(1,), dtype="i4")
+    await _rewrite_array_metadata(group, "broken", zarr_format, **changes)
+    with pytest.raises((ValueError, TypeError, MetadataValidationError)):
+        [key async for key in group.array_keys()]
+
+
+async def test_keys_v2_object_dtype_with_uninstalled_compressor() -> None:
+    """Setting an unavailable compressor aside keeps the filters that define an object dtype."""
+    group = await zarr.api.asynchronous.create_group(store=MemoryStore(), zarr_format=2)
+    await group.create_array("strings", shape=(1,), dtype=str)
+    await _rewrite_array_metadata(group, "strings", 2, compressor={"id": "example.uninstalled"})
+    assert [key async for key in group.array_keys()] == ["strings"]
+
+
+@pytest.mark.parametrize("method", ["keys", "array_keys"])
+async def test_keys_yield_before_slow_sibling(method: str) -> None:
+    group = await zarr.api.asynchronous.create_group(store=MemoryStore())
+    await group.create_array("fast", shape=(1,), dtype="i4")
+    await group.create_array("slow", shape=(1,), dtype="i4")
+    original_get = group.store.get
+    release_slow = asyncio.Event()
+
+    async def get(key: str, *args: Any, **kwargs: Any) -> Buffer | None:
+        if key.startswith("slow/"):
+            await release_slow.wait()
+        return await original_get(key, *args, **kwargs)
+
+    with patch.object(group.store, "get", get):
+        names = aiter(getattr(group, method)())
+        assert await asyncio.wait_for(anext(names), timeout=5) == "fast"
+        release_slow.set()
+        assert [key async for key in names] == ["slow"]
