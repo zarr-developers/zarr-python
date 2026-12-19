@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import posixpath
 import warnings
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
@@ -247,8 +248,29 @@ class FsspecStore(Store):
             # before fsspec==2024.3.1
             from fsspec.core import url_to_fs
 
-        opts = storage_options or {}
-        opts = {"asynchronous": True, **opts}
+        from fsspec.core import split_protocol
+        from fsspec.registry import get_filesystem_class
+        from fsspec.utils import stringify_path
+
+        url = stringify_path(url)
+        opts = dict(storage_options) if storage_options else {}
+        # Find the class of the filesystem that `url_to_fs` passes `asynchronous` to:
+        # the outermost one in a chained URL.
+        if "::" in url:
+            head = url.split("::", 1)[0]
+            protocol = split_protocol(head)[0] or head
+        else:
+            protocol = opts.get("protocol") or split_protocol(url)[0] or "file"
+        try:
+            fs_class = get_filesystem_class(protocol)
+        except ValueError:
+            # Not a protocol name: fsspec reads a chain head like this as a local path.
+            fs_class = None
+        # Pass asynchronous=True only to an async filesystem class. Sync filesystems
+        # don't need it, and some (e.g., sftp, which hands it to paramiko) reject it;
+        # _make_async below wraps them instead.
+        if getattr(fs_class, "async_impl", False):
+            opts.setdefault("asynchronous", True)
 
         fs, path = url_to_fs(url, **opts)
         if not fs.async_impl:
@@ -426,20 +448,41 @@ class FsspecStore(Store):
 
     async def list_dir(self, prefix: str) -> AsyncIterator[str]:
         # docstring inherited
-        prefix = f"{self.path}/{prefix.rstrip('/')}"
+        # A store path of "" or "/" is the root of the filesystem. Joining it with a
+        # leading "/" gives "/a" or "//a", which ReferenceFileSystem does not find,
+        # since it keys entries by bare names like "a/zarr.json".
+        root = self.path.rstrip("/")
+        prefix = f"{root}/{prefix.rstrip('/')}" if root else prefix.rstrip("/")
         try:
             allfiles = await self.fs._ls(prefix, detail=False)
         except FileNotFoundError:
             return
-        for onefile in (a.replace(f"{prefix}/", "") for a in allfiles):
-            yield onefile.removeprefix(self.path).removeprefix("/")
+        seen: set[str] = set()
+        for onefile in allfiles:
+            name = onefile.replace(f"{prefix}/", "").removeprefix(self.path).removeprefix("/")
+            if onefile.startswith(("http://", "https://")):
+                # An HTTP listing is scraped from the links on an HTML page. In-page anchors
+                # and queries name the page itself, not an object, and relative links such
+                # as "./a" need normalizing.
+                if "#" in name or "?" in name:
+                    continue
+                name = posixpath.normpath(name)
+            # Only direct children, each once: an HTTP listing marks directories with a
+            # trailing "/", and a link back to the listed directory reduces to "" or ".".
+            name = name.rstrip("/")
+            if name in ("", ".", "..") or "/" in name or name in seen:
+                continue
+            seen.add(name)
+            yield name
 
     async def list_prefix(self, prefix: str) -> AsyncIterator[str]:
         # docstring inherited
+        # Same root handling as list_dir.
+        root = self.path.rstrip("/")
         for onefile in await self.fs._find(
-            f"{self.path}/{prefix}", detail=False, maxdepth=None, withdirs=False
+            f"{root}/{prefix}" if root else prefix, detail=False, maxdepth=None, withdirs=False
         ):
-            yield onefile.removeprefix(f"{self.path}/")
+            yield onefile.removeprefix(f"{root}/") if root else onefile.removeprefix("/")
 
     async def getsize(self, key: str) -> int:
         path = _dereference_path(self.path, key)

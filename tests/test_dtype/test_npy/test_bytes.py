@@ -1,9 +1,18 @@
+import base64
+import json
+from typing import Any
+
 import numpy as np
 import pytest
 
+import zarr
 from tests.test_dtype.test_wrapper import BaseTestZDType
+from zarr.core.buffer import cpu
+from zarr.core.common import JSON, ZarrFormat
 from zarr.core.dtype.npy.bytes import NullTerminatedBytes, RawBytes, VariableLengthBytes
+from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.errors import UnstableSpecificationWarning
+from zarr.storage import MemoryStore
 
 
 class TestNullTerminatedBytes(BaseTestZDType):
@@ -171,3 +180,133 @@ def test_invalid_size(zdtype_cls: type[NullTerminatedBytes] | type[RawBytes]) ->
     msg = f"length must be >= 1, got {length}."
     with pytest.raises(ValueError, match=msg):
         zdtype_cls(length=length)
+
+
+@pytest.mark.parametrize(
+    ("zdtype", "data", "expected"),
+    [
+        (VariableLengthBytes(), [], b""),
+        (VariableLengthBytes(), [97, 98], b"ab"),
+        (VariableLengthBytes(), [0, 255], b"\x00\xff"),
+        (RawBytes(length=1), [0], np.void(b"\x00")),
+        (RawBytes(length=2), [97, 98], np.void(b"ab")),
+        (RawBytes(length=3), [0, 255, 0], np.void(b"\x00\xff\x00")),
+    ],
+)
+def test_byte_list_fill_value(
+    zdtype: VariableLengthBytes | RawBytes, data: list[int], expected: bytes | np.void
+) -> None:
+    """
+    Test that `VariableLengthBytes` and `RawBytes` read a JSON list of byte values as a
+    Zarr format 3 fill value, and that the result matches the base64 form of the same
+    bytes.
+    """
+    as_base64 = base64.standard_b64encode(bytes(data)).decode("ascii")
+    from_byte_list = zdtype.from_json_scalar(data, zarr_format=3)
+    assert from_byte_list == expected
+    assert type(from_byte_list) is type(expected)
+    assert from_byte_list == zdtype.from_json_scalar(as_base64, zarr_format=3)
+
+
+@pytest.mark.parametrize("zdtype", [VariableLengthBytes(), RawBytes(length=1)])
+@pytest.mark.parametrize("data", [[256], [-1], ["a"], [97.0], [True], [[97]]])
+def test_byte_list_fill_value_invalid_element(
+    zdtype: VariableLengthBytes | RawBytes, data: JSON
+) -> None:
+    """
+    Test that a JSON list with an element that is not an integer in the range [0, 255]
+    is rejected as a fill value.
+    """
+    with pytest.raises(TypeError, match="byte values"):
+        zdtype.from_json_scalar(data, zarr_format=3)
+
+
+@pytest.mark.parametrize("zdtype", [VariableLengthBytes(), RawBytes(length=2)])
+def test_byte_list_fill_value_zarr_v2(zdtype: VariableLengthBytes | RawBytes) -> None:
+    """
+    Test that a JSON list of byte values is rejected in Zarr format 2, where a fill
+    value is a base64 string.
+    """
+    with pytest.raises(TypeError, match=r"Expected a base64-encoded string\.$"):
+        zdtype.from_json_scalar([97, 98], zarr_format=2)
+
+
+@pytest.mark.parametrize("data", [[], [97], [97, 98, 99]])
+def test_raw_bytes_byte_list_fill_value_wrong_length(data: list[int]) -> None:
+    """
+    Test that `RawBytes` rejects a JSON list of byte values that does not hold one value
+    for each byte of the data type.
+    """
+    with pytest.raises(ValueError, match=f"Expected a list of 2 byte values, got {len(data)}"):
+        RawBytes(length=2).from_json_scalar(data, zarr_format=3)
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_null_terminated_bytes_byte_list_fill_value(zarr_format: ZarrFormat) -> None:
+    """
+    Test that `NullTerminatedBytes` rejects a JSON list of byte values. Its fill values
+    are base64 strings in both Zarr formats.
+    """
+    with pytest.raises(TypeError, match=r"Expected a base64-encoded string\.$"):
+        NullTerminatedBytes(length=2).from_json_scalar([97, 98], zarr_format=zarr_format)
+
+
+@pytest.mark.parametrize(
+    ("data_type", "codecs", "fill_value"),
+    [
+        ("bytes", [{"name": "vlen-bytes"}], []),
+        ("bytes", [{"name": "vlen-bytes"}], [104, 105]),
+        ("variable_length_bytes", [{"name": "vlen-bytes"}], []),
+        ("variable_length_bytes", [{"name": "vlen-bytes"}], [104, 105]),
+        (
+            {"name": "raw_bytes", "configuration": {"length_bytes": 2}},
+            [{"name": "bytes"}],
+            [104, 105],
+        ),
+    ],
+)
+def test_byte_list_fill_value_stored_array(
+    data_type: Any, codecs: list[dict[str, Any]], fill_value: list[int]
+) -> None:
+    """
+    Test that a stored Zarr format 3 array whose fill value is a list of byte values can
+    be opened and read, and that its metadata serializes the fill value as base64.
+    """
+    document = {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [2],
+        "data_type": data_type,
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2]}},
+        "chunk_key_encoding": {"name": "default"},
+        "fill_value": fill_value,
+        "codecs": codecs,
+    }
+    store = MemoryStore({"zarr.json": cpu.Buffer.from_bytes(json.dumps(document).encode())})
+    expected = bytes(fill_value)
+
+    arr = zarr.open_array(store, mode="r")
+
+    assert [bytes(value) for value in np.asarray(arr[:])] == [expected, expected]
+    with pytest.warns(UnstableSpecificationWarning):
+        serialized = arr.metadata.to_dict()
+    assert serialized["fill_value"] == base64.standard_b64encode(expected).decode("ascii")
+
+
+def test_raw_bytes_byte_list_fill_value_wrong_length_stored_array() -> None:
+    """
+    Test that array metadata whose `raw_bytes` fill value is a list of the wrong length
+    is rejected when it is read.
+    """
+    document = {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [2],
+        "data_type": {"name": "raw_bytes", "configuration": {"length_bytes": 2}},
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [2]}},
+        "chunk_key_encoding": {"name": "default"},
+        "fill_value": [104, 105, 106],
+        "codecs": [{"name": "bytes"}],
+    }
+    with pytest.raises(TypeError, match="Invalid fill_value"):
+        ArrayV3Metadata.from_dict(document)  # type: ignore[arg-type]

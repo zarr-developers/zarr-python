@@ -179,6 +179,40 @@ async def test_sharding_use_of_gpu_prototype() -> None:
         assert cp.array_equal(expect, got)
 
 
+@gpu_test
+@pytest.mark.filterwarnings(
+    "ignore:Creating a zarr.buffer.gpu.Buffer with an array that does not support:zarr.errors.ZarrUserWarning"
+)
+@pytest.mark.parametrize(
+    "pipeline",
+    [
+        "zarr.core.codec_pipeline.BatchedCodecPipeline",
+        "zarr.core.codec_pipeline.FusedCodecPipeline",
+    ],
+)
+@pytest.mark.parametrize("compressors", [None, "auto"])
+def test_read_sharded_array_into_gpu_memory(
+    pipeline: str, compressors: Literal["auto"] | None
+) -> None:
+    """Both codec pipelines read sharded arrays, compressed or not, into CuPy arrays.
+
+    The uncompressed case takes the sharding codec's whole-shard fast path, which
+    once copied each shard to host memory and then failed to assign it into the
+    device output (zarr-developers/zarr-python#4654).
+    """
+    store = MemoryStore()
+    z = zarr.create_array(
+        store, shape=(100,), chunks=(10,), shards=(50,), dtype="int32", compressors=compressors
+    )
+    z[:] = np.arange(100, dtype="int32")
+
+    with zarr.config.enable_gpu(), zarr.config.set({"codec_pipeline.path": pipeline}):
+        got = zarr.open_array(store, mode="r")[:]
+
+    assert isinstance(got, cp.ndarray)
+    assert cp.array_equal(got, cp.arange(100, dtype="int32"))
+
+
 def test_numpy_buffer_prototype() -> None:
     buffer = cpu.buffer_prototype.buffer.create_zero_length()
     ndbuffer = cpu.buffer_prototype.nd_buffer.create(shape=(1, 2), dtype=np.dtype("int64"))
@@ -196,6 +230,15 @@ def test_gpu_buffer_prototype() -> None:
     assert isinstance(ndbuffer.as_ndarray_like(), cp.ndarray)
     with pytest.raises(ValueError, match="Buffer does not contain a single scalar value"):
         ndbuffer.as_scalar()
+
+
+@pytest.mark.parametrize(("shape", "key"), [((), ()), ((3, 4), (1, 2))])
+def test_cpu_ndbuffer_getitem_returns_view(shape: tuple[int, ...], key: tuple[int, ...]) -> None:
+    # https://github.com/zarr-developers/zarr-python/issues/4464
+    data = np.full(shape, b"x" * 10)
+    item = cpu.NDBuffer.from_numpy_array(data)[key].as_numpy_array()
+    assert item.shape == ()
+    assert np.shares_memory(item, data)
 
 
 # TODO: the same test for other buffer classes
@@ -296,3 +339,32 @@ def test_all_equal_distinguishes_negative_zero(dtype: str) -> None:
     assert not cpu.NDBuffer.from_numpy_array(negative).all_equal(0.0)
     assert cpu.NDBuffer.from_numpy_array(negative).all_equal(-0.0)
     assert not cpu.NDBuffer.from_numpy_array(positive).all_equal(-0.0)
+
+
+@pytest.mark.parametrize("kind", ["M8", "m8"])
+@pytest.mark.parametrize("byteorder", ["<", ">"])
+@pytest.mark.parametrize("scale_factor", [2, 2**31 - 1])
+@pytest.mark.parametrize("fill_value", [None, 0, "NaT"])
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.filterwarnings(
+    "ignore:The 'generic' unit for NumPy timedelta is deprecated:DeprecationWarning"
+)
+def test_cpu_generic_time_allocation(
+    kind: str,
+    byteorder: str,
+    scale_factor: int,
+    fill_value: int | str | None,
+    order: Literal["C", "F"],
+) -> None:
+    """Both allocation paths retain generic scale even when NumPy drops it."""
+    dtype = np.dtype(f"{byteorder}{kind}[{scale_factor}generic]")
+    empty = cpu.NDBuffer.empty((2, 3), dtype=dtype, order=order)
+    filled = cpu.NDBuffer.create(shape=(2, 3), dtype=dtype, order=order, fill_value=fill_value)
+    for buffer in (empty, filled):
+        assert buffer.dtype == dtype
+        array = buffer.as_numpy_array()
+        assert array.flags.c_contiguous if order == "C" else array.flags.f_contiguous
+    expected = -(2**63) if fill_value == "NaT" else 0
+    np.testing.assert_array_equal(
+        filled.as_numpy_array().view(dtype.byteorder + "i8"), np.full((2, 3), expected)
+    )

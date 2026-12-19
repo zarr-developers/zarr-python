@@ -116,6 +116,21 @@ The following sections provide details on breaking changes in Zarr-Python 3.
    `zarr.core.common.ShapeLike` input rather than separate arguments for each dimension.
    Use `resize((10,10))` in place of `resize(10,10)`.
 
+4. Indexing a single element returns a 0-dimensional array - a selection that picks out one
+   element returned a NumPy scalar in Zarr-Python 2. In Zarr-Python 3 it returns a
+   0-dimensional `numpy.ndarray`, which follows the
+   [Python array API standard](https://data-apis.org/array-api/latest/API_specification/generated/array_api.array.__getitem__.html),
+   where `__getitem__` returns an array. Arrays whose shape is `()` changed in the other
+   direction: reading one returned a 0-dimensional `numpy.ndarray` in Zarr-Python 2 and
+   returns a NumPy scalar in Zarr-Python 3. Call `item()` on the result for a Python scalar,
+   or index it with `()` for a NumPy scalar:
+
+   ```diff
+   - value = arr[0]         # numpy.float64
+   + value = arr[0].item()  # float
+   + value = arr[0][()]     # numpy.float64
+   ```
+
 ### The Group class
 
 1. Disallow direct construction - use [`zarr.open_group`][] or [`zarr.create_group`][]
@@ -165,6 +180,13 @@ The following stores have been renamed or changed:
 | `DirectoryStore`   | [`zarr.storage.LocalStore`][]          |
 | `FSStore`          | [`zarr.storage.FsspecStore`][]         |
 | `TempStore`        | Use [`tempfile.TemporaryDirectory`][] with [`LocalStore`][zarr.storage.LocalStore]  |
+| `LRUStoreCache`    | [`zarr.experimental.cache_store.CacheStore`][] (experimental) |
+
+`LRUStoreCache` has no stable equivalent in Zarr-Python 3. The experimental
+[`CacheStore`](experimental.md#cachestore) wraps a store and caches its contents in a second
+store, evicting the least recently used entries once `max_size` is reached. For remote data read
+through [`FsspecStore`][zarr.storage.FsspecStore], fsspec's caching filesystems
+(`fsspec.implementations.cached`, e.g. a `simplecache::s3://...` URL) are another option.
 
 A number of deprecated stores were also removed.
 See [issue #1274](https://github.com/zarr-developers/zarr-python/issues/1274) for more details on the removal of these stores.
@@ -224,9 +246,9 @@ The following functions / methods have not been ported to Zarr-Python 3:
 - `zarr.copy_all` ([issue #2407](https://github.com/zarr-developers/zarr-python/issues/2407))
 - `zarr.copy_store` ([issue #2407](https://github.com/zarr-developers/zarr-python/issues/2407))
 
-The following features (corresponding to function arguments to functions in
-  `zarr`) have not been ported to Zarr-Python 3. Using these features
-  will raise a warning or a `NotImplementedError`:
+The following function arguments from Zarr-Python 2 are accepted but ignored by
+  Zarr-Python 3. Passing them emits a `ZarrDeprecationWarning`, and they will be
+  removed in a release after February 2027:
 
 - `cache_attrs`
 - `cache_metadata`

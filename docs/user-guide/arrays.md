@@ -194,13 +194,62 @@ arr_f = arr.with_config({"order": "F"})
 print(arr_f.config)
 ```
 
+## Zarr format 3 codec pipeline
+
+Zarr format 3 stores a single ordered list of codecs in the
+[`codecs`](https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#array-metadata-codecs)
+field of array metadata. The
+[Zarr format 3 specification](https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#chunk-encoding)
+classifies each codec by the input and output of its encode transform, as
+"array -> array", "array -> bytes", or "bytes -> bytes", and requires the list to
+contain zero or more array -> array codecs, followed by exactly one
+array -> bytes codec, followed by zero or more bytes -> bytes codecs.
+
+Zarr-Python's array creation functions expose that list through three
+parameters: `filters`, `serializer`, and `compressors`. These names are not
+defined in the Zarr format 3 specification. They are Zarr-Python aliases for
+the specification's codec kinds:
+
+- `filters`: the array -> array codecs, given as
+  [`zarr.abc.codec.ArrayArrayCodec`][] instances. These transform chunk arrays
+  into chunk arrays before serialization.
+- `serializer`: the array -> bytes codec, given as one
+  [`zarr.abc.codec.ArrayBytesCodec`][] instance. This transforms a chunk array
+  into bytes. Every Zarr format 3 array needs exactly one array -> bytes codec,
+  either supplied explicitly or chosen by default.
+- `compressors`: the bytes -> bytes codecs, given as
+  [`zarr.abc.codec.BytesBytesCodec`][] instances. These transform bytes into
+  bytes after serialization.
+
+The `compressors` parameter is only for bytes-to-bytes codecs. If a codec is an
+`ArrayBytesCodec`, pass it with `serializer`, not `compressors`. For example, the
+built-in [`zarr.codecs.BytesCodec`][] can be supplied explicitly as the serializer:
+
+```python exec="true" session="arrays" source="above" result="ansi"
+serializer = zarr.codecs.BytesCodec(endian="little")
+z_explicit_serializer = zarr.create_array(
+    store="data/example-explicit-serializer.zarr",
+    shape=(100,),
+    chunks=(10,),
+    dtype="int32",
+    serializer=serializer,
+    compressors=None,
+    overwrite=True,
+)
+print(z_explicit_serializer.serializer)
+print(f"Compressors: {z_explicit_serializer.compressors}")
+```
+
+The same rule applies to third-party Zarr format 3 codecs: if the codec is
+documented as an `ArrayBytesCodec`, provide an instance as `serializer=...`.
+
 ## Compressors
 
 A number of different compressors can be used with Zarr. Zarr includes Blosc,
 Zstandard and Gzip compressors. Additional compressors are available through
 a separate package called [NumCodecs](https://numcodecs.readthedocs.io/en/stable/) which provides various
 compressor libraries including LZ4, Zlib, BZ2 and LZMA.
-Different compressors can be provided via the `compressors` keyword
+Different bytes-to-bytes compressors can be provided via the `compressors` keyword
 argument accepted by all array creation functions. For example:
 
 ```python exec="true" session="arrays" source="above" result="ansi"
@@ -500,6 +549,13 @@ z[:] = data
 print(np.all(z.oindex[[0, 2], :] == z[[0, 2], :]))
 ```
 
+### Repeated indices
+
+If an index array used for writing names an element more than once, the element is
+set to one of the values given for it, and which one is unspecified, as in NumPy.
+This applies to coordinate and orthogonal writes, through `vindex`, `oindex`
+or the square bracket operator. Remove repeated indices if the result matters.
+
 ### Block indexing
 
 Zarr also supports block indexing, which allows selections of whole chunks based on their
@@ -673,6 +729,28 @@ z_regular = zarr.create_array(
 print(z_regular.write_chunk_sizes)
 ```
 
+A zero-length dimension has zero chunks, so its tuple is empty (`()`), as
+`cdata_shape` reports. A regular grid has ceil(0 / chunk length) = 0 chunks
+along such a dimension. For a rectilinear grid, the
+[rectilinear chunk grid spec](https://github.com/zarr-developers/zarr-extensions/tree/main/chunk-grids/rectilinear)
+says an integer chunk edge length on an axis of length 0 declares zero chunks,
+and for listed edge lengths zarr-python counts only the chunks that overlap the
+array extent. dask writes such a dimension as
+`(0,)` and rejects `()`, so replace `()` with `(0,)` before passing these sizes
+to dask:
+
+```python exec="true" session="arrays" source="above" result="ansi"
+z_empty = zarr.create_array(
+    store=zarr.storage.MemoryStore(),
+    shape=(0, 80),
+    chunks=(30, 40),
+    dtype='int32',
+)
+print(z_empty.write_chunk_sizes)
+dask_chunks = tuple((0,) if sizes == () else sizes for sizes in z_empty.write_chunk_sizes)
+print(dask_chunks)
+```
+
 Note that the `.chunks` property is not available for non-sharded rectilinear
 arrays, since there is no single uniform chunk shape — use `.write_chunk_sizes`
 (or `.read_chunk_sizes`) instead. Sharded arrays always have `.chunks`: it
@@ -706,6 +784,12 @@ The `append` method also works with rectilinear arrays:
 z.append(np.arange(10, dtype='float64'))
 print(f"After append:  shape={z.shape}, chunk_sizes={z.write_chunk_sizes}")
 ```
+
+A rectilinear array can also be created with a zero-length dimension: because no
+non-empty list of positive chunk sizes can sum to 0, the chunk sizes given for such a
+dimension are stored as-is and describe the chunks the dimension will grow into
+on `append` or `resize` — the same state as resizing an existing rectilinear
+dimension down to 0.
 
 ### Compressors and filters
 
