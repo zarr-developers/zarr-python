@@ -27,7 +27,7 @@ from zarr.core.metadata.repair import (
 from zarr.core.metadata.v3 import RectilinearChunkGridMetadata, RegularChunkGridMetadata
 from zarr.core.sync import sync
 from zarr.dtype import Int16
-from zarr.errors import ZarrUserWarning
+from zarr.errors import UnstableSpecificationWarning, ZarrUserWarning
 from zarr.storage import LocalStore, MemoryStore, StorePath
 from zarr.storage._common import make_store_path
 
@@ -233,6 +233,65 @@ def test_invalid_repaired_document_raises_without_warning(doc: dict[str, JSON], 
         warnings.simplefilter("error", ZarrUserWarning)
         with pytest.raises(ValueError, match=error):
             metadata_cls.from_dict(doc)
+
+
+def _v3_bytes_doc(data_type: str, fill_value: Any) -> dict[str, JSON]:
+    """A Zarr format 3 document of a 0-d variable-length bytes array, as written
+    before Zarr 3.1 (see `_legacy_bytes_fill_value_v3`)."""
+    return {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [],
+        "data_type": data_type,
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": []}},
+        "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+        "fill_value": fill_value,
+        "codecs": [
+            {"name": "vlen-bytes", "configuration": {}},
+            {"name": "zstd", "configuration": {"level": 0, "checksum": False}},
+        ],
+        "attributes": {},
+        "storage_transformers": [],
+    }
+
+
+@pytest.mark.parametrize("data_type", ["bytes", "variable_length_bytes"])
+@pytest.mark.parametrize(
+    ("fill_value", "expected"), [([], b""), ([104, 105], b"hi")], ids=["empty", "hi"]
+)
+def test_legacy_bytes_fill_value_read(data_type: str, fill_value: Any, expected: bytes) -> None:
+    """A fill value stored as a list of byte values is read as the byte string it
+    encodes, silently, and the metadata is not marked as repaired (no chunks move)."""
+    metadata = _read_strictly(_v3_bytes_doc(data_type, fill_value))
+    assert isinstance(metadata, ArrayV3Metadata)
+    assert metadata.fill_value == expected
+    assert metadata._stored_document is None
+    # The repaired document round-trips through the current encoding. Writing the
+    # data type warns that it has no stable Zarr V3 specification; that warning is
+    # not about the repair, so it is not raised as an error here.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UnstableSpecificationWarning)
+        round_tripped = ArrayV3Metadata.from_dict(metadata.to_dict())
+    assert round_tripped.fill_value == expected
+
+
+@pytest.mark.parametrize(
+    "fill_value", [[256], [-1], ["a"], [True]], ids=["256", "-1", "str", "bool"]
+)
+def test_legacy_bytes_fill_value_not_bytes_rejected(fill_value: Any) -> None:
+    """A stored list that is not a list of byte values is not repaired; the metadata
+    constructor rejects it as before."""
+    with pytest.raises(TypeError, match="Invalid type"):
+        ArrayV3Metadata.from_dict(_v3_bytes_doc("bytes", fill_value))
+
+
+def test_legacy_bytes_fill_value_opens(tmp_path: Path) -> None:
+    """An array stored before Zarr 3.1 with the deprecated `bytes` data type and a
+    list fill value opens and reads its fill value."""
+    doc = _v3_bytes_doc("bytes", [])
+    (tmp_path / "zarr.json").write_text(json.dumps(doc))
+    array = _open_strictly(tmp_path)
+    assert array[()] == b""
 
 
 def _read_strictly(doc: dict[str, JSON]) -> ArrayV2Metadata | ArrayV3Metadata:
