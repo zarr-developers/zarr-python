@@ -7,7 +7,8 @@ reader and composes its transform without reading data. `result()` allocates
 owned system memory, then calls that reader once for each projected part.
 Rectangular parts write directly into their final slices; advanced placement
 may first use an owned dense temporary. `LazyArray(source)` assumes only basic
-indexing, while `LazyArray.from_numpy(array)` selects `numpy_reader`. Both
+indexing, while `LazyArray.from_numpy(array)` selects `numpy_reader` and
+`LazyArray.from_zarr(array)` reads a Zarr array's dimension names. The two readers
 currently use the same slab-and-gather implementation.
 
 The built-in readers lower through NumPy system memory and support sources
