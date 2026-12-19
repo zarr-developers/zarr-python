@@ -759,6 +759,26 @@ class TestConsolidated:
         expected = ["b", "b/c"]
         assert result == expected
 
+    async def test_use_consolidated_for_children_members_nested(
+        self, memory_store: zarr.storage.MemoryStore
+    ) -> None:
+        # As the test above, but the child group with consolidated metadata is
+        # two levels below the group whose members are listed.
+
+        root = await zarr.api.asynchronous.create_group(store=memory_store)
+        await root.create_group("a/b")
+        # Consolidate metadata at "a/b"
+        await zarr.api.asynchronous.consolidate_metadata(memory_store, path="a/b")
+
+        # Add a new group a/b/c, that's not present in the CM at "a/b"
+        await root.create_group("a/b/c")
+
+        result = sorted(
+            [x[0] async for x in root.members(max_depth=None, use_consolidated_for_children=False)]
+        )
+        expected = ["a", "a/b", "a/b/c"]
+        assert result == expected
+
     async def test_absolute_path_for_subgroup(self, memory_store: zarr.storage.MemoryStore) -> None:
         root = await zarr.api.asynchronous.create_group(store=memory_store)
         await root.create_group("a/b")
