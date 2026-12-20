@@ -28,7 +28,7 @@ jobs:
         fetch-depth: 0
         persist-credentials: false
     - name: Install Hatch
-      uses: pypa/hatch@f647ed70d49adb885f53a27d1c7f5bdaeacf2c60
+      uses: pypa/hatch@1c37a87f6963361f9d6829f5cf11ad717a0e1f87
       with:
         version: '1.16.5'
     # No interpreter is set up in this job on purpose. Benchmarks are only comparable
@@ -41,7 +41,7 @@ jobs:
         repo: casey/just
         version: 1.58.0
     - name: Run the benchmarks
-      uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
+      uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
       env:
         ZARR_BENCHMARK_CLEAR_CACHE: '1'
       with:

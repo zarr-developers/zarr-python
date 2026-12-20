@@ -1,5 +1,6 @@
 import inspect
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 from unittest import mock
@@ -481,6 +482,8 @@ def test_deprecated_config(key: str) -> None:
     data type category
     """
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=re.escape(f"Configuration value {key!r} has been removed")
+    ):
         with zarr.config.set({key: "foo"}):
             pass

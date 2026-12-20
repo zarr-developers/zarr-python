@@ -64,7 +64,10 @@ INCLUDES = _markdown_includes()
 EXECUTABLES = (*sorted(DOC_SNIPPETS_DIR.glob("*.py")), *sorted(STANDALONE_EXAMPLES.glob("*/*.py")))
 # Modules an example imports beyond this package's test dependencies. Where one
 # is missing, as in an environment built from the sdist alone, the example skips.
-EXAMPLE_REQUIRES: dict[str, tuple[str, ...]] = {"lazy_indexing_dask": ("dask.array", "zarr")}
+EXAMPLE_REQUIRES: dict[str, tuple[str, ...]] = {
+    "lazy_indexing_dask": ("dask.array", "zarr"),
+    "training_on_patches": ("zarr",),
+}
 
 PATTERN_NAMESPACE: dict[str, Any] = runpy.run_path(str(DOC_SNIPPETS_DIR / "indexing_patterns.py"))
 PATTERN_CASES: tuple[dict[str, Any], ...] = PATTERN_NAMESPACE["PATTERN_CASES"]

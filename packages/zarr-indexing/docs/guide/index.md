@@ -140,6 +140,60 @@ moment a NumPy key is interpreted, so relative and absolute steps compose freely
 --8<-- "snippets/key_types.py:key-types"
 ```
 
+### Dimension labels {#dimension-labels}
+
+A view's dimensions can have labels. `view.dim_names` lists them, with `None` for a
+dimension without one, and is `None` when no dimension has one. How a
+view gets them depends on how it is made:
+
+- **`LazyArray(array)`** starts without labels, whatever `array` is.
+- **`LazyArray.from_zarr(array)`** reads the dimension names a Zarr v3 array can
+  store in its metadata. Zarr v2 metadata stores none.
+- **`with_dim_names`** names the dimensions of any view, one entry per dimension and
+  `None` for a dimension without a name:
+  `LazyArray(array).with_dim_names(["y", "x"])`. For a Zarr v2 array written by
+  Xarray, the names are in `array.attrs["_ARRAY_DIMENSIONS"]`.
+
+`with_dim_names` also replaces names a view already has, and `with_dim_names(None)` removes
+them. Remove them to match every key by position, to call
+`view.transform.inverted()`, which rejects labels, or to send a transform with
+repeated labels to TensorStore, which requires them to be unique.
+
+Indexing carries labels along: a kept dimension keeps its label, and a new or
+array-indexed dimension has none until `with_dim_names` names it. When a view and an
+`IndexDomain` key are both labeled, the key's dimensions match the view's by
+name. One key therefore selects the same region of arrays whose dimensions are
+in different orders, and a fully labeled key may leave dimensions out. An
+unknown name is an error, and so is one that names several dimensions. If both
+are only partly labeled, the key's unlabeled dimensions match the view's
+unlabeled dimensions from left to right. The view keeps its own dimension order,
+so values assigned through a key are in the view's order too.
+
+`select_by_name` spells a region without an `IndexDomain`, in the same coordinates:
+`view.select_by_name({"y": 4, "x": slice(2, 6)})`. An integer drops its dimension, and an
+unknown or repeated name is an error. An array of coordinates picks them in order, so
+`view.select_by_name({"x": np.arange(-1, 5) % size})` wraps around an edge, and
+leaves the dimension without a name. Several arrays select their outer product.
+
+These cases match by position:
+
+- An unlabeled `IndexDomain` key on any view.
+- A labeled `IndexDomain` key on an unlabeled view, which also takes the key's
+  labels. Call `with_dim_names` first when the order could differ.
+- An `IndexDomain` key with the same labels in the same order as the view, even
+  repeated ones.
+- An `IndexTransform` key. The result has the labels of the key's domain.
+
+A domain taken from a labeled view is labeled too. The domain of a view with dimensions
+`("y", "x")` selects by name from any labeled view, and is an error on one whose
+dimensions have other names. A dimension gathered by `oindex` has no label, so a
+domain that names it is an error too. A view with every dimension gathered has no
+labels at all, so there the domain matches by position.
+
+```python
+--8<-- "snippets/key_types.py:labels"
+```
+
 ### A transform points from the request to the source
 
 An `IndexTransform` records how every coordinate in a request finds its source

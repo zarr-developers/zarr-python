@@ -67,7 +67,8 @@ def test_sync_timeout() -> None:
     async def foo() -> None:
         # Stay unfinished until the timeout has been seen, so the result does not depend
         # on how soon the calling thread is rescheduled after submitting the coroutine.
-        while not release.is_set():
+        # `release` is a threading.Event set by the calling thread, so poll it here.
+        while not release.is_set():  # noqa: ASYNC110
             await asyncio.sleep(0.001)
 
     try:

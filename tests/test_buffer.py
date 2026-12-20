@@ -179,6 +179,40 @@ async def test_sharding_use_of_gpu_prototype() -> None:
         assert cp.array_equal(expect, got)
 
 
+@gpu_test
+@pytest.mark.filterwarnings(
+    "ignore:Creating a zarr.buffer.gpu.Buffer with an array that does not support:zarr.errors.ZarrUserWarning"
+)
+@pytest.mark.parametrize(
+    "pipeline",
+    [
+        "zarr.core.codec_pipeline.BatchedCodecPipeline",
+        "zarr.core.codec_pipeline.FusedCodecPipeline",
+    ],
+)
+@pytest.mark.parametrize("compressors", [None, "auto"])
+def test_read_sharded_array_into_gpu_memory(
+    pipeline: str, compressors: Literal["auto"] | None
+) -> None:
+    """Both codec pipelines read sharded arrays, compressed or not, into CuPy arrays.
+
+    The uncompressed case takes the sharding codec's whole-shard fast path, which
+    once copied each shard to host memory and then failed to assign it into the
+    device output (zarr-developers/zarr-python#4654).
+    """
+    store = MemoryStore()
+    z = zarr.create_array(
+        store, shape=(100,), chunks=(10,), shards=(50,), dtype="int32", compressors=compressors
+    )
+    z[:] = np.arange(100, dtype="int32")
+
+    with zarr.config.enable_gpu(), zarr.config.set({"codec_pipeline.path": pipeline}):
+        got = zarr.open_array(store, mode="r")[:]
+
+    assert isinstance(got, cp.ndarray)
+    assert cp.array_equal(got, cp.arange(100, dtype="int32"))
+
+
 def test_numpy_buffer_prototype() -> None:
     buffer = cpu.buffer_prototype.buffer.create_zero_length()
     ndbuffer = cpu.buffer_prototype.nd_buffer.create(shape=(1, 2), dtype=np.dtype("int64"))

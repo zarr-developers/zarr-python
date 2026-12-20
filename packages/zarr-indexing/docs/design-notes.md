@@ -327,10 +327,13 @@ Some current limits are:
   dimensions; the message layer will normalize a body with `"-inf"`/`"+inf"`
   bounds, but the engine layer refuses to lower one into a transform.
   TensorStore supports both.
-- **Labels are carried, not propagated.** `IndexDomain` holds optional
-  dimension labels and the wire format round-trips them, but indexing
-  operations build new domains without them, so a label does not survive a
-  slice.
+- **Labels select through domain keys and `LazyArray.select_by_name`.** Indexing
+  keeps the label of every dimension it keeps and leaves new and array-indexed
+  dimensions unlabeled, as TensorStore does, and an `IndexDomain` key matches a
+  labeled view by name. `select_by_name` takes a region by name. There is no
+  equivalent of TensorStore's composable dimension expressions
+  (`ts.d["x"][2:4]`). `IndexTransform.compose` matches dimensions by position,
+  as TensorStore does, and `IndexDomain.contains_domain` ignores labels.
 
 ## Selection to chunk operations
 

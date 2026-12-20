@@ -84,7 +84,7 @@ class TestZipStore(StoreTests[ZipStore, cpu.Buffer]):
         assert store.read_only
 
         # set
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="read-only mode"):
             await store.set("foo", cpu.Buffer.from_bytes(b"bar"))
 
     def test_store_repr(self, store: ZipStore) -> None:
@@ -609,7 +609,8 @@ class TestZipStore(StoreTests[ZipStore, cpu.Buffer]):
         path.unlink()
         path.mkdir()
 
-        with pytest.raises(OSError):
+        # The OSError subclass and its message depend on the platform.
+        with pytest.raises(OSError):  # noqa: PT011
             await store.get("foo", default_buffer_prototype())
 
     @pytest.mark.parametrize("mode", ["r", "a"])

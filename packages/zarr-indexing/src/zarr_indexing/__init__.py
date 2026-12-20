@@ -17,6 +17,9 @@ Key types:
 indexing through `view[...]`, yielding its reads as `Partition`s. Other
 backends use an explicit `Reader` adapter.
 
+`iter_values`, `iter_filled` and `read_stacked` read many views at once, loading each
+chunk they share once; `iter_by_chunk` orders views so that neighbors share chunks.
+
 `plan_chunks` projects a transform through a caller-selected chunk grid without
 coupling the result to a storage backend or scheduler; `ChunkPlan.partition`
 exposes the plan's factored, columnar form as a `GridPartition` of
@@ -50,6 +53,16 @@ from zarr_indexing.grid import (
     FixedDimension,
     VaryingDimension,
     dimension_grids_from_chunks,
+)
+from zarr_indexing.iteration import (
+    Selection,
+    SelectionPlan,
+    iter_by_chunk,
+    iter_filled,
+    iter_values,
+    plan_selection,
+    read_stacked,
+    select_together,
 )
 from zarr_indexing.json import (
     IndexDomainJSON,
@@ -112,6 +125,8 @@ __all__ = [
     "Partition",
     "ReadContext",
     "Reader",
+    "Selection",
+    "SelectionPlan",
     "StridedSet",
     "UnitStepReader",
     "VaryingDimension",
@@ -119,10 +134,16 @@ __all__ = [
     "__version__",
     "basic_reader",
     "dimension_grids_from_chunks",
+    "iter_by_chunk",
+    "iter_filled",
+    "iter_values",
     "normalize_ndsel",
     "numpy_reader",
     "output_index_map_from_json",
     "parse_ndsel",
     "plan_chunks",
+    "plan_selection",
+    "read_stacked",
+    "select_together",
     "unit_step_reader",
 ]

@@ -117,14 +117,14 @@ def test_write_alias_and_broadcast(fancy: bool) -> None:
 
 def test_write_broadcast_error_before_mutation() -> None:
     source = BasicSource(np.zeros((4, 6)))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="broadcast"):
         write_into(source, IndexTransform.from_shape(source.shape), [1, 2])
     assert source.calls == []
 
 
 def test_write_cast_error_before_mutation() -> None:
     source = BasicSource(np.zeros(2, dtype=np.int64))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="invalid literal for int"):
         write_into(source, IndexTransform.from_shape(source.shape), ["1", "invalid"])
     assert source.calls == []
 
@@ -411,7 +411,7 @@ def test_empty_selection_still_validates_values() -> None:
     source = np.zeros(5, dtype=np.int64)
     with pytest.raises(ValueError, match="broadcast"):
         write_into(source, IndexTransform.from_shape((5,))[2:2], np.arange(3))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="invalid literal for int"):
         write_into(source, IndexTransform.from_shape((5,))[2:2], ["not a number"])
     np.testing.assert_array_equal(source, 0)
 

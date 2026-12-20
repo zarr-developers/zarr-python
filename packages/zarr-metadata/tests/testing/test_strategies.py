@@ -78,6 +78,8 @@ from zarr_metadata.v3.data_type.int8 import INT8_DATA_TYPE
 from zarr_metadata.v3.data_type.numpy_datetime64 import NUMPY_DATETIME64_DATA_TYPE
 from zarr_metadata.v3.data_type.numpy_timedelta64 import NUMPY_TIMEDELTA64_DATA_TYPE
 from zarr_metadata.v3.data_type.struct import STRUCT_DATA_TYPE
+from zarr_metadata.v3.data_type.variable_length_bytes import VARIABLE_LENGTH_BYTES_DATA_TYPE
+from zarr_metadata.v3.data_type.zarr_python_raw_bytes import ZARR_PYTHON_RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ZARR_PYTHON_CONTEXT,
@@ -780,6 +782,11 @@ _FILL_VALUE_SPELLINGS: list[tuple[DataTypeDefinition[Any], FillValueSpelling]] =
     ),
     (BYTES_DATA_TYPE, "array"),
     (BYTES_DATA_TYPE, "base64"),
+    # No spec registers these two; zarr-python reads both spellings of their fill values.
+    (VARIABLE_LENGTH_BYTES_DATA_TYPE, "array"),
+    (VARIABLE_LENGTH_BYTES_DATA_TYPE, "base64"),
+    (ZARR_PYTHON_RAW_BYTES_DATA_TYPE, "array"),
+    (ZARR_PYTHON_RAW_BYTES_DATA_TYPE, "base64"),
     (NUMPY_DATETIME64_DATA_TYPE, "number"),
     (NUMPY_DATETIME64_DATA_TYPE, "NaT"),
     (NUMPY_TIMEDELTA64_DATA_TYPE, "number"),

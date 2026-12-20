@@ -58,7 +58,8 @@ not the inner chunk boundaries. The inner chunk shape is defined within the
 grid. [`Array.chunks`][zarr.Array.chunks] returns the chunk shape for regular
 grids. For all grid types, `Array.read_chunk_sizes` and `Array.write_chunk_sizes`
 return the per-dimension chunk sizes in dask-style `tuple[tuple[int, ...], ...]`
-format. Note that while the chunk grid is a public concept of the Zarr format,
+format, except that a zero-length dimension has zero chunks and reports `()`
+where dask uses `(0,)`. Note that while the chunk grid is a public concept of the Zarr format,
 the classes zarr-python uses to model chunk grids are currently private API.
 
 ### Shard

@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 
 from zarr_indexing._affine import checked_affine
+from zarr_indexing._labels import carried_labels, flattened_dimension
 from zarr_indexing.domain import IndexDomain
 from zarr_indexing.output_map import ArrayMap, ConstantMap, DimensionMap, OutputIndexMap
 from zarr_indexing.transform import (
@@ -987,7 +988,8 @@ class GridPartition:
                 shape[k] = extent
                 cell_maps[k] = cell_map
             full = full and piece_full
-        synthetic = IndexDomain._unchecked((0,) * domain.ndim, tuple(shape))  # pyright: ignore[reportPrivateUsage]
+        # Each synthetic axis is a subset of the request axis at the same position.
+        synthetic = IndexDomain._unchecked((0,) * domain.ndim, tuple(shape), domain.labels)  # pyright: ignore[reportPrivateUsage]
         if has_array:
             coverage: ChunkCoverage = "unknown"
         elif full:
@@ -1102,7 +1104,16 @@ class GridPartition:
                     index_array=joint.block_coordinates[run, column].reshape(component_shape),
                     offset=lo_all[axis],
                 )
-        synthetic = IndexDomain._unchecked((0,) * rank, points_shape + tuple(extents))  # pyright: ignore[reportPrivateUsage]
+        component_axes = [
+            flattened_dimension(joint.broadcast_axes)
+            for joint, slot in zip(self.joint_sets, component_slots, strict=True)
+            if slot is not None
+        ]
+        synthetic = IndexDomain._unchecked(  # pyright: ignore[reportPrivateUsage]
+            (0,) * rank,
+            points_shape + tuple(extents),
+            carried_labels(domain.labels, [*component_axes, *slot_of]),
+        )
         return ChunkProjection(
             chunk_coords=tuple(chunk_coords),
             chunk_domain=IndexDomain._unchecked(tuple(chunk_min), tuple(chunk_max)),  # pyright: ignore[reportPrivateUsage]

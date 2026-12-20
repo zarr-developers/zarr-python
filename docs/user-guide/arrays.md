@@ -549,6 +549,13 @@ z[:] = data
 print(np.all(z.oindex[[0, 2], :] == z[[0, 2], :]))
 ```
 
+### Repeated indices
+
+If an index array used for writing names an element more than once, the element is
+set to one of the values given for it, and which one is unspecified, as in NumPy.
+This applies to coordinate and orthogonal writes, through `vindex`, `oindex`
+or the square bracket operator. Remove repeated indices if the result matters.
+
 ### Block indexing
 
 Zarr also supports block indexing, which allows selections of whole chunks based on their
@@ -720,6 +727,28 @@ z_regular = zarr.create_array(
     dtype='int32',
 )
 print(z_regular.write_chunk_sizes)
+```
+
+A zero-length dimension has zero chunks, so its tuple is empty (`()`), as
+`cdata_shape` reports. A regular grid has ceil(0 / chunk length) = 0 chunks
+along such a dimension. For a rectilinear grid, the
+[rectilinear chunk grid spec](https://github.com/zarr-developers/zarr-extensions/tree/main/chunk-grids/rectilinear)
+says an integer chunk edge length on an axis of length 0 declares zero chunks,
+and for listed edge lengths zarr-python counts only the chunks that overlap the
+array extent. dask writes such a dimension as
+`(0,)` and rejects `()`, so replace `()` with `(0,)` before passing these sizes
+to dask:
+
+```python exec="true" session="arrays" source="above" result="ansi"
+z_empty = zarr.create_array(
+    store=zarr.storage.MemoryStore(),
+    shape=(0, 80),
+    chunks=(30, 40),
+    dtype='int32',
+)
+print(z_empty.write_chunk_sizes)
+dask_chunks = tuple((0,) if sizes == () else sizes for sizes in z_empty.write_chunk_sizes)
+print(dask_chunks)
 ```
 
 Note that the `.chunks` property is not available for non-sharded rectilinear
