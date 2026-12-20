@@ -308,7 +308,8 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         await store.move(destination)
 
         assert store.root == pathlib.Path(destination)
-        assert pathlib.Path(destination).exists()
+        # A blocking check is fine here: the move has finished and nothing else is running.
+        assert pathlib.Path(destination).exists()  # noqa: ASYNC240
         assert not origin.exists()
         assert np.array_equal(array[...], data)
 
@@ -457,7 +458,8 @@ def test_atomic_write_onto_directory(
     """Writing a key whose destination is a directory fails and leaves no temp file."""
     path = tmp_path / "node"
     path.mkdir()
-    with pytest.raises(OSError), _atomic_write(path, "wb", exclusive=exclusive) as f:
+    # The OSError subclass and its message depend on the platform and on `exclusive`.
+    with pytest.raises(OSError), _atomic_write(path, "wb", exclusive=exclusive) as f:  # noqa: PT011
         f.write(b"abc")
     assert path.is_dir()
     assert list(tmp_path.iterdir()) == [path]  # no temp files
