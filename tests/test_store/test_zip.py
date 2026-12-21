@@ -146,6 +146,14 @@ class TestZipStore(StoreTests[ZipStore, cpu.Buffer]):
         store = await self.store_cls.open(**kws)
         assert store.read_only == read_only
 
+    async def test_open_missing_file_read_mode(self, tmp_path: Path) -> None:
+        # See: https://github.com/zarr-developers/zarr-python/issues/2450
+        path = tmp_path / "missing.zip"
+        with pytest.raises(FileNotFoundError, match="create it first") as excinfo:
+            await self.store_cls.open(path=path, mode="r")
+        assert excinfo.value.filename == str(path)
+        assert not path.exists()
+
     def test_externally_zipped_store(self, tmp_path: Path) -> None:
         # See: https://github.com/zarr-developers/zarr-python/issues/2757
         zarr_path = tmp_path / "foo.zarr"
