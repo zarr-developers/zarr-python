@@ -318,11 +318,11 @@ def is_pure_orthogonal_indexing(selection: Selection, ndim: int) -> TypeGuard[Or
     ):
         return True
 
-    # Case 2: selection contains either zero or one integer iterables.
+    # Case 2: selection contains one integer iterable.
     # All other selection elements are slices or integers
     return (
         len(selection_normalized) <= ndim
-        and sum(is_int_or_bool_iterable(s) for s in selection_normalized) <= 1
+        and sum(is_int_or_bool_iterable(s) for s in selection_normalized) == 1
         and all(
             is_int_or_bool_iterable(s) or isinstance(s, int | slice) for s in selection_normalized
         )
