@@ -351,6 +351,20 @@ def test_read_only(tmp_path: Path) -> None:
         open_shard_writer(zarr.open_array(tmp_path, mode="r"), (0, 0))
 
 
+def test_temporary_file_that_cannot_be_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    array = _create(LocalStore(tmp_path))
+
+    def locked(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("in use")
+
+    writer = open_shard_writer(array, (0, 0))
+    with pytest.raises(ZeroDivisionError), writer:
+        monkeypatch.setattr(type(writer._stream._tmp_path), "unlink", locked)
+        raise ZeroDivisionError
+
+
 def test_unsupported_stores_and_index(tmp_path: Path) -> None:
     with pytest.raises(NotImplementedError, match="Only LocalStore"):
         open_shard_writer(_create(MemoryStore()), (0, 0))

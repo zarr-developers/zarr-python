@@ -159,10 +159,13 @@ class _LocalStreamWriter:
             raise
 
     def abort(self) -> None:
-        # Closing flushes, which can fail (a full disk). The data is being discarded anyway.
+        # Best effort, so that cleaning up never hides the error that led here. Closing
+        # flushes, which can fail (a full disk), and on Windows a file that another process
+        # holds open cannot be deleted.
         with contextlib.suppress(OSError):
             self._file.close()
-        self._tmp_path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            self._tmp_path.unlink(missing_ok=True)
 
 
 # The helpers below do the blocking filesystem work behind LocalStore's async methods.

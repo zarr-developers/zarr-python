@@ -384,8 +384,8 @@ with TemporaryDirectory() as folder:
 
 Coordinates count inner chunks from the start of the shard. The chunks can come in any order and from several threads.
 
-- The shard appears when the block ends. If the block raises, or a write fails, nothing is stored and an existing shard stays as it was.
+- When the block ends, the shard is stored. If every inner chunk is empty there is no shard to store, and with `overwrite=True` an existing one is removed. If the block raises, or a write fails, nothing is stored and an existing shard stays as it was.
 - The writer replaces a whole shard. An existing shard is refused unless `overwrite=True`, and inner chunks that are not written read as the fill value.
 - Two writers of the same shard are not coordinated.
 - Only `LocalStore` is supported. The sharding codec must be the only codec of the array, with the shard index at the end (the default).
-- As with other `LocalStore` writes, nothing is flushed with `fsync`, and a killed process can leave a `.partial` file behind.
+- As with other `LocalStore` writes, nothing is flushed with `fsync`, and a killed process can leave a `.partial` file behind. So can a failed write on Windows, if another program holds that file open.
