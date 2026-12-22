@@ -8,6 +8,9 @@ and end-to-end array creation + read/write.
 
 from __future__ import annotations
 
+import itertools
+import json
+import pickle
 import re
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -25,7 +28,7 @@ from zarr.core.chunk_grids import (
     VaryingDimension,
     guess_chunks,
 )
-from zarr.core.common import compress_rle, expand_rle
+from zarr.core.common import RunLengthEdges, compress_rle, expand_rle
 from zarr.core.dtype import UInt8
 from zarr.core.metadata.v3 import (
     ArrayV3Metadata,
@@ -626,6 +629,140 @@ def test_rle_expand_names_dimension(rle_input: list[Any], match: str) -> None:
     """Given the dimension `axis` the edges belong to, every error of expand_rle names it."""
     with pytest.raises((TypeError, ValueError), match=f"^Dimension 2: {match}"):
         expand_rle(rle_input, axis=2)
+
+
+# ---------------------------------------------------------------------------
+# RunLengthEdges tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        [(10, 1)],
+        [(10, 3)],
+        [(10, 2), (20, 1), (5, 4)],
+        [(1, 1), (2, 1), (3, 1)],
+        [(4, 2), (4, 3), (1, 1), (4, 1)],
+    ],
+    ids=["one-edge", "one-run", "mixed-runs", "no-repeats", "adjacent-equal-runs"],
+)
+def test_run_length_edges(runs: list[tuple[int, int]]) -> None:
+    """RunLengthEdges answers for the edges it encodes: the edge count, each edge's size,
+    the expansion, prefix sums and position lookups all agree with the expanded edges,
+    adjacent runs of one size are merged, and it equals only a RunLengthEdges of the
+    same edges, never the tuple of them"""
+    expanded = tuple(size for size, count in runs for _ in range(count))
+    offsets = (0, *itertools.accumulate(expanded))
+    edges = RunLengthEdges(runs)
+
+    assert edges != expanded
+    assert edges == RunLengthEdges.from_edges(expanded)
+    assert hash(edges) == hash(RunLengthEdges.from_edges(expanded))
+    assert edges != RunLengthEdges.from_edges((*expanded, 1))
+    assert pickle.loads(pickle.dumps(edges)) == edges
+    assert all(a != b for (a, _), (b, _) in itertools.pairwise(edges.runs))
+    assert edges.num_edges == len(expanded)
+    assert edges.total == sum(expanded)
+    assert tuple(edges.expand()) == expanded
+    assert [edges.size_of(i) for i in range(len(expanded))] == list(expanded)
+    assert tuple(edges.with_edge(7).expand()) == (*expanded, 7)
+    assert [edges.offset_of(i) for i in range(len(expanded) + 1)] == list(offsets)
+    assert [edges.span(i) for i in range(len(expanded))] == [*zip(offsets, expanded, strict=False)]
+    # Positions run on past the end by more than any edge.
+    positions = np.arange(-2, edges.total + 50, dtype=np.intp)
+    expected_indices = np.searchsorted(offsets[1:], positions, side="right")
+    assert [edges.index_at(p) for p in range(edges.total)] == expected_indices[2:-50].tolist()
+    np.testing.assert_array_equal(edges.indices_at(positions), expected_indices)
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [[(True, 2), (3, True)], [(np.int64(1), np.int64(2)), (np.uint8(3), np.int32(1))]],
+    ids=["bool", "numpy"],
+)
+def test_run_length_edges_holds_plain_ints(runs: list[tuple[int, int]]) -> None:
+    """Sizes and counts of any integer type are held as `int`, so their
+    run-length encoding is valid JSON"""
+    edges = RunLengthEdges(runs)
+    assert {type(value) for value in (*edges.sizes, *edges.counts)} == {int}
+    assert json.dumps(edges.to_rle()) == "[[1, 2], 3]"
+
+
+@pytest.mark.parametrize("run", [(5.0, 2), (5, 2.0)], ids=["size", "count"])
+def test_run_length_edges_rejects_non_int(run: Any) -> None:
+    """RunLengthEdges raises TypeError for a size or a count that is not an integer"""
+    with pytest.raises(TypeError, match="'float' object cannot be interpreted as an integer"):
+        RunLengthEdges([run])
+
+
+def test_run_length_edges_rejects_count_below_one() -> None:
+    """RunLengthEdges raises ValueError for a run of fewer than one edge"""
+    with pytest.raises(ValueError, match="Run counts must be >= 1, got 0"):
+        RunLengthEdges([(5, 0)])
+
+
+def test_run_length_edges_indices_at_past_intp() -> None:
+    """indices_at gives the same answers as index_at when edge sizes, the edge count and the
+    edge sum are too large for a NumPy integer, if the first edge is not"""
+    long_run = RunLengthEdges([(1, 5), (2**62, 1), (3, 2**64), (2**65, 2), (7, 1)])
+    long_edge = RunLengthEdges([(1, 5), (2**65, 2)])
+    for edges in (long_run, long_edge):
+        positions = [0, 4, 5, 2**62 + 4, 2**62 + 5, 2**62 + 8, 2**63 - 1]
+        np.testing.assert_array_equal(
+            edges.indices_at(np.array(positions, dtype=np.int64)),
+            [edges.index_at(position) for position in positions],
+        )
+
+
+@pytest.mark.parametrize("index", [3, -1])
+def test_run_length_edges_size_of_out_of_range(index: int) -> None:
+    """size_of raises IndexError for an index that is not an edge"""
+    with pytest.raises(IndexError, match=f"Edge index {index} is out of range for 3 edges"):
+        RunLengthEdges([(5, 3)]).size_of(index)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [len, iter, lambda edges: edges[0], lambda edges: 5 in edges],
+    ids=["len", "iter", "getitem", "contains"],
+)
+def test_run_length_edges_is_not_a_sequence(use: Callable[[Any], object]) -> None:
+    """RunLengthEdges has no length, iteration, indexing or membership test, so no caller
+    visits every edge without asking for `expand`"""
+    with pytest.raises(TypeError):
+        use(RunLengthEdges([(5, 3)]))
+
+
+@pytest.mark.parametrize("index", [4, -1])
+def test_run_length_edges_offset_of_out_of_range(index: int) -> None:
+    """offset_of raises IndexError for an index that is neither an edge nor the end"""
+    with pytest.raises(IndexError, match=f"Edge index {index} is out of range for 3 edges"):
+        RunLengthEdges([(5, 3)]).offset_of(index)
+
+
+@pytest.mark.parametrize("index", [3, -1])
+def test_run_length_edges_span_out_of_range(index: int) -> None:
+    """span raises IndexError for an index that is not an edge"""
+    with pytest.raises(IndexError, match=f"Edge index {index} is out of range for 3 edges"):
+        RunLengthEdges([(5, 3)]).span(index)
+
+
+@pytest.mark.parametrize("position", [15, -1])
+def test_run_length_edges_index_at_out_of_range(position: int) -> None:
+    """index_at raises IndexError for a position no edge covers"""
+    with pytest.raises(IndexError, match=f"Position {position} is out of range"):
+        RunLengthEdges([(5, 3)]).index_at(position)
+
+
+def test_run_length_edges_scalar_lookups_take_numpy_ints() -> None:
+    """offset_of and index_at take a NumPy integer and give the Python integer they give for
+    the equal Python integer, though the edges do not fit the NumPy type"""
+    edges = RunLengthEdges([(300, 2), (2**62, 4)])
+    for lookup in (edges.offset_of, edges.index_at):
+        result = lookup(np.uint8(5))  # type: ignore[arg-type]
+        assert type(result) is int
+        assert result == lookup(5)
 
 
 # ---------------------------------------------------------------------------

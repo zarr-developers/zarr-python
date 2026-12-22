@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
+import itertools
 import math
+import operator
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
@@ -25,6 +28,8 @@ from zarr.errors import ZarrRuntimeWarning
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
+
+    import numpy.typing as npt
 
     from zarr.core.metadata.v3 import ChunkGridMetadata
 
@@ -390,6 +395,168 @@ def parse_chunk_shape(data: object) -> tuple[int, ...]:
         case Iterable():
             return tuple(parse_chunk_edge(size, axis) for axis, size in enumerate(data))
     raise TypeError(f"A chunk shape must be an iterable of chunk edge lengths, got {data!r}")
+
+
+class RunLengthEdges:
+    """The chunk edge lengths of one dimension, stored run-length encoded.
+
+    The edges are held as `(size, count)` runs, with adjacent runs of the same size
+    merged, so construction, lookups and prefix sums cost time and memory in the number
+    of runs, not in the number of edges: `RunLengthEdges([(1, 2**40)])` is one run.
+
+    This is deliberately not a sequence: there is no `len`, indexing or iteration, so
+    nothing visits every edge by accident. `size_of`, `offset_of`, `span` and `index_at`
+    answer per-edge questions from the runs, and `expand` is the one method that yields every
+    edge.
+
+    Sizes and counts are held as plain `int`s: a `bool` or a NumPy integer is converted, a
+    float is rejected. Each count must be at least 1. The range of sizes is not checked here:
+    what a valid edge length is, and how to report an invalid one, is up to the caller (see
+    `parse_chunk_edge`).
+
+    Two instances are equal if they encode the same edges.
+    """
+
+    __slots__ = ("_index_stops", "_lookup_tables", "_offset_stops", "counts", "sizes")
+
+    sizes: tuple[int, ...]
+    """The edge length of each run."""
+    counts: tuple[int, ...]
+    """The number of edges in each run."""
+
+    def __init__(self, runs: Iterable[tuple[int, int]] = ()) -> None:
+        sizes: list[int] = []
+        counts: list[int] = []
+        for run_size, run_count in runs:
+            # `operator.index` returns a `bool` as it is, so `int` is needed as well.
+            size, count = int(operator.index(run_size)), int(operator.index(run_count))
+            if count < 1:
+                raise ValueError(f"Run counts must be >= 1, got {count!r}")
+            if sizes and sizes[-1] == size:
+                counts[-1] += count
+            else:
+                sizes.append(size)
+                counts.append(count)
+        self.sizes = tuple(sizes)
+        self.counts = tuple(counts)
+        # Per run, the number of edges and the sum of edges up to and including it.
+        self._index_stops = tuple(itertools.accumulate(counts))
+        self._offset_stops = tuple(
+            itertools.accumulate(size * count for size, count in zip(sizes, counts, strict=True))
+        )
+        self._lookup_tables: tuple[npt.NDArray[np.intp], ...] | None = None
+
+    @classmethod
+    def from_edges(cls, edges: Iterable[int] | RunLengthEdges) -> RunLengthEdges:
+        """Run-length encode `edges`, one entry per edge. A `RunLengthEdges` is returned
+        as it is."""
+        if isinstance(edges, RunLengthEdges):
+            return edges
+        return cls(zip(edges, itertools.repeat(1)))
+
+    @property
+    def runs(self) -> tuple[tuple[int, int], ...]:
+        """The `(size, count)` runs, no two adjacent runs sharing a size."""
+        return tuple(zip(self.sizes, self.counts, strict=True))
+
+    @property
+    def num_edges(self) -> int:
+        """The number of edges."""
+        return self._index_stops[-1] if self._index_stops else 0
+
+    @property
+    def total(self) -> int:
+        """The sum of all edges."""
+        return self._offset_stops[-1] if self._offset_stops else 0
+
+    def __reduce__(self) -> tuple[type[RunLengthEdges], tuple[tuple[tuple[int, int], ...]]]:
+        return type(self), (self.runs,)
+
+    def expand(self) -> Iterator[int]:
+        """Every edge, in order: as many items as there are edges, however few the runs."""
+        return itertools.chain.from_iterable(map(itertools.repeat, self.sizes, self.counts))
+
+    def size_of(self, index: int) -> int:
+        """The length of edge `index`."""
+        return self.span(index)[1]
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, RunLengthEdges):
+            return self.sizes == other.sizes and self.counts == other.counts
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self.sizes, self.counts))
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.to_rle()})"
+
+    def to_rle(self) -> list[int | list[int]]:
+        """The mixed run-length encoding of the rectilinear chunk grid spec: a run of
+        one edge is its bare size, a longer run is `[size, count]`."""
+        return [[size, count] if count > 1 else size for size, count in self.runs]
+
+    def with_edge(self, size: int) -> RunLengthEdges:
+        """A copy with one more edge of length `size` at the end."""
+        return RunLengthEdges((*self.runs, (size, 1)))
+
+    def offset_of(self, index: int) -> int:
+        """The sum of the first `index` edges: where edge `index` starts, or `total`
+        for `index == num_edges`."""
+        if index == self.num_edges:
+            return self.total
+        return self.span(index)[0]
+
+    def span(self, index: int) -> tuple[int, int]:
+        """`(offset_of(index), size_of(index))` for edge `index`, from one search."""
+        # Offsets are Python integers whatever the type of `index`, so they cannot overflow.
+        index = operator.index(index)
+        if not 0 <= index < self.num_edges:
+            raise IndexError(f"Edge index {index} is out of range for {self.num_edges} edges")
+        run = bisect.bisect_right(self._index_stops, index)
+        size = self.sizes[run]
+        if run == 0:
+            return index * size, size
+        return self._offset_stops[run - 1] + (index - self._index_stops[run - 1]) * size, size
+
+    def index_at(self, position: int) -> int:
+        """The index of the edge that covers `position`, a coordinate in `[0, total)`
+        along the axis the edges tile."""
+        position = operator.index(position)
+        if not 0 <= position < self.total:
+            raise IndexError(
+                f"Position {position} is out of range for edges summing to {self.total}"
+            )
+        run = bisect.bisect_right(self._offset_stops, position)
+        if run == 0:
+            return position // self.sizes[0]
+        return (
+            self._index_stops[run - 1] + (position - self._offset_stops[run - 1]) // self.sizes[run]
+        )
+
+    def indices_at(self, positions: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]:
+        """Vectorized `index_at`, without the bounds check: a negative position gives 0,
+        and a position of `total` or more gives `num_edges`."""
+        positions = np.asarray(positions)
+        if not self.sizes:
+            return np.zeros(positions.shape, dtype=np.intp)
+        if self._lookup_tables is None:
+            # No position reaches a run that starts past the largest intp, so such runs
+            # are left out. A larger size or edge count is stored as the largest intp. For the
+            # size of the first run, that changes the answer for the position equal to it.
+            intp_max = int(np.iinfo(np.intp).max)
+            offsets = [o for o in (0, *self._offset_stops[:-1]) if o <= intp_max]
+            n = len(offsets)
+            self._lookup_tables = (
+                np.array(offsets, dtype=np.intp),
+                np.array((0, *self._index_stops[: n - 1]), dtype=np.intp),
+                np.array([min(size, intp_max) for size in self.sizes[:n]], dtype=np.intp),
+                np.array(min(self.num_edges, intp_max), dtype=np.intp),
+            )
+        offsets_arr, indices_arr, sizes_arr, last = self._lookup_tables
+        run = np.searchsorted(offsets_arr[1:], positions, side="right")
+        found = indices_arr[run] + (positions - offsets_arr[run]) // sizes_arr[run]
+        return np.clip(found, 0, last).astype(np.intp, copy=False)
 
 
 def expand_rle(data: Sequence[object], axis: int | None = None) -> list[int]:
