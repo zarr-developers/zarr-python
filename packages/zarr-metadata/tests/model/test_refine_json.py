@@ -5,19 +5,11 @@ from __future__ import annotations
 import math
 from collections import OrderedDict, UserDict
 from types import MappingProxyType
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import pytest
 
-from zarr_metadata._json import JSON_DEPTH, refine_json, refine_user_data, shown
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from zarr_metadata.problems import ValidationProblem
-    from zarr_metadata.typed_json import JSONValue
-
-    _Refiner = Callable[[object], tuple[JSONValue | None, tuple[ValidationProblem, ...]]]
+from zarr_metadata._json import JSON_DEPTH, refine_json, shown
 
 
 @pytest.mark.parametrize(
@@ -32,29 +24,28 @@ if TYPE_CHECKING:
         ((1, 2), (1, 2)),
         ({"a": [1], "b": {"c": None}}, {"a": (1,), "b": {"c": None}}),
         (OrderedDict(k=[0]), {"k": (0,)}),
+        ({"range": [-math.inf, math.inf]}, {"range": (-math.inf, math.inf)}),
     ],
-    ids=["int", "float", "bool", "str", "null", "nested-lists", "tuple", "object", "any-mapping"],
+    ids=[
+        "int",
+        "float",
+        "bool",
+        "str",
+        "null",
+        "nested-lists",
+        "tuple",
+        "object",
+        "any-mapping",
+        "non-finite",
+    ],
 )
 def test_json_is_refined_to_tuples_and_dicts(value: object, refined: object) -> None:
-    # A single walk both normalizes and validates.
+    # A single walk both normalizes and validates. A float is JSON whatever
+    # its value: whether JSON text may hold it is for the routines that
+    # write it.
     assert refine_json(value) == (refined, ())
 
 
-def test_user_data_holds_non_finite_numbers() -> None:
-    # User data is JSON as Python's `json` module reads and writes it. The
-    # walk is the same as in `refine_json`, and a non-finite number stays a float.
-    assert refine_user_data({"range": [-math.inf, math.inf]}) == (
-        {"range": (-math.inf, math.inf)},
-        (),
-    )
-    refined, problems = refine_user_data(math.nan)
-    assert problems == ()
-    assert isinstance(refined, float)
-    assert math.isnan(refined)
-
-
-# User data, like JSON, is refused at any position where it is not JSON.
-@pytest.mark.parametrize("refine", [refine_json, refine_user_data], ids=["json", "user-data"])
 @pytest.mark.parametrize(
     ("value", "loc"),
     # `bytes` is a sequence of integers, but it is not a JSON array.
@@ -62,29 +53,17 @@ def test_user_data_holds_non_finite_numbers() -> None:
     ids=["object", "bytes"],
 )
 def test_error_a_leaf_that_is_not_json_is_located(
-    refine: _Refiner, value: object, loc: tuple[str | int, ...]
+    value: object, loc: tuple[str | int, ...]
 ) -> None:
-    refined, problems = refine(value)
+    refined, problems = refine_json(value)
     assert refined is None
     assert [(problem.loc, problem.kind) for problem in problems] == [(loc, "invalid_type")]
 
 
-@pytest.mark.parametrize("refine", [refine_json, refine_user_data], ids=["json", "user-data"])
-def test_error_a_non_string_key_is_located_at_its_object(refine: _Refiner) -> None:
-    refined, problems = refine([1, [2, {3: 4}]])
+def test_error_a_non_string_key_is_located_at_its_object() -> None:
+    refined, problems = refine_json([1, [2, {3: 4}]])
     assert refined is None
     assert [(problem.loc, problem.kind) for problem in problems] == [((1, 1), "invalid_type")]
-
-
-@pytest.mark.parametrize(
-    ("value", "loc"),
-    [({"x": math.inf}, ("x",)), ({"x": [math.nan]}, ("x", 0))],
-    ids=["infinite", "nan-in-array"],
-)
-def test_error_a_non_finite_number_is_not_json(value: object, loc: tuple[str | int, ...]) -> None:
-    refined, problems = refine_json(value)
-    assert refined is None
-    assert [(problem.loc, problem.kind) for problem in problems] == [(loc, "invalid_value")]
 
 
 def test_error_every_leaf_that_is_not_json_is_reported() -> None:
@@ -239,16 +218,16 @@ def test_a_mapping_or_sequence_of_another_type_is_refined_as_a_dict_or_list_is()
         {**held, "a": Listed(cast("list[object]", held["a"]))},
     ):
         assert refine_json(other) == expected
-    bad: dict[str, object] = {"a": [1, {"b": math.nan}], "c": {1, 2}}
+    bad: dict[str, object] = {"a": [1, {"b": b"x"}], "c": {1, 2}}
     for other in (
         bad,
         MappingProxyType(bad),
         Mapped(bad),
-        {**bad, "a": Listed([1, {"b": math.nan}])},
+        {**bad, "a": Listed([1, {"b": b"x"}])},
     ):
         refined, problems = refine_json(other)
         assert refined is None
         assert [(p.loc, p.kind) for p in problems] == [
-            (("a", 1, "b"), "invalid_value"),
+            (("a", 1, "b"), "invalid_type"),
             (("c",), "invalid_type"),
         ]

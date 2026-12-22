@@ -10,7 +10,6 @@ is not checked.
 
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -196,15 +195,18 @@ def test_error_an_envelope_is_judged_once() -> None:
     ] == [(("codecs", 1, "must_understand"), "invalid_value")]
 
 
-def test_error_a_declaration_that_is_not_json_is_not_read() -> None:
-    # The JSON check runs first. The NaN is reported, and the configuration
-    # next to it is not read.
+def test_error_a_declaration_that_is_not_json_is_still_read() -> None:
+    # The bytes are reported where they sit, and the configuration next to
+    # them is still read, so its problem is reported too.
     document = _document(
         codecs=[
             BYTES,
-            {"name": "gzip", "configuration": {"level": 99}, "must_understand": math.nan},
+            {"name": "gzip", "configuration": {"level": 99}, "must_understand": b"yes"},
         ]
     )
     assert [
         (problem.loc, problem.kind) for problem in read_array_metadata_v3(document).problems
-    ] == [(("codecs", 1, "must_understand"), "invalid_value")]
+    ] == [
+        (("codecs", 1, "must_understand"), "invalid_type"),
+        (("codecs", 1, "configuration", "level"), "invalid_value"),
+    ]

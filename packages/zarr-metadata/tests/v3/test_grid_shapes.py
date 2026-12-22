@@ -146,7 +146,7 @@ def test_error_an_array_document_s_shape_that_is_not_read_leaves_its_grid_unjudg
     document["chunk_grid"] = _regular(4)
     document["shape"] = (4, -1)
     assert [(p.loc, p.kind) for p in read_array_metadata_v3(document).problems] == [
-        (("shape",), "invalid_value")
+        (("shape", 1), "invalid_value")
     ]
 
 

@@ -93,8 +93,8 @@ def test_a_problem_carries_what_was_found_and_what_was_expected(
 
 @pytest.mark.parametrize(
     "ctx",
-    [["ge", 0], {1: 0}, {"ge": {0}}, {"ge": math.nan}],
-    ids=["an-array", "a-key-that-is-not-a-string", "a-set", "nan"],
+    [["ge", 0], {1: 0}, {"ge": {0}}],
+    ids=["an-array", "a-key-that-is-not-a-string", "a-set"],
 )
 def test_error_a_problem_refuses_a_ctx_that_is_not_an_object_of_json_values(ctx: object) -> None:
     with pytest.raises(TypeError, match="ctx is an object of JSON values"):
@@ -228,7 +228,7 @@ READERS: list[tuple[Callable[[object], Sequence[ValidationProblem]], object]] = 
         ),
         300,
     ),
-    (validate_json, {"a": [math.inf]}),
+    (validate_json, {"a": [b"x"]}),
     (
         lambda value: resolve(value, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)[1],
         {"name": 1, "configuration": {"a": [math.nan]}, "extra": [1]},
@@ -300,9 +300,7 @@ def test_every_problem_a_reader_finds_holds_what_the_value_handed_in_holds_there
     assert len(problems) != 0
     for problem in problems:
         there = value_at(value, problem.loc)
-        assert problem.input is (there if is_canonical_json(there, finite=False) else UNSET), (
-            problem
-        )
+        assert problem.input is (there if is_canonical_json(there) else UNSET), problem
     if value is BAD_ARRAY:
         assert {problem.loc for problem in problems} >= BAD_ARRAY_LOCS
 
