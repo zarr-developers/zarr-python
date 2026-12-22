@@ -15,7 +15,6 @@ from typing import (
     Protocol,
     SupportsIndex,
     cast,
-    runtime_checkable,
 )
 
 import numpy as np
@@ -53,16 +52,13 @@ class FixedDimension:
     size: int  # chunk edge length (>= 1)
     extent: int  # array dimension length (>= 0)
     nchunks: int = field(init=False, repr=False)
-    ngridcells: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.size < 1:
             raise ValueError(f"FixedDimension size must be >= 1, got {self.size}")
         if self.extent < 0:
             raise ValueError(f"FixedDimension extent must be >= 0, got {self.extent}")
-        n = ceildiv_int(self.extent, self.size)
-        object.__setattr__(self, "nchunks", n)
-        object.__setattr__(self, "ngridcells", n)
+        object.__setattr__(self, "nchunks", ceildiv_int(self.extent, self.size))
 
     def index_to_chunk(self, idx: int) -> int:
         if idx < 0:
@@ -95,34 +91,12 @@ class FixedDimension:
         """
         return max(0, min(self.size, self.extent - chunk_ix * self.size))
 
-    @property
-    def _unique_edge_lengths(self) -> Iterable[int]:
-        """Distinct chunk edge lengths for this dimension.
-
-        Used by shard validation to check that every unique edge length
-        is divisible by the inner chunk size. O(1) for fixed dimensions
-        since there is only one edge length.
-        """
-        return (self.size,)
-
     def indices_to_chunks(self, indices: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]:
         return indices // self.size
 
-    def with_extent(self, new_extent: int) -> FixedDimension:
-        """Re-bind to *new_extent* without modifying edges.
-
-        Used when constructing a grid from existing metadata where edges
-        are already correct. Raises on
-        ``VaryingDimension`` if edges don't cover the new extent.
-        """
-        return FixedDimension(size=self.size, extent=new_extent)
-
     def resize(self, new_extent: int) -> FixedDimension:
-        """Adapt for a user-initiated array resize, growing edges if needed.
-
-        For ``FixedDimension`` this is identical to ``with_extent`` since
-        regular grids don't store explicit edges.
-        """
+        """Adapt for a user-initiated array resize: the chunk size is kept and
+        re-bound to *new_extent*."""
         return FixedDimension(size=self.size, extent=new_extent)
 
     @property
@@ -143,10 +117,9 @@ class VaryingDimension:
     cumulative: tuple[int, ...]  # prefix sums for O(log n) lookup
     extent: int  # array dimension length (may be < sum(edges) after resize)
     nchunks: int = field(init=False, repr=False)  # cached at construction
-    ngridcells: int = field(init=False, repr=False)  # cached at construction
 
     # TODO(perf): for long dimensions (O(million chunks)):
-    # - with_extent/resize recompute cumulative sums and nchunks from scratch;
+    # - resize recomputes cumulative sums and nchunks from scratch;
     #   add a fast path that reuses the existing cumulative tuple.
     # - Consider storing cumulative as ndarray so bisect calls can use
     #   np.searchsorted. Scalar lookups (chunk_offset, index_to_chunk)
@@ -173,7 +146,6 @@ class VaryingDimension:
         else:
             n = bisect.bisect_left(cumulative, extent) + 1
         object.__setattr__(self, "nchunks", n)
-        object.__setattr__(self, "ngridcells", len(edges_tuple))
 
     def index_to_chunk(self, idx: int) -> int:
         if idx < 0 or idx >= self.extent:
@@ -184,7 +156,7 @@ class VaryingDimension:
         """Start position of chunk *chunk_ix* in array coordinates.
 
         Does not validate *chunk_ix* — callers must ensure it is in
-        ``[0, ngridcells)``. Use ``ChunkGrid.__getitem__`` for safe access.
+        ``[0, len(edges))``. Use ``ChunkGrid.__getitem__`` for safe access.
         """
         return self.cumulative[chunk_ix - 1] if chunk_ix > 0 else 0
 
@@ -192,7 +164,7 @@ class VaryingDimension:
         """Buffer size for codec processing.
 
         Does not validate *chunk_ix* — callers must ensure it is in
-        ``[0, ngridcells)``. Use ``ChunkGrid.__getitem__`` for safe access.
+        ``[0, len(edges))``. Use ``ChunkGrid.__getitem__`` for safe access.
         """
         return self.edges[chunk_ix]
 
@@ -200,47 +172,19 @@ class VaryingDimension:
         """Valid data region within the buffer — clipped at extent.
 
         Does not validate *chunk_ix* — callers must ensure it is in
-        ``[0, ngridcells)``. Use ``ChunkGrid.__getitem__`` for safe access.
+        ``[0, len(edges))``. Use ``ChunkGrid.__getitem__`` for safe access.
         """
         offset = self.cumulative[chunk_ix - 1] if chunk_ix > 0 else 0
         return max(0, min(self.edges[chunk_ix], self.extent - offset))
 
-    @property
-    def _unique_edge_lengths(self) -> Iterable[int]:
-        """Distinct chunk edge lengths for this dimension (lazily deduplicated).
-
-        Used by shard validation to check that every unique edge length
-        is divisible by the inner chunk size. Lazy deduplication avoids
-        materializing all edges for dimensions with many repeated sizes.
-        """
-        seen: set[int] = set()
-        for e in self.edges:
-            if e not in seen:
-                seen.add(e)
-                yield e
-
     def indices_to_chunks(self, indices: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]:
         return np.searchsorted(self.cumulative, indices, side="right")
-
-    def with_extent(self, new_extent: int) -> VaryingDimension:
-        """Re-bind to *new_extent* without modifying edges.
-
-        Used when constructing a grid from existing metadata where edges
-        are already correct. Raises if the
-        existing edges don't cover *new_extent*.
-        """
-        edge_sum = self.cumulative[-1]
-        if edge_sum < new_extent:
-            raise ValueError(
-                f"VaryingDimension edge sum {edge_sum} is less than new extent {new_extent}"
-            )
-        return VaryingDimension(self.edges, extent=new_extent)
 
     def resize(self, new_extent: int) -> VaryingDimension:
         """Adapt for a user-initiated array resize, growing edges if needed.
 
-        Unlike ``with_extent``, this never fails — if *new_extent* exceeds
-        the current edge sum, a new chunk is appended to cover the gap.
+        If *new_extent* exceeds the current edge sum, a new chunk is
+        appended to cover the gap.
         Shrinking preserves all edges (the spec allows trailing edges
         beyond the array extent).
         """
@@ -257,14 +201,11 @@ class VaryingDimension:
         return repr(tuple(self.edges))
 
 
-@runtime_checkable
 class DimensionGrid(Protocol):
     """Structural interface shared by FixedDimension and VaryingDimension."""
 
     @property
     def nchunks(self) -> int: ...
-    @property
-    def ngridcells(self) -> int: ...
     @property
     def extent(self) -> int: ...
     def index_to_chunk(self, idx: int) -> int: ...
@@ -272,9 +213,6 @@ class DimensionGrid(Protocol):
     def chunk_size(self, chunk_ix: int) -> int: ...
     def data_size(self, chunk_ix: int) -> int: ...
     def indices_to_chunks(self, indices: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]: ...
-    @property
-    def _unique_edge_lengths(self) -> Iterable[int]: ...
-    def with_extent(self, new_extent: int) -> DimensionGrid: ...
     def resize(self, new_extent: int) -> DimensionGrid: ...
     @property
     def _size_repr(self) -> str: ...
@@ -357,28 +295,6 @@ def _chunk_list(chunks: object) -> list[Any]:
             f"Chunk specification must be an integer or an iterable of integers; got "
             f"{chunks!r} of type {type(chunks).__name__}."
         ) from None
-
-
-def is_regular_1d(dim_chunks: Sequence[int]) -> bool:
-    """Check if a single dimension's chunk sizes represent a regular grid.
-
-    A regular dimension has either all chunks the same size, or all
-    but the last chunk the same size with the last chunk smaller
-    (boundary chunk).
-    """
-    if len(dim_chunks) <= 1:
-        return True
-    first = dim_chunks[0]
-    for c in dim_chunks[1:-1]:
-        if c != first:
-            return False
-    # Last chunk must be the same size or a smaller boundary chunk
-    return dim_chunks[-1] <= first
-
-
-def is_regular_nd(chunks: Iterable[Sequence[int]]) -> bool:
-    """Check if an N-dimensional chunk specification represents a regular grid."""
-    return all(is_regular_1d(d) for d in chunks)
 
 
 @dataclass(frozen=True)

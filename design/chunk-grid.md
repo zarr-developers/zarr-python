@@ -75,13 +75,8 @@ class FixedDimension:
         return self.size                                       # always uniform; raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int:
         return max(0, min(self.size, self.extent - chunk_ix * self.size))  # raises IndexError if OOB
-    @property
-    def unique_edge_lengths(self) -> Iterable[int]:
-        return (self.size,)                                    # O(1)
     def indices_to_chunks(self, indices: NDArray) -> NDArray:
         return indices // self.size
-    def with_extent(self, new_extent: int) -> FixedDimension:
-        return FixedDimension(size=self.size, extent=new_extent)
     def resize(self, new_extent: int) -> FixedDimension:
         return FixedDimension(size=self.size, extent=new_extent)
 
@@ -109,10 +104,6 @@ class VaryingDimension:
             return 0
         return bisect.bisect_left(self.cumulative, extent) + 1
 
-    @property
-    def ngridcells(self) -> int:
-        return len(self.edges)
-
     def index_to_chunk(self, idx: int) -> int:
         return bisect.bisect_right(self.cumulative, idx)       # raises IndexError if OOB
     def chunk_offset(self, chunk_ix: int) -> int:
@@ -122,20 +113,14 @@ class VaryingDimension:
     def data_size(self, chunk_ix: int) -> int:
         offset = self.chunk_offset(chunk_ix)
         return max(0, min(self.edges[chunk_ix], self.extent - offset))  # raises IndexError if OOB
-    @property
-    def unique_edge_lengths(self) -> Iterable[int]:
-        # lazy generator: yields unseen values, short-circuits deduplication
     def indices_to_chunks(self, indices: NDArray) -> NDArray:
         return np.searchsorted(self.cumulative, indices, side='right')
-    def with_extent(self, new_extent: int) -> VaryingDimension:
-        # validates cumulative[-1] >= new_extent (O(1)), re-binds extent
-        return VaryingDimension(self.edges, extent=new_extent)
     def resize(self, new_extent: int) -> VaryingDimension:
         # grow past edge sum: append chunk of size (new_extent - sum(edges))
         # shrink or grow within edge sum: preserve all edges, re-bind extent
 ```
 
-Both types implement the `DimensionGrid` protocol: `nchunks`, `extent`, `index_to_chunk`, `chunk_offset`, `chunk_size`, `data_size`, `indices_to_chunks`, `unique_edge_lengths`, `with_extent`, `resize`. Memory usage scales with the number of *varying* dimensions, not total chunks.
+Both types implement the `DimensionGrid` protocol: `nchunks`, `extent`, `index_to_chunk`, `chunk_offset`, `chunk_size`, `data_size`, `indices_to_chunks`, `resize`. Memory usage scales with the number of *varying* dimensions, not total chunks.
 
 All per-chunk methods (`chunk_offset`, `chunk_size`, `data_size`) raise `IndexError` for out-of-bounds chunk indices, providing consistent fail-fast behavior across both dimension types.
 
@@ -151,14 +136,11 @@ For `FixedDimension`, these differ only at the boundary. For `VaryingDimension`,
 ### DimensionGrid Protocol
 
 ```python
-@runtime_checkable
 class DimensionGrid(Protocol):
     """Structural interface shared by FixedDimension and VaryingDimension."""
 
     @property
     def nchunks(self) -> int: ...
-    @property
-    def ngridcells(self) -> int: ...
     @property
     def extent(self) -> int: ...
     def index_to_chunk(self, idx: int) -> int: ...
@@ -166,15 +148,12 @@ class DimensionGrid(Protocol):
     def chunk_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
     def indices_to_chunks(self, indices: NDArray[np.intp]) -> NDArray[np.intp]: ...
-    @property
-    def unique_edge_lengths(self) -> Iterable[int]: ...
-    def with_extent(self, new_extent: int) -> DimensionGrid: ...
     def resize(self, new_extent: int) -> DimensionGrid: ...
 ```
 
-The protocol is `@runtime_checkable`, enabling polymorphic handling of both dimension types without `isinstance` checks.
+The protocol enables polymorphic handling of both dimension types without `isinstance` checks.
 
-`nchunks` and `ngridcells` differ when `extent < sum(edges)`: `nchunks` counts only chunks that overlap `[0, extent)`, while `ngridcells` counts total defined grid cells (i.e., `len(edges)`). For `FixedDimension`, both are equal. For `VaryingDimension`, they differ after a resize that shrinks the extent below the edge sum.
+`nchunks` counts only chunks that overlap `[0, extent)`. After a resize that shrinks the extent below the edge sum, a `VaryingDimension` declares more edges (`len(edges)`) than it has chunks.
 
 ### ChunkSpec
 
@@ -335,7 +314,7 @@ arr.resize((30, 100))  # VaryingDimension shrinks: preserves all edges, re-binds
 ```
 
 Resize uses `ChunkGrid.update_shape(new_shape)`, which delegates to each dimension's `.resize()` method:
-- `FixedDimension.resize()`: simply re-binds the extent (identical to `with_extent`)
+- `FixedDimension.resize()`: simply re-binds the extent
 - `VaryingDimension.resize()`: grow past `sum(edges)` appends a chunk covering the gap; shrink or grow within `sum(edges)` preserves all edges and re-binds the extent (the spec allows trailing edges beyond the array extent)
 
 **Known limitation (deferred):** When growing a `VaryingDimension`, the current implementation always appends a single chunk covering the new region. For example, `[10, 10, 10]` resized from 30 to 45 produces `[10, 10, 10, 15]` instead of the more natural `[10, 10, 10, 10, 10]`. A future improvement should add an optional `chunks` parameter to `resize()` that controls how the new region is partitioned, with a sane default (e.g., repeating the last chunk size). This is safely deferrable because:
@@ -393,7 +372,7 @@ Read:  store → decode to codec_shape → slice via chunk_selection → user da
 
 ### Sharding
 
-The `ShardingCodec` constructs a `ChunkGrid` per shard using the shard shape as extent and the subchunk shape as `FixedDimension`. Each shard is self-contained — it doesn't need to know whether the outer grid is regular or rectilinear. Validation checks that every unique edge length per dimension is divisible by the inner chunk size, using `dim.unique_edge_lengths` for efficient polymorphic iteration (O(1) for fixed dimensions, lazy-deduplicated for varying).
+The `ShardingCodec` constructs a `ChunkGrid` per shard using the shard shape as extent and the subchunk shape as `FixedDimension`. Each shard is self-contained — it doesn't need to know whether the outer grid is regular or rectilinear. Validation checks that every edge length per dimension is divisible by the inner chunk size.
 
 ```
 Level 1 — Outer chunk grid (shard boundaries): regular or rectilinear
