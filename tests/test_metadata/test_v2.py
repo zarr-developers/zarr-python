@@ -30,6 +30,14 @@ def test_parse_zarr_format_valid() -> None:
     assert parse_zarr_format(2) == 2
 
 
+@pytest.mark.parametrize("dtype", [np.dtype("int32"), "int32"])
+def test_metadata_rejects_non_zdtype_dtype(dtype: Any) -> None:
+    # see #3253: a numpy dtype or string used to be stored as-is and
+    # only failed later, in to_dict
+    with pytest.raises(TypeError, match="dtype must be a ZDType"):
+        ArrayV2Metadata(chunks=(10,), shape=(5,), dtype=dtype, order="C", fill_value=None)
+
+
 # The explicit id for "3" avoids colliding with the auto-generated id for the int 3.
 @pytest.mark.parametrize("data", [None, 1, 3, 4, 5, pytest.param("3", id="3-str")])
 def test_parse_zarr_format_invalid(data: Any) -> None:
