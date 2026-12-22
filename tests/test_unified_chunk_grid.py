@@ -72,13 +72,15 @@ def _edges(grid: ChunkGrid, dim: int) -> tuple[int, ...]:
         (VaryingDimension([10, 20, 30], extent=60), 60, "out of bounds"),
         (VaryingDimension([10, 20, 30], extent=60), 100, "out of bounds"),
         (FixedDimension(size=10, extent=95), 95, "out of bounds"),
-        (FixedDimension(size=10, extent=95), -1, "Negative"),
+        (FixedDimension(size=10, extent=95), -1, "out of bounds"),
+        (VaryingDimension([10, 20, 30], extent=60), -1, "out of bounds"),
     ],
     ids=[
         "varying-at-extent",
         "varying-past-extent",
         "fixed-at-extent",
         "fixed-negative",
+        "varying-negative",
     ],
 )
 def test_dimension_index_to_chunk_bounds(
