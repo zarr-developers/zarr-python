@@ -4192,12 +4192,14 @@ def _decode_chunk_key(metadata: ArrayMetadata, key: str) -> tuple[int, ...]:
     """
     Decode a chunk key into chunk coordinates. Raises `ValueError` if `key` is not a chunk key.
     """
-    if isinstance(metadata, ArrayV3Metadata):
-        return metadata.chunk_key_encoding.decode_chunk_key(key)
     if metadata.ndim == 0:
-        if key == "0":
+        # The key of the only chunk of a 0-d array is a placeholder that a chunk key encoding
+        # does not have to decode to `()`, e.g. "0" for the v2 encoding.
+        if key == metadata.encode_chunk_key(()):
             return ()
         raise ValueError(f"Invalid chunk key: {key!r}")
+    if isinstance(metadata, ArrayV3Metadata):
+        return metadata.chunk_key_encoding.decode_chunk_key(key)
     return tuple(map(int, key.split(metadata.dimension_separator)))
 
 

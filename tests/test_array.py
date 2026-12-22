@@ -518,12 +518,38 @@ async def test_chunks_initialized_ignores_other_keys(zarr_format: ZarrFormat) ->
     assert arr.nchunks_initialized == 1
 
 
-async def test_chunks_initialized_0d() -> None:
-    for zarr_format in (2, 3):
-        arr = zarr.create_array(MemoryStore(), shape=(), dtype="i1", zarr_format=zarr_format)
-        assert arr.nchunks_initialized == 0
-        arr[...] = 1
-        assert arr.nchunks_initialized == 1
+@pytest.mark.parametrize(
+    ("zarr_format", "chunk_key_encoding"),
+    [
+        (2, {"name": "v2", "separator": "."}),
+        (2, {"name": "v2", "separator": "/"}),
+        (3, {"name": "default", "separator": "/"}),
+        (3, {"name": "default", "separator": "."}),
+        (3, {"name": "v2", "separator": "."}),
+        (3, {"name": "v2", "separator": "/"}),
+    ],
+)
+@pytest.mark.parametrize("shape", [(), (4,), (4, 6)])
+async def test_chunks_initialized_chunk_key_encodings(
+    zarr_format: ZarrFormat, chunk_key_encoding: ChunkKeyEncodingParams, shape: tuple[int, ...]
+) -> None:
+    """
+    Stored chunks are found for every chunk key encoding, including for 0-d arrays, whose
+    only chunk has a placeholder key.
+    """
+    arr = zarr.create_array(
+        MemoryStore(),
+        name="foo",
+        shape=shape,
+        chunks=tuple(2 for _ in shape),
+        dtype="i1",
+        zarr_format=zarr_format,
+        chunk_key_encoding=chunk_key_encoding,
+    )
+    assert arr.nchunks_initialized == 0
+    arr[...] = 1
+    assert arr.nchunks_initialized == arr.nchunks
+    assert await _shards_initialized(arr.async_array) == tuple(arr._iter_shard_keys())
 
 
 async def test_chunks_initialized_without_key_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
