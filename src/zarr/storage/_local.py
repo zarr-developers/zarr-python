@@ -131,6 +131,38 @@ def _put(path: Path, value: Buffer, exclusive: bool = False) -> int:
         return f.write(view)
 
 
+class _LocalStreamWriter:
+    """Write one value piece by piece, and make it visible only on `commit`.
+
+    The pieces go to a temporary file beside the target, as in `_atomic_write`. Until
+    `commit` replaces the target, readers see the previous value. As with every other
+    `LocalStore` write, nothing is flushed to the device with `fsync`.
+    """
+
+    def __init__(self, path: Path, *, exclusive: bool) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = path
+        self._exclusive = exclusive
+        self._tmp_path = path.with_suffix(f".{uuid.uuid4().hex}.partial")
+        self._file = self._tmp_path.open("wb")
+
+    def write(self, value: Buffer) -> None:
+        self._file.write(value.as_buffer_like())
+
+    def commit(self) -> None:
+        try:
+            self._file.close()
+            move = _safe_move if self._exclusive else Path.replace
+            _move_with_retry(self._tmp_path, self._path, move)
+        except BaseException:
+            self.abort()
+            raise
+
+    def abort(self) -> None:
+        self._file.close()
+        self._tmp_path.unlink(missing_ok=True)
+
+
 # The helpers below do the blocking filesystem work behind LocalStore's async methods.
 # Each async method runs exactly one of them via `asyncio.to_thread` so that the event
 # loop is never stalled on disk I/O; the synchronous methods call them directly.
@@ -324,6 +356,12 @@ class LocalStore(Store):
             return _get(path, prototype, byte_range)
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             return None
+
+    def _open_stream_writer(self, key: str, *, exclusive: bool) -> _LocalStreamWriter:
+        """Start a write of `key` whose value arrives in pieces."""
+        self._ensure_open_sync()
+        self._check_writable()
+        return _LocalStreamWriter(self.root / key, exclusive=exclusive)
 
     def set_sync(self, key: str, value: Buffer) -> None:
         self._ensure_open_sync()
