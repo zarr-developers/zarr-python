@@ -160,7 +160,7 @@ A valid pipeline has, in order:
 2. exactly one array → bytes codec,
 3. zero or more bytes → bytes codecs.
 
-We can't check this ordering until we know the kind of each codec, and we only know that after resolution.
+The reader checks whether the codec kinds it recognizes can fit this order.
 
 Each codec in the pipeline is also handed a value produced by everything that came before it. The first codec is handed a chunk with the data type of the array and the shape of the chunk grid's chunks. An array → array codec may change that shape or data type before handing it on. Some codecs have rules about what they are handed. For example:
 
@@ -169,7 +169,9 @@ Each codec in the pipeline is also handed a value produced by everything that ca
 
 To check these rules, we walk the pipeline in order, tracking the chunk that each codec is handed. For codecs that hold pipelines of their own, like `sharding_indexed`, we walk those inner pipelines too.
 
-What about declarations marked as unknown? We know nothing about them, and so we can't check anything that depends on them. If the data type is unknown, we can't check the fill value, or whether the `bytes` codec needs an `endian`. If a codec is unknown, we can't say what kind of codec it is, or what it hands on to the next codec. In these cases we skip the check rather than guess. An unknown declaration limits what we can say about the rest of the document.
+Some checks require a recognized declaration. For example, the array's data type determines which fill values are valid, and the data type passed to the `bytes` codec determines whether it requires an `endian`.
+
+A codec is unknown when the current context has no definition for it. If the pipeline contains no recognized array → bytes codec, the reader checks whether an unknown codec could fill that role. For a valid pipeline, every recognized codec before that candidate must take and return an array, and every recognized codec after it must take and return bytes. An unknown codec followed by `gzip` passes this ordering check. Putting `gzip` first produces a missing-codec error because `gzip` already needs bytes as input. Opening the array still requires a context that recognizes any required codec.
 
 This procedure yields one of two values:
 
