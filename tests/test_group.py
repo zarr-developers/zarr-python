@@ -1813,6 +1813,42 @@ class TestConsolidated:
         with pytest.raises(KeyError):
             group["sub/b"]
 
+    @pytest.mark.parametrize("operation", ["attrs", "update_attributes_async", "delitem"])
+    @pytest.mark.parametrize("own_consolidated", [False, True])
+    async def test_group_write_keeps_consolidated_metadata_in_parent(
+        self, zarr_format: ZarrFormat, operation: str, own_consolidated: bool
+    ) -> None:
+        """Writing to a subgroup read from its parent's consolidated metadata only stores
+        consolidated metadata in the subgroup if the subgroup already had its own."""
+        store = MemoryStore()
+        root = zarr.create_group(store, zarr_format=zarr_format)
+        sub = root.create_group("sub")
+        sub.create_array("a", shape=(1,), dtype="i4")
+        sub.create_array("b", shape=(1,), dtype="i4")
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", "Consolidated metadata is currently not part", ZarrUserWarning
+            )
+            if own_consolidated:
+                zarr.consolidate_metadata(store, path="sub")
+            zarr.consolidate_metadata(store)
+
+        sub = zarr.open_group(store, use_consolidated=True).get_group("sub")
+        if operation == "attrs":
+            sub.attrs["title"] = "sub"
+        elif operation == "update_attributes_async":
+            await sub.update_attributes_async({"title": "sub"})
+        else:
+            del sub["b"]
+        members = {"a"} if operation == "delitem" else {"a", "b"}
+
+        zarr.open_group(store, path="sub", use_consolidated=False).create_array(
+            "c", shape=(1,), dtype="i4"
+        )
+        reopened = zarr.open_group(store, path="sub")
+        assert set(reopened) == (members if own_consolidated else members | {"c"})
+        assert reopened.attrs.asdict() == ({} if operation == "delitem" else {"title": "sub"})
+
     async def test_group_delitem_consolidated_concurrent(self, zarr_format: ZarrFormat) -> None:
         """Concurrent deletions through one handle each store the deletions made before
         them, so the stored consolidated metadata lists what the handle lists. Here the
