@@ -28,7 +28,7 @@ from zarr.core.chunk_grids import (
     VaryingDimension,
     guess_chunks,
 )
-from zarr.core.common import RunLengthEdges, compress_rle, expand_rle
+from zarr.core.common import RunLengthEdges, parse_rle
 from zarr.core.dtype import UInt8
 from zarr.core.metadata.v3 import (
     ArrayV3Metadata,
@@ -560,37 +560,23 @@ def test_chunk_grid_iter() -> None:
 
 
 @pytest.mark.parametrize(
-    ("compressed", "expected"),
+    ("rle_input", "edges", "rle_output"),
     [
-        ([[10, 3]], [10, 10, 10]),
-        ([[10, 2], [20, 1]], [10, 10, 20]),
-        ([[True, 2], [3, 1]], [1, 1, 3]),
+        ([5], [5], [5]),
+        ([[10, 3]], [10, 10, 10], [[10, 3]]),
+        ([[10, 2], [20, 1]], [10, 10, 20], [[10, 2], 20]),
+        ([[True, 2], [3, 1]], [1, 1, 3], [[1, 2], 3]),
+        ([5, 5, [5, 2], 7], [5, 5, 5, 5, 7], [[5, 4], 7]),
+        ([10, 20, 30], [10, 20, 30], [10, 20, 30]),
     ],
 )
-def test_rle_expand(compressed: list[Any], expected: list[int]) -> None:
-    """RLE-encoded edges expand correctly"""
-    assert expand_rle(compressed) == expected
-
-
-@pytest.mark.parametrize(
-    ("original", "expected"),
-    [
-        ([10, 10, 10], [[10, 3]]),
-        ([10, 10, 20], [[10, 2], 20]),
-        ([5], [5]),
-        ([10, 20, 30], [10, 20, 30]),
-    ],
-)
-def test_rle_compress(original: list[int], expected: list[Any]) -> None:
-    """compress_rle produces the expected RLE encoding for various input sequences"""
-    assert compress_rle(original) == expected
-
-
-def test_rle_roundtrip() -> None:
-    """compress_rle followed by expand_rle recovers the original sequence"""
-    original = [10, 10, 10, 20, 20, 30]
-    compressed = compress_rle(original)
-    assert expand_rle(compressed) == original
+def test_parse_rle(rle_input: list[Any], edges: list[int], rle_output: list[Any]) -> None:
+    """parse_rle reads the edges a mixed array of bare integers and RLE pairs declares, which
+    are written back with every run of equal edges as one pair"""
+    parsed = parse_rle(rle_input)
+    assert list(parsed.expand()) == edges
+    assert parsed == RunLengthEdges.from_edges(edges)
+    assert repr(parsed.to_rle()) == repr(rle_output)
 
 
 @pytest.mark.parametrize(
@@ -614,10 +600,10 @@ def test_rle_roundtrip() -> None:
         "rle-entry-of-three",
     ],
 )
-def test_rle_expand_rejects_invalid(rle_input: list[Any], match: str) -> None:
-    """expand_rle raises ValueError for zero/negative edge lengths or repeat counts"""
+def test_parse_rle_rejects_invalid(rle_input: list[Any], match: str) -> None:
+    """parse_rle raises ValueError for zero/negative edge lengths or repeat counts"""
     with pytest.raises(ValueError, match=match):
-        expand_rle(rle_input)
+        parse_rle(rle_input)
 
 
 @pytest.mark.parametrize(
@@ -643,10 +629,10 @@ def test_rle_expand_rejects_invalid(rle_input: list[Any], match: str) -> None:
         "numpy-int-count",
     ],
 )
-def test_rle_expand_rejects_non_int(rle_input: list[Any], match: str) -> None:
-    """expand_rle reads `int`s (and `bool`s) only, not floats or NumPy integers."""
+def test_parse_rle_rejects_non_int(rle_input: list[Any], match: str) -> None:
+    """parse_rle reads `int`s (and `bool`s) only, not floats or NumPy integers."""
     with pytest.raises(TypeError, match=re.escape(match)):
-        expand_rle(rle_input)
+        parse_rle(rle_input)
 
 
 @pytest.mark.parametrize(
@@ -659,10 +645,11 @@ def test_rle_expand_rejects_non_int(rle_input: list[Any], match: str) -> None:
     ],
     ids=["zero-edge", "fractional-edge", "zero-rle-count", "rle-entry-of-three"],
 )
-def test_rle_expand_names_dimension(rle_input: list[Any], match: str) -> None:
-    """Given the dimension `axis` the edges belong to, every error of expand_rle names it."""
+def test_parse_rle_names_dimension(rle_input: list[Any], match: str) -> None:
+    """Given the dimension `axis` the edges belong to, every error of parse_rle
+    names it."""
     with pytest.raises((TypeError, ValueError), match=f"^Dimension 2: {match}"):
-        expand_rle(rle_input, axis=2)
+        parse_rle(rle_input, axis=2)
 
 
 # ---------------------------------------------------------------------------
@@ -716,11 +703,12 @@ def test_run_length_edges(runs: list[tuple[int, int]]) -> None:
     ids=["bool", "numpy"],
 )
 def test_run_length_edges_holds_plain_ints(runs: list[tuple[int, int]]) -> None:
-    """Sizes and counts of any integer type are held as `int`, so their
-    run-length encoding is valid JSON"""
+    """Sizes and counts of any integer type are held as `int`, so metadata built from them
+    serializes to the same JSON as metadata built from `int`s"""
     edges = RunLengthEdges(runs)
     assert {type(value) for value in (*edges.sizes, *edges.counts)} == {int}
-    assert json.dumps(edges.to_rle()) == "[[1, 2], 3]"
+    grid = RectilinearChunkGridMetadata(chunk_shapes=(edges,)).to_dict()
+    assert json.dumps(grid["configuration"]) == '{"kind": "inline", "chunk_shapes": [[[1, 2], 3]]}'
 
 
 @pytest.mark.parametrize("run", [(5.0, 2), (5, 2.0)], ids=["size", "count"])
@@ -839,6 +827,117 @@ def test_varying_dimension_huge_runs() -> None:
     assert VaryingDimension(dim.edges, extent=edge_sum).nchunks == 2 * HUGE + 1
 
 
+def _store_rectilinear_array(
+    shape: list[int], chunk_shapes: list[Any], codecs: list[dict[str, Any]]
+) -> MemoryStore:
+    """A store whose array `a` has the stored rectilinear chunk grid `chunk_shapes`."""
+    document = {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": shape,
+        "data_type": "int8",
+        "fill_value": 0,
+        "chunk_grid": {
+            "name": "rectilinear",
+            "configuration": {"kind": "inline", "chunk_shapes": chunk_shapes},
+        },
+        "chunk_key_encoding": {"name": "default"},
+        "codecs": codecs,
+        "attributes": {},
+    }
+    store = MemoryStore()
+    buffer = default_buffer_prototype().buffer.from_bytes(json.dumps(document).encode())
+    zarr.core.sync.sync(store.set("a/zarr.json", buffer))
+    return store
+
+
+@pytest.mark.parametrize(
+    ("edge", "codecs"),
+    [
+        (1, [{"name": "bytes"}]),
+        (
+            4,
+            [
+                {
+                    "name": "sharding_indexed",
+                    "configuration": {
+                        "chunk_shape": [2],
+                        "codecs": [{"name": "bytes"}],
+                        "index_codecs": [
+                            {"name": "bytes", "configuration": {"endian": "little"}},
+                            {"name": "crc32c"},
+                        ],
+                    },
+                }
+            ],
+        ),
+    ],
+    ids=["unsharded", "sharded"],
+)
+def test_open_rectilinear_huge_repeat_count(edge: int, codecs: list[dict[str, Any]]) -> None:
+    """An array whose stored rectilinear grid repeats one edge 2**40 times opens, reads,
+    writes, grows and re-serializes at the cost of its run-length encoded metadata:
+    expanding the edges would exhaust memory long before this test could pass"""
+    extent = edge * HUGE
+    store = _store_rectilinear_array([extent], [[[edge, HUGE]]], codecs)
+
+    arr = zarr.open_array(store, path="a", mode="r+")
+
+    assert arr.shape == (extent,)
+    assert arr._chunk_grid.grid_shape == (HUGE,)
+    assert arr.metadata.to_dict()["chunk_grid"] == {
+        "name": "rectilinear",
+        "configuration": {"kind": "inline", "chunk_shapes": ([[edge, HUGE]],)},
+    }
+    assert f"[[{edge}, {HUGE}]]" in repr(arr._chunk_grid)
+    np.testing.assert_array_equal(arr[extent - 3 :], [0, 0, 0])
+    np.testing.assert_array_equal(arr[[0, extent // 2, extent - 1]], [0, 0, 0])
+    arr[extent // 2 : extent // 2 + 2] = [1, 2]
+    np.testing.assert_array_equal(arr[extent // 2 - 1 : extent // 2 + 3], [0, 1, 2, 0])
+
+    arr.resize((extent + 8,))
+    assert arr._chunk_grid.grid_shape == (HUGE + 1,)
+    stored_buffer = zarr.core.sync.sync(store.get("a/zarr.json", default_buffer_prototype()))
+    assert stored_buffer is not None
+    stored = json.loads(stored_buffer.to_bytes())
+    assert stored["chunk_grid"]["configuration"]["chunk_shapes"] == [[[edge, HUGE], 8]]
+    # Shrinking the stored grid keeps the trailing edges. (`Array.resize` to a smaller
+    # shape visits every chunk it drops, whatever the chunk grid, so it is not run here.)
+    grid = arr.metadata.chunk_grid
+    assert isinstance(grid, RectilinearChunkGridMetadata)
+    assert grid.update_shape((extent + 8,), (8,)) == grid
+
+
+@pytest.mark.parametrize("parameter", ["chunks", "shards"])
+def test_create_array_from_stored_chunk_shapes(parameter: str) -> None:
+    """The `chunk_shapes` of a stored rectilinear grid are a valid `chunks` or `shards`
+    argument, and declare the same grid, without expanding the edges"""
+    extent = 4 * HUGE + 6
+    source = RectilinearChunkGridMetadata(chunk_shapes=(RunLengthEdges([(4, HUGE), (6, 1)]), 2))
+    kwargs: dict[str, Any] = {"chunks": (2, 2)} if parameter == "shards" else {}
+    kwargs[parameter] = source.chunk_shapes
+    arr = zarr.create_array(MemoryStore(), shape=(extent, 4), dtype="int8", **kwargs)
+    assert isinstance(arr.metadata, ArrayV3Metadata)
+    assert arr.metadata.chunk_grid == source
+
+
+def test_create_array_from_stored_chunk_shapes_zero_length() -> None:
+    """Stored chunk edges are kept on a zero-length axis, as the chunks it grows into"""
+    source = RectilinearChunkGridMetadata(chunk_shapes=(RunLengthEdges([(4, HUGE), (6, 1)]),))
+    arr = zarr.create_array(MemoryStore(), shape=(0,), chunks=source.chunk_shapes, dtype="int8")
+    assert isinstance(arr.metadata, ArrayV3Metadata)
+    assert arr.metadata.chunk_grid == source
+
+
+@pytest.mark.parametrize("extent", [4 * HUGE - 1, 4 * HUGE + 1])
+def test_create_array_rejects_stored_chunk_shapes_of_other_extent(extent: int) -> None:
+    """Run-length encoded edges that sum to more or less than the array extent raise a
+    ValueError that shows them"""
+    edges = RunLengthEdges([(4, HUGE)])
+    with pytest.raises(ValueError, match=re.escape(f"Chunk sizes [[4, {HUGE}]] do not sum to")):
+        zarr.create_array(MemoryStore(), shape=(extent,), chunks=(edges,), dtype="int8")
+
+
 def test_run_length_edges_scalar_lookups_take_numpy_ints() -> None:
     """offset_of and index_at take a NumPy integer and give the Python integer they give for
     the equal Python integer, though the edges do not fit the NumPy type"""
@@ -847,6 +946,19 @@ def test_run_length_edges_scalar_lookups_take_numpy_ints() -> None:
         result = lookup(np.uint8(5))  # type: ignore[arg-type]
         assert type(result) is int
         assert result == lookup(5)
+
+
+def test_rectilinear_metadata_rejects_invalid_run_length_edge() -> None:
+    """RectilinearChunkGridMetadata rejects run-length encoded edges whose size is below
+    1, naming the dimension"""
+    with pytest.raises(ValueError, match="^Dimension 1: chunk edge length must be >= 1, got 0"):
+        RectilinearChunkGridMetadata(chunk_shapes=(4, RunLengthEdges([(1, 1), (0, HUGE)])))
+
+
+def test_rectilinear_metadata_rejects_empty_run_length_edges() -> None:
+    """RectilinearChunkGridMetadata rejects run-length encoded edges with no runs"""
+    with pytest.raises(ValueError, match="Dimension 0 has no chunk edges"):
+        RectilinearChunkGridMetadata(chunk_shapes=(RunLengthEdges(),))
 
 
 def test_varying_dimension_rejects_invalid_huge_run() -> None:
@@ -1299,7 +1411,7 @@ def test_mixed_scalar_and_list_dims_keep_shorthand(tmp_path: Path) -> None:
     assert isinstance(arr.metadata, ArrayV3Metadata)
     grid = arr.metadata.chunk_grid
     assert isinstance(grid, RectilinearChunkGridMetadata)
-    assert grid.chunk_shapes == (5, (10, 20, 70))
+    assert grid == RectilinearChunkGridMetadata(chunk_shapes=(5, (10, 20, 70)))
 
 
 # The chunk/shard spec matrix for `from_array` round-trip tests. Every kind of
@@ -1546,7 +1658,7 @@ def test_from_array_keep_is_o1_in_chunk_count() -> None:
     dst = zarr.from_array(MemoryStore(), data=src, name="0", write_data=False)
     grid = dst.metadata.chunk_grid
     assert isinstance(grid, RectilinearChunkGridMetadata)
-    assert grid.chunk_shapes == (3, (10, 20))
+    assert grid == RectilinearChunkGridMetadata(chunk_shapes=(3, (10, 20)))
 
 
 @pytest.mark.parametrize(
@@ -1571,7 +1683,7 @@ def test_resize_uniform_rectilinear_appends_edge(
     assert isinstance(rect.metadata, ArrayV3Metadata)
     rect_grid = rect.metadata.chunk_grid
     assert isinstance(rect_grid, RectilinearChunkGridMetadata)
-    assert rect_grid.chunk_shapes == ((10, 10, 10, 15),)
+    assert rect_grid == RectilinearChunkGridMetadata(chunk_shapes=((10, 10, 10, 15),))
     assert rect.nchunks == 4
     # the appended region is exactly the new edge chunk
     rect[30:45] = 1
@@ -3256,7 +3368,7 @@ def test_rectilinear_from_dict(
 ) -> None:
     """RectilinearChunkGridMetadata.from_dict correctly parses all spec forms."""
     grid = RectilinearChunkGridMetadata.from_dict(json_input)
-    assert grid.chunk_shapes == expected_chunk_shapes
+    assert grid == RectilinearChunkGridMetadata(chunk_shapes=expected_chunk_shapes)
 
 
 @pytest.mark.parametrize(

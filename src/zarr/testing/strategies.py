@@ -553,12 +553,12 @@ def chunks_param_from_rectilinear(
 ) -> list[int | list[int]]:
     """Convert rectilinear chunk grid metadata into a `chunks=` argument.
 
-    Explicit edge tuples become lists. Bare ints — the spec's step-size
+    Explicit edges become lists. Bare ints — the spec's step-size
     shorthand meaning "repeat to cover the axis" — pass through unchanged;
     wrapping one in a single-element list would instead declare exactly one
     chunk, which fails normalization whenever the axis needs more than one.
     """
-    return [list(dim) if isinstance(dim, tuple) else dim for dim in meta.chunk_shapes]
+    return [dim if isinstance(dim, int) else list(dim.expand()) for dim in meta.chunk_shapes]
 
 
 # The most chunks a drawn rectilinear grid declares along one axis, and over
@@ -723,8 +723,10 @@ def rectilinear_chunk_shape_declarations(
     (canonically, or with arbitrary grouping). Edge lists may sum beyond the
     extent.
 
-    Returns `(declaration, chunk_shapes)`: the JSON value to store, and the
-    `chunk_shapes` that parsing it must produce.
+    Returns `(declaration, chunk_shapes)`: the JSON value to store, and what
+    parsing it must produce, with explicit edges written one per chunk.
+    `RectilinearChunkGridMetadata(chunk_shapes=chunk_shapes)` equals the parsed
+    metadata; its `chunk_shapes` attribute holds the same edges run-length encoded.
     """
     chunk_shapes = _rectilinear_chunk_shapes(draw, shape)
     declaration: list[RectilinearDimSpecJSON] = [

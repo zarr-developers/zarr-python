@@ -47,7 +47,7 @@ ShapeLike = Iterable[int | np.integer[Any]] | int | np.integer[Any]
 # A stored chunk grid (`ChunkGridMetadata`) is also accepted and is used
 # verbatim, under the tolerant stored-metadata validation rules (e.g. trailing
 # edges beyond the array extent, as left behind by a shrinking resize).
-type ChunksLike = ShapeLike | Iterable[int | Iterable[int]] | ChunkGridMetadata
+type ChunksLike = ShapeLike | Iterable[int | Iterable[int] | RunLengthEdges] | ChunkGridMetadata
 # For backwards compatibility
 ChunkCoords = tuple[int, ...]
 ZarrFormat = Literal[2, 3]
@@ -559,15 +559,9 @@ class RunLengthEdges:
         return np.clip(found, 0, last).astype(np.intp, copy=False)
 
 
-def expand_rle(data: Sequence[object], axis: int | None = None) -> list[int]:
-    """Expand a mixed array of bare integers and RLE pairs, the edges of dimension
-    `axis` (named in errors, when given).
-
-    Per the rectilinear chunk grid spec, each element can be:
-    - a bare integer (an explicit edge length)
-    - a two-element array ``[value, count]`` (run-length encoded)
-    """
-    result: list[int] = []
+def _iter_rle_runs(data: Iterable[object], axis: int | None) -> Iterator[tuple[int, int]]:
+    """The `(size, count)` runs of a mixed array of bare integers and RLE pairs, each
+    checked as it is read."""
     for item in data:
         if isinstance(item, list):
             if len(item) != 2:
@@ -575,34 +569,22 @@ def expand_rle(data: Sequence[object], axis: int | None = None) -> list[int]:
                 raise ValueError(f"{subject} must be an integer or [size, count], got {item}")
             size, count = item
             repeat = _parse_positive_int(count, "RLE repeat count", axis)
-            result.extend([parse_chunk_edge(size, axis)] * repeat)
+            yield parse_chunk_edge(size, axis), repeat
         else:
-            result.append(parse_chunk_edge(item, axis))
-    return result
+            yield parse_chunk_edge(item, axis), 1
 
 
-def compress_rle(sizes: Sequence[int]) -> list[int | list[int]]:
-    """Compress chunk sizes to mixed RLE format per the rectilinear spec.
+def parse_rle(data: Sequence[object], axis: int | None = None) -> RunLengthEdges:
+    """Read a mixed array of bare integers and RLE pairs, the edges of dimension `axis`
+    (named in errors, when given), without expanding it.
 
-    Runs of length > 1 are emitted as ``[value, count]`` pairs; runs of
-    length 1 are emitted as bare integers::
+    Per the rectilinear chunk grid spec, each element can be:
+    - a bare integer (an explicit edge length)
+    - a two-element array ``[value, count]`` (run-length encoded)
 
-        [10, 10, 10, 5] -> [[10, 3], 5]
+    The cost is in the number of elements, whatever the repeat counts.
     """
-    if not sizes:
-        return []
-    result: list[int | list[int]] = []
-    current = sizes[0]
-    count = 1
-    for s in sizes[1:]:
-        if s == current:
-            count += 1
-        else:
-            result.append([current, count] if count > 1 else current)
-            current = s
-            count = 1
-    result.append([current, count] if count > 1 else current)
-    return result
+    return RunLengthEdges(_iter_rle_runs(data, axis))
 
 
 def validate_rectilinear_kind(kind: str | None) -> None:
@@ -623,7 +605,7 @@ def validate_rectilinear_kind(kind: str | None) -> None:
 
 
 def validate_rectilinear_edges(
-    chunk_shapes: Sequence[int | Sequence[int]], array_shape: Sequence[int]
+    chunk_shapes: Sequence[int | Sequence[int] | RunLengthEdges], array_shape: Sequence[int]
 ) -> None:
     """Validate that rectilinear chunk edges cover the array extent per dimension.
 
@@ -633,7 +615,7 @@ def validate_rectilinear_edges(
     for i, (dim_spec, extent) in enumerate(zip(chunk_shapes, array_shape, strict=True)):
         if isinstance(dim_spec, int):
             continue
-        edge_sum = sum(dim_spec)
+        edge_sum = dim_spec.total if isinstance(dim_spec, RunLengthEdges) else sum(dim_spec)
         if edge_sum < extent:
             raise ValueError(
                 f"Rectilinear chunk edges for dimension {i} sum to {edge_sum} "

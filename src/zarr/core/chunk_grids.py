@@ -373,7 +373,7 @@ class ChunkGrid:
     def from_sizes(
         cls,
         array_shape: ShapeLike,
-        chunk_sizes: Sequence[int | Sequence[int]],
+        chunk_sizes: Sequence[int | Sequence[int] | RunLengthEdges],
     ) -> ChunkGrid:
         """Create a ChunkGrid from per-dimension chunk size specifications.
 
@@ -385,7 +385,7 @@ class ChunkGrid:
             Per-dimension chunk sizes. Each element is either:
 
             - An ``int`` — regular (fixed) chunk size for that dimension.
-            - A ``Sequence[int]`` — explicit per-chunk edge lengths, kept as a
+            - A ``Sequence[int]`` or a `RunLengthEdges` — explicit per-chunk edge lengths, kept as a
               ``VaryingDimension`` even when the edges are uniform: the spec
               form declares the grid kind, as in `normalize_chunks_1d`.
         """
@@ -688,7 +688,9 @@ def _guess_regular_chunks(
     return tuple(int(x) for x in chunks)
 
 
-def normalize_chunks_1d(chunks: int | Iterable[object], span: int, unit: int = 1) -> DimensionGrid:
+def normalize_chunks_1d(
+    chunks: int | Iterable[object] | RunLengthEdges, span: int, unit: int = 1
+) -> DimensionGrid:
     """
     Normalize a one-dimensional chunk specification into a dimension grid:
     `FixedDimension` for scalar chunk sizes, `VaryingDimension` for explicit
@@ -705,7 +707,14 @@ def normalize_chunks_1d(chunks: int | Iterable[object], span: int, unit: int = 1
     which would change how the dimension grows on resize. For scalar sizes
     the last chunk may overhang the span. On a zero-length span any non-empty
     list of positive sizes is kept: the chunks the axis grows into.
+
+    A `RunLengthEdges`, the edges of one dimension of a stored rectilinear grid,
+    is an explicit list that is not expanded.
     """
+    if isinstance(chunks, RunLengthEdges):
+        if span > 0 and chunks.total != span:
+            raise ValueError(f"Chunk sizes {_edges_repr(chunks)} do not sum to span {span}")
+        return VaryingDimension(chunks, extent=span)
     chunk_size = _chunk_int(chunks)
     if chunk_size is not None:
         if chunk_size < -1 or chunk_size == 0:

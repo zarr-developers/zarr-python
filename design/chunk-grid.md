@@ -275,8 +275,8 @@ The rectilinear format requires `"kind": "inline"` (validated by `validate_recti
 RLE compression is used when serializing: runs of identical sizes become `[value, count]` pairs, singletons stay as bare integers.
 
 ```python
-# compress_rle([10, 10, 10, 5]) -> [[10, 3], 5]
-# expand_rle([[10, 3], 5])      -> [10, 10, 10, 5]
+parse_rle([[10, 3], 5]).to_rle()  # [[10, 3], 5]
+RunLengthEdges.from_edges([10, 10, 10, 5]).to_rle()  # [[10, 3], 5]
 ```
 
 For a single-element `chunk_shapes` tuple like `(10,)`, `RectilinearChunkGridMetadata.to_dict()` serializes it as a bare integer `10`. Per the rectilinear spec, a bare integer is repeated until the sum >= extent, preserving the full codec buffer size for boundary chunks.
@@ -371,7 +371,7 @@ Read:  store → decode to codec_shape → slice via chunk_selection → user da
 
 ### Sharding
 
-The `ShardingCodec` constructs a `ChunkGrid` per shard using the shard shape as extent and the subchunk shape as `FixedDimension`. Each shard is self-contained — it doesn't need to know whether the outer grid is regular or rectilinear. Validation checks that every edge length per dimension is divisible by the inner chunk size.
+The `ShardingCodec` constructs a `ChunkGrid` per shard using the shard shape as extent and the subchunk shape as `FixedDimension`. Each shard is self-contained — it doesn't need to know whether the outer grid is regular or rectilinear. Validation checks that every edge length per dimension is divisible by the inner chunk size, one check per run of equal edges.
 
 ```
 Level 1 — Outer chunk grid (shard boundaries): regular or rectilinear
