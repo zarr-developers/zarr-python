@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import bisect
 import itertools
 import math
 import operator
@@ -23,6 +22,7 @@ from typing_extensions import TypeIs
 
 import zarr
 from zarr.core.common import (
+    RunLengthEdges,
     ShapeLike,
     ceildiv_int,
     parse_shapelike,
@@ -89,6 +89,14 @@ class FixedDimension:
         """
         return max(0, min(self.size, self.extent - chunk_ix * self.size))
 
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]:
+        """`(chunk_offset(chunk_ix), chunk_size(chunk_ix))`.
+
+        Does not validate *chunk_ix* — callers must ensure it is in
+        ``[0, nchunks)``. Use ``ChunkGrid.__getitem__`` for safe access.
+        """
+        return chunk_ix * self.size, self.size
+
     def indices_to_chunks(self, indices: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]:
         return indices // self.size
 
@@ -102,81 +110,99 @@ class FixedDimension:
         return str(self.size)
 
 
-@dataclass(frozen=True)
+_MAX_EDGES_IN_REPR = 100
+"""The most chunk edges of one dimension written out one by one in a repr or an error
+message; a longer dimension is shown run-length encoded."""
+
+
+def _edges_repr(edges: RunLengthEdges) -> str:
+    """The edges as a tuple, or run-length encoded if there are too many to write out."""
+    if edges.num_edges <= _MAX_EDGES_IN_REPR:
+        return repr(tuple(edges.expand()))
+    return repr(edges.to_rle())
+
+
+@dataclass(frozen=True, init=False)
 class VaryingDimension:
     """Explicit per-chunk sizes. The last chunk may extend past the array
     extent (``extent < sum(edges)``), in which case ``data_size`` clips to
     the valid region while ``chunk_size`` returns the full edge length for
     codec processing. This underflow is allowed to match how regular grids
     handle boundary chunks, and to support shrinking an array without
-    rewriting chunk edges (the spec allows trailing edges beyond the extent)."""
+    rewriting chunk edges (the spec allows trailing edges beyond the extent).
 
-    edges: tuple[int, ...]  # per-chunk edge lengths (all > 0)
-    cumulative: tuple[int, ...]  # prefix sums for O(log n) lookup
+    The edges are held run-length encoded (see `RunLengthEdges`), so building
+    the dimension, resizing it and every lookup cost time and memory in the
+    number of runs of equal edges, not in the number of chunks: a dimension of
+    ``2**40`` equal chunks is one run."""
+
+    edges: RunLengthEdges  # per-chunk edge lengths (all > 0), run-length encoded
     extent: int  # array dimension length (may be < sum(edges) after resize)
     nchunks: int = field(init=False, repr=False)  # cached at construction
 
-    # TODO(perf): for long dimensions (O(million chunks)):
-    # - resize recomputes cumulative sums and nchunks from scratch;
-    #   add a fast path that reuses the existing cumulative tuple.
-    # - Consider storing cumulative as ndarray so bisect calls can use
-    #   np.searchsorted. Scalar lookups (chunk_offset, index_to_chunk)
-    #   would need benchmarking to confirm no regression.
-    def __init__(self, edges: Sequence[int], extent: int) -> None:
-        edges_tuple = tuple(edges)
-        if not edges_tuple:
+    def __init__(self, edges: Sequence[int] | RunLengthEdges, extent: int) -> None:
+        rle = RunLengthEdges.from_edges(edges)
+        if rle.num_edges == 0:
             raise ValueError("VaryingDimension edges must not be empty")
-        if any(e <= 0 for e in edges_tuple):
-            raise ValueError(f"All edge lengths must be > 0, got {edges_tuple}")
-        cumulative = tuple(itertools.accumulate(edges_tuple))
+        if any(size <= 0 for size in rle.sizes):
+            raise ValueError(f"All edge lengths must be > 0, got {_edges_repr(rle)}")
         if extent < 0:
             raise ValueError(f"VaryingDimension extent must be >= 0, got {extent}")
-        if extent > cumulative[-1]:
-            raise ValueError(
-                f"VaryingDimension extent {extent} exceeds sum of edges {cumulative[-1]}"
-            )
-        object.__setattr__(self, "edges", edges_tuple)
-        object.__setattr__(self, "cumulative", cumulative)
+        if extent > rle.total:
+            raise ValueError(f"VaryingDimension extent {extent} exceeds sum of edges {rle.total}")
+        object.__setattr__(self, "edges", rle)
         object.__setattr__(self, "extent", extent)
         # Cache nchunks: number of chunks that overlap [0, extent)
-        if extent == 0:
-            n = 0
-        else:
-            n = bisect.bisect_left(cumulative, extent) + 1
+        n = 0 if extent == 0 else rle.index_at(extent - 1) + 1
         object.__setattr__(self, "nchunks", n)
 
     def index_to_chunk(self, idx: int) -> int:
         if idx < 0 or idx >= self.extent:
             raise IndexError(f"Index {idx} out of bounds for dimension with extent {self.extent}")
-        return bisect.bisect_right(self.cumulative, idx)
+        return self.edges.index_at(idx)
 
     def chunk_offset(self, chunk_ix: int) -> int:
-        """Start position of chunk *chunk_ix* in array coordinates.
+        """Start position of chunk *chunk_ix* in array coordinates; for
+        ``chunk_ix == edges.num_edges``, the sum of all edges.
 
-        Does not validate *chunk_ix* — callers must ensure it is in
-        ``[0, len(edges))``. Use ``ChunkGrid.__getitem__`` for safe access.
+        Raises ``IndexError`` for any other *chunk_ix* outside
+        ``[0, edges.num_edges)``.
         """
-        return self.cumulative[chunk_ix - 1] if chunk_ix > 0 else 0
+        return self.edges.offset_of(chunk_ix)
 
     def chunk_size(self, chunk_ix: int) -> int:
         """Buffer size for codec processing.
 
-        Does not validate *chunk_ix* — callers must ensure it is in
-        ``[0, len(edges))``. Use ``ChunkGrid.__getitem__`` for safe access.
+        Raises ``IndexError`` for *chunk_ix* outside ``[0, edges.num_edges)``.
         """
-        return self.edges[chunk_ix]
+        return self.edges.size_of(chunk_ix)
 
     def data_size(self, chunk_ix: int) -> int:
-        """Valid data region within the buffer — clipped at extent.
+        """Valid data region within the buffer — clipped at extent; 0 for an
+        edge that lies entirely past the extent.
 
-        Does not validate *chunk_ix* — callers must ensure it is in
-        ``[0, len(edges))``. Use ``ChunkGrid.__getitem__`` for safe access.
+        Raises ``IndexError`` for *chunk_ix* outside ``[0, edges.num_edges)``.
         """
-        offset = self.cumulative[chunk_ix - 1] if chunk_ix > 0 else 0
-        return max(0, min(self.edges[chunk_ix], self.extent - offset))
+        offset, size = self.chunk_span(chunk_ix)
+        return max(0, min(size, self.extent - offset))
+
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]:
+        """`(chunk_offset(chunk_ix), chunk_size(chunk_ix))`, from one search of the runs.
+
+        Raises ``IndexError`` for *chunk_ix* outside ``[0, edges.num_edges)``.
+        """
+        return self.edges.span(chunk_ix)
+
+    @property
+    def _data_sizes(self) -> tuple[int, ...]:
+        """`data_size` of every chunk that holds data, in order."""
+        if self.nchunks == 0:
+            return ()
+        last = self.nchunks - 1
+        return (*itertools.islice(self.edges.expand(), last), self.data_size(last))
 
     def indices_to_chunks(self, indices: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]:
-        return np.searchsorted(self.cumulative, indices, side="right")
+        return self.edges.indices_at(indices)
 
     def resize(self, new_extent: int) -> VaryingDimension:
         """Adapt for a user-initiated array resize, growing edges if needed.
@@ -188,15 +214,15 @@ class VaryingDimension:
         """
         if new_extent == self.extent:
             return self
-        elif new_extent > self.cumulative[-1]:
-            expanded_edges = list(self.edges) + [new_extent - self.cumulative[-1]]
-            return VaryingDimension(expanded_edges, extent=new_extent)
+        elif new_extent > self.edges.total:
+            grown = self.edges.with_edge(new_extent - self.edges.total)
+            return VaryingDimension(grown, extent=new_extent)
         else:
             return VaryingDimension(self.edges, extent=new_extent)
 
     @property
     def _size_repr(self) -> str:
-        return repr(tuple(self.edges))
+        return _edges_repr(self.edges)
 
 
 class DimensionGrid(Protocol):
@@ -210,6 +236,7 @@ class DimensionGrid(Protocol):
     def chunk_offset(self, chunk_ix: int) -> int: ...
     def chunk_size(self, chunk_ix: int) -> int: ...
     def data_size(self, chunk_ix: int) -> int: ...
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]: ...
     def indices_to_chunks(self, indices: npt.NDArray[np.intp]) -> npt.NDArray[np.intp]: ...
     def resize(self, new_extent: int) -> DimensionGrid: ...
     @property
@@ -305,7 +332,7 @@ class ChunkGrid:
     ``grid[coords]`` to return a ``ChunkSpec`` without external parameters.
 
     Internally represents each dimension as either FixedDimension (uniform chunks)
-    or VaryingDimension (per-chunk edge lengths with prefix sums).
+    or VaryingDimension (per-chunk edge lengths, run-length encoded).
     """
 
     _dimensions: tuple[DimensionGrid, ...]
@@ -424,7 +451,12 @@ class ChunkGrid:
             One inner tuple per dimension, each containing the data size
             of every chunk along that dimension.
         """
-        return tuple(tuple(d.data_size(i) for i in range(d.nchunks)) for d in self._dimensions)
+        return tuple(
+            d._data_sizes
+            if isinstance(d, VaryingDimension)
+            else tuple(d.data_size(i) for i in range(d.nchunks))
+            for d in self._dimensions
+        )
 
     # -- Collection interface --
 
@@ -439,12 +471,13 @@ class ChunkGrid:
             )
         slices: list[slice] = []
         codec_shape: list[int] = []
-        for dim, ix in zip(self._dimensions, coords, strict=True):
+        # A Python integer cannot overflow in the products and sums below, as a NumPy one can.
+        for dim, ix in zip(self._dimensions, map(operator.index, coords), strict=True):
             if ix < 0 or ix >= dim.nchunks:
                 return None
-            offset = dim.chunk_offset(ix)
-            slices.append(slice(offset, offset + dim.data_size(ix), 1))
-            codec_shape.append(dim.chunk_size(ix))
+            offset, size = dim.chunk_span(ix)
+            slices.append(slice(offset, min(offset + size, dim.extent), 1))
+            codec_shape.append(size)
         return ChunkSpec(tuple(slices), tuple(codec_shape))
 
     def __iter__(self) -> Iterator[ChunkSpec]:

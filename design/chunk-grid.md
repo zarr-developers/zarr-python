@@ -45,7 +45,7 @@ Prior iterations on the chunk grid design were based on the Zarr V3 spec's defin
 1. **A chunk grid is a concrete arrangement of chunks.** Not an abstract tiling pattern. This means that the chunk grid is bound to specific array dimensions, which enables the chunk grid to answer any question about any chunk (offset, size, count) without external parameters.
 2. **One implementation, multiple serialization forms.** A single `ChunkGrid` class handles all chunking logic. The serialization format (`"regular"` vs `"rectilinear"`) is chosen by the metadata layer, not the grid.
 3. **No chunk grid registry.** Simple name-based dispatch in the metadata layer's `parse_chunk_grid()`.
-4. **Fixed vs Varying per dimension.** `FixedDimension(size, extent)` for uniform chunks; `VaryingDimension(edges, extent)` for per-chunk edge lengths with precomputed prefix sums. Avoids expanding regular dimensions into lists of identical values.
+4. **Fixed vs Varying per dimension.** `FixedDimension(size, extent)` for uniform chunks; `VaryingDimension(edges, extent)` for per-chunk edge lengths, held as run-length encoded runs with precomputed prefix sums. No dimension is expanded into one value per chunk.
 5. **Transparent transitions.** Operations like `resize()` can move an array from regular to rectilinear chunking.
 
 ### Internal representation
@@ -75,6 +75,8 @@ class FixedDimension:
         return self.size                                       # always uniform; raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int:
         return max(0, min(self.size, self.extent - chunk_ix * self.size))  # raises IndexError if OOB
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]:
+        return chunk_ix * self.size, self.size                 # (chunk_offset, chunk_size)
     def indices_to_chunks(self, indices: NDArray) -> NDArray:
         return indices // self.size
     def resize(self, new_extent: int) -> FixedDimension:
@@ -88,39 +90,35 @@ class VaryingDimension:
     processing. This underflow is allowed to match how regular grids
     handle boundary chunks, and to support shrinking an array without
     rewriting chunk edges (the spec allows trailing edges beyond the extent)."""
-    edges: tuple[int, ...]           # per-chunk edge lengths (all > 0)
-    cumulative: tuple[int, ...]      # prefix sums for O(log n) lookup
-    extent: int                      # array dimension length (may be < sum(edges))
+    edges: RunLengthEdges            # per-chunk edge lengths (all > 0) as (size, count) runs
+    extent: int                      # array dimension length (may be < edges.total)
+    nchunks: int                     # number of chunks that overlap [0, extent)
 
-    def __init__(self, edges: Sequence[int], extent: int) -> None:
-        # validates edges non-empty, all > 0, extent >= 0, extent <= sum(edges)
-        # computes cumulative via itertools.accumulate
+    def __init__(self, edges: Sequence[int] | RunLengthEdges, extent: int) -> None:
+        # validates edges non-empty, all > 0, extent >= 0, extent <= edges.total
         # uses object.__setattr__ for frozen dataclass
 
-    @property
-    def nchunks(self) -> int:
-        # number of chunks that overlap [0, extent)
-        if extent == 0:
-            return 0
-        return bisect.bisect_left(self.cumulative, extent) + 1
-
     def index_to_chunk(self, idx: int) -> int:
-        return bisect.bisect_right(self.cumulative, idx)       # raises IndexError if OOB
+        return self.edges.index_at(idx)                        # raises IndexError if OOB
     def chunk_offset(self, chunk_ix: int) -> int:
-        return self.cumulative[chunk_ix - 1] if chunk_ix > 0 else 0  # raises IndexError if OOB
+        return self.edges.offset_of(chunk_ix)                  # raises IndexError if OOB
     def chunk_size(self, chunk_ix: int) -> int:
-        return self.edges[chunk_ix]                            # raises IndexError if OOB
+        return self.edges.size_of(chunk_ix)                    # raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int:
-        offset = self.chunk_offset(chunk_ix)
-        return max(0, min(self.edges[chunk_ix], self.extent - offset))  # raises IndexError if OOB
+        offset, size = self.chunk_span(chunk_ix)
+        return max(0, min(size, self.extent - offset))         # raises IndexError if OOB
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]:
+        return self.edges.span(chunk_ix)                       # (chunk_offset, chunk_size), one search
     def indices_to_chunks(self, indices: NDArray) -> NDArray:
-        return np.searchsorted(self.cumulative, indices, side='right')
+        return self.edges.indices_at(indices)
     def resize(self, new_extent: int) -> VaryingDimension:
-        # grow past edge sum: append chunk of size (new_extent - sum(edges))
+        # grow past edge sum: append chunk of size (new_extent - edges.total)
         # shrink or grow within edge sum: preserve all edges, re-bind extent
 ```
 
-Both types implement the `DimensionGrid` protocol: `nchunks`, `extent`, `index_to_chunk`, `chunk_offset`, `chunk_size`, `data_size`, `indices_to_chunks`, `resize`. Memory usage scales with the number of *varying* dimensions, not total chunks.
+Both types implement the `DimensionGrid` protocol: `nchunks`, `extent`, `index_to_chunk`, `chunk_offset`, `chunk_size`, `data_size`, `chunk_span`, `indices_to_chunks`, `resize`.
+
+`RunLengthEdges` stores the edges as `(size, count)` runs with prefix sums per run, so construction and memory scale with the number of runs, not the number of chunks, and each lookup is a binary search over the runs. It is not a sequence: `expand()` is the one method that yields every edge.
 
 All per-chunk methods (`chunk_offset`, `chunk_size`, `data_size`) raise `IndexError` for out-of-bounds chunk indices, providing consistent fail-fast behavior across both dimension types.
 
@@ -147,13 +145,14 @@ class DimensionGrid(Protocol):
     def chunk_offset(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
     def chunk_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]: ...  # (chunk_offset, chunk_size)
     def indices_to_chunks(self, indices: NDArray[np.intp]) -> NDArray[np.intp]: ...
     def resize(self, new_extent: int) -> DimensionGrid: ...
 ```
 
 The protocol enables polymorphic handling of both dimension types without `isinstance` checks.
 
-`nchunks` counts only chunks that overlap `[0, extent)`. After a resize that shrinks the extent below the edge sum, a `VaryingDimension` declares more edges (`len(edges)`) than it has chunks.
+`nchunks` counts only chunks that overlap `[0, extent)`. After a resize that shrinks the extent below the edge sum, a `VaryingDimension` declares more edges (`edges.num_edges`) than it has chunks.
 
 ### ChunkSpec
 
@@ -208,7 +207,7 @@ arr.chunks  # (10, 20)
 arr.write_chunk_sizes  # ((10, 10, ..., 10), (20, 20, ..., 20))
 ```
 
-`ChunkGrid.__getitem__` constructs `ChunkSpec` using `chunk_size` for `codec_shape` and `data_size` for `slices`:
+`ChunkGrid.__getitem__` constructs `ChunkSpec` from `chunk_span`, using the full chunk size for `codec_shape` and clipping `slices` at the extent:
 
 ```python
 def __getitem__(self, coords: int | tuple[int, ...]) -> ChunkSpec | None:
@@ -216,12 +215,12 @@ def __getitem__(self, coords: int | tuple[int, ...]) -> ChunkSpec | None:
         coords = (coords,)
     slices = []
     codec_shape = []
-    for dim, ix in zip(self.dimensions, coords):
+    for dim, ix in zip(self.dimensions, map(operator.index, coords)):
         if ix < 0 or ix >= dim.nchunks:
             return None
-        offset = dim.chunk_offset(ix)
-        slices.append(slice(offset, offset + dim.data_size(ix)))
-        codec_shape.append(dim.chunk_size(ix))
+        offset, size = dim.chunk_span(ix)
+        slices.append(slice(offset, min(offset + size, dim.extent)))
+        codec_shape.append(size)
     return ChunkSpec(tuple(slices), tuple(codec_shape))
 ```
 

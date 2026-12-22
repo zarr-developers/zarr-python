@@ -60,7 +60,7 @@ def _edges(grid: ChunkGrid, dim: int) -> tuple[int, ...]:
     if isinstance(d, FixedDimension):
         return tuple(d.size for _ in range(d.nchunks))
     if isinstance(d, VaryingDimension):
-        return tuple(d.edges)
+        return tuple(d.edges.expand())
     raise TypeError(f"Unexpected dimension type: {type(d)}")
 
 
@@ -92,6 +92,41 @@ def test_dimension_index_to_chunk_bounds(
     """Out-of-bounds or negative indices raise IndexError for both dimension types"""
     with pytest.raises(IndexError, match=match):
         dim.index_to_chunk(index)
+
+
+@pytest.mark.parametrize(
+    "dim",
+    [
+        FixedDimension(size=10, extent=95),
+        VaryingDimension([10, 10, 20, 30], extent=70),
+        VaryingDimension([10, 10, 20, 30], extent=45),
+        VaryingDimension([10, 10, 20, 30], extent=15),
+    ],
+    ids=["fixed", "varying", "varying-clipped", "varying-trailing-edges"],
+)
+def test_dimension_chunk_span(dim: FixedDimension | VaryingDimension) -> None:
+    """chunk_span is the offset and the full size of a chunk, and the grid gives the same
+    region, clipped to the array extent, for every chunk that holds data"""
+    grid = ChunkGrid(dimensions=(dim,))
+    for i in range(dim.nchunks):
+        assert dim.chunk_span(i) == (dim.chunk_offset(i), dim.chunk_size(i))
+        spec = grid[i]
+        assert spec is not None
+        start = dim.chunk_offset(i)
+        assert spec.slices == (slice(start, start + dim.data_size(i), 1),)
+        assert spec.codec_shape == (dim.chunk_size(i),)
+
+
+@pytest.mark.parametrize(
+    "dim",
+    [FixedDimension(size=100, extent=350), VaryingDimension([100] * 4, extent=350)],
+    ids=["fixed", "varying"],
+)
+def test_chunk_grid_getitem_numpy_coordinate(dim: FixedDimension | VaryingDimension) -> None:
+    """A coordinate of a NumPy integer type gives the chunk that the equal Python integer
+    gives, though the region of that chunk does not fit the type"""
+    spec = ChunkGrid(dimensions=(dim,))[(np.uint8(3),)]  # type: ignore[index]
+    assert spec == ChunkSpec(slices=(slice(300, 350, 1),), codec_shape=(100,))
 
 
 @pytest.mark.parametrize(
@@ -250,10 +285,9 @@ def test_fixed_dimension_rejects_invalid(size: int, extent: int, match: str) -> 
 
 
 def test_varying_dimension_construction() -> None:
-    """VaryingDimension stores edges, cumulative sums, nchunks, and extent correctly"""
+    """VaryingDimension stores edges, nchunks, and extent correctly"""
     d = VaryingDimension([10, 20, 30], extent=60)
-    assert d.edges == (10, 20, 30)
-    assert d.cumulative == (10, 30, 60)
+    assert tuple(d.edges.expand()) == (10, 20, 30)
     assert d.nchunks == 3
     assert d.extent == 60
 
@@ -755,6 +789,56 @@ def test_run_length_edges_index_at_out_of_range(position: int) -> None:
         RunLengthEdges([(5, 3)]).index_at(position)
 
 
+# ---------------------------------------------------------------------------
+# Grids with very many chunks per run
+# ---------------------------------------------------------------------------
+
+HUGE = 2**40
+"""A repeat count no test could afford to expand: one entry per chunk would take
+terabytes of memory."""
+
+
+def test_varying_dimension_huge_runs() -> None:
+    """A VaryingDimension of runs of 2**40 chunks is built, queried, resized and shown
+    from its runs alone, with the values the expanded edges would give"""
+    # chunks [0, HUGE) have size 3, chunk HUGE has size 7, chunks (HUGE, 2 * HUGE] size 2
+    edge_sum = 3 * HUGE + 7 + 2 * HUGE
+    dim = VaryingDimension(RunLengthEdges([(3, HUGE), (7, 1), (2, HUGE)]), extent=edge_sum - 3)
+
+    assert dim.edges.num_edges == 2 * HUGE + 1
+    assert dim.nchunks == 2 * HUGE
+    assert dim.edges.sizes == (3, 7, 2)
+    assert dim._size_repr == f"[[3, {HUGE}], 7, [2, {HUGE}]]"
+    lookups = {
+        0: 0,
+        3 * HUGE - 1: HUGE - 1,
+        3 * HUGE: HUGE,
+        3 * HUGE + 6: HUGE,
+        3 * HUGE + 7: HUGE + 1,
+        edge_sum - 4: 2 * HUGE - 1,
+    }
+    for idx, chunk in lookups.items():
+        assert dim.index_to_chunk(idx) == chunk
+    np.testing.assert_array_equal(
+        dim.indices_to_chunks(np.array(list(lookups), dtype=np.intp)), list(lookups.values())
+    )
+    assert [dim.chunk_offset(c) for c in (0, HUGE - 1, HUGE, HUGE + 1, 2 * HUGE)] == [
+        0,
+        3 * HUGE - 3,
+        3 * HUGE,
+        3 * HUGE + 7,
+        edge_sum - 2,
+    ]
+    assert [dim.chunk_size(c) for c in (0, HUGE, HUGE + 1, 2 * HUGE)] == [3, 7, 2, 2]
+    # the extent ends one element into the last chunk that holds data
+    assert [dim.data_size(c) for c in (0, 2 * HUGE - 1, 2 * HUGE)] == [3, 1, 0]
+
+    grown = dim.resize(edge_sum + 5)
+    assert grown.edges.to_rle() == [[3, HUGE], 7, [2, HUGE], 5]
+    assert dim.resize(10).edges == dim.edges
+    assert VaryingDimension(dim.edges, extent=edge_sum).nchunks == 2 * HUGE + 1
+
+
 def test_run_length_edges_scalar_lookups_take_numpy_ints() -> None:
     """offset_of and index_at take a NumPy integer and give the Python integer they give for
     the equal Python integer, though the edges do not fit the NumPy type"""
@@ -763,6 +847,13 @@ def test_run_length_edges_scalar_lookups_take_numpy_ints() -> None:
         result = lookup(np.uint8(5))  # type: ignore[arg-type]
         assert type(result) is int
         assert result == lookup(5)
+
+
+def test_varying_dimension_rejects_invalid_huge_run() -> None:
+    """VaryingDimension reports a non-positive edge in a long run without writing out
+    every edge"""
+    with pytest.raises(ValueError, match=re.escape(f"got [[0, {HUGE}]]")):
+        VaryingDimension(RunLengthEdges([(0, HUGE)]), extent=0)
 
 
 # ---------------------------------------------------------------------------
@@ -2291,7 +2382,7 @@ def test_varying_dimension_zero_extent() -> None:
     """VaryingDimension with extent=0 has zero active chunks but retains all grid cells."""
     d = VaryingDimension([10, 20], extent=0)
     assert d.nchunks == 0
-    assert len(d.edges) == 2
+    assert d.edges.num_edges == 2
     # No chunks overlap [0, 0), so the grid is structurally non-empty but logically empty
     g = ChunkGrid(dimensions=(d,))
     assert g.grid_shape == (0,)
@@ -2328,7 +2419,7 @@ def test_overflow_multiple_chunks_past_extent() -> None:
     g = ChunkGrid.from_sizes((50,), [[10, 20, 30, 40]])
     d = g._dimensions[0]
     assert isinstance(d, VaryingDimension)
-    assert len(d.edges) == 4
+    assert d.edges.num_edges == 4
     assert d.nchunks == 3
     assert d.data_size(0) == 10
     assert d.data_size(1) == 20
@@ -2622,7 +2713,7 @@ def test_update_shape_shrink_creates_boundary() -> None:
     new_grid = grid.update_shape((45,))
     dim = new_grid._dimensions[0]
     assert isinstance(dim, VaryingDimension)
-    assert dim.edges == (10, 20, 30)
+    assert tuple(dim.edges.expand()) == (10, 20, 30)
     assert dim.extent == 45
     assert dim.chunk_size(2) == 30
     assert dim.data_size(2) == 15
@@ -2634,9 +2725,9 @@ def test_update_shape_shrink_to_exact_boundary() -> None:
     new_grid = grid.update_shape((30,))
     dim = new_grid._dimensions[0]
     assert isinstance(dim, VaryingDimension)
-    assert dim.edges == (10, 20, 30)
+    assert tuple(dim.edges.expand()) == (10, 20, 30)
     assert dim.nchunks == 2
-    assert len(dim.edges) == 3
+    assert dim.edges.num_edges == 3
     assert dim.extent == 30
     assert dim.data_size(1) == 20
 

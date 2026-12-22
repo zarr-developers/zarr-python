@@ -442,7 +442,7 @@ def create_chunk_grid_metadata(
         if isinstance(dim, FixedDimension):
             chunk_shapes.append(dim.size)
         elif isinstance(dim, VaryingDimension):
-            chunk_shapes.append(dim.edges)
+            chunk_shapes.append(tuple(dim.edges.expand()))
         else:
             raise TypeError(f"Unknown dimension grid type: {type(dim)}")
     return RectilinearChunkGridMetadata(chunk_shapes=tuple(chunk_shapes))
