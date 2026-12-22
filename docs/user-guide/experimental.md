@@ -358,3 +358,31 @@ print(f"Cache contains {info['cached_keys']} keys with {info['current_size']} by
 This example shows how the CacheStore can significantly reduce access times for repeated
 data reads, particularly important when working with remote data sources. The dual-store
 architecture allows for flexible cache persistence and management.
+
+## Writing a shard piece by piece
+
+Assigning to part of a shard reads the stored shard, changes it and writes all of it again. Filling a shard with many small assignments therefore writes it many times. The alternative, collecting the whole shard in memory first, needs memory for the whole shard.
+
+`open_shard_writer` encodes each inner chunk once, as it arrives, and stores the shard once:
+
+```python exec="true" session="experimental-shard-writer" source="above" result="ansi"
+import numpy as np
+import zarr
+from zarr.experimental.shard_writer import open_shard_writer
+
+array = zarr.create_array({}, shape=(8, 8), chunks=(2, 2), shards=(8, 8), dtype="int32")
+
+with open_shard_writer(array, (0, 0)) as writer:
+    for coords in np.ndindex(writer.chunk_grid_shape):
+        writer[coords] = np.full(writer.chunk_shape(coords), sum(coords))
+
+print(array[:])
+```
+
+Coordinates count inner chunks from the start of the shard. The chunks can come in any order and from several threads.
+
+- The shard becomes visible when the block ends. If the block raises, or a write fails, nothing is stored and an existing shard stays as it was.
+- The writer replaces a whole shard. An existing shard is refused unless `overwrite=True`, and inner chunks that are not written read as the fill value.
+- On a `LocalStore`, with the shard index at the end (the default), encoded chunks go straight to a temporary file. In every other case the encoded chunks are kept in memory until the shard is complete.
+- Two writers of the same shard are not coordinated.
+- The sharding codec must be the only codec of the array.
