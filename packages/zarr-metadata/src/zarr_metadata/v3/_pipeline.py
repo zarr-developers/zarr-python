@@ -21,9 +21,11 @@ scope claims its name, or its configuration has problems), its output is
 unknown, so the next codec receives a chunk with unknown shape and data
 type. The same applies after a codec that does not declare its output. A
 later codec can still declare its output itself, as `cast_value` declares
-its data type. An unclaimed codec could be any of the three kinds, so the
-order check skips it. A chunk rule checks only the properties of the
-chunk that are known.
+its data type. If the pipeline contains no recognized array-to-bytes
+codec, the ordering check looks for an unclaimed codec that could fill
+that role. A candidate must follow every recognized array-to-array codec
+and precede every recognized bytes-to-bytes codec. A chunk rule checks
+only the properties of the chunk that are known.
 """
 
 from __future__ import annotations
@@ -201,18 +203,18 @@ def _order_problems(
     array -> array codecs; followed by exactly one array -> bytes codec;
     followed by zero or more bytes -> bytes codecs"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L974-L983).
-    An unclaimed codec is skipped. It could be any of the three kinds, so a
-    pipeline that contains one is not rejected for lacking an
-    array -> bytes codec. A codec in the wrong position is reported at its
-    location, and so is any array -> bytes codec after the first.
+    Report a recognized codec out of order or a second recognized
+    array-to-bytes codec at the codec's location. When the pipeline
+    contains no recognized encoder and no unclaimed codec could fill that
+    role, report the missing encoder at `loc`. An unclaimed codec
+    followed by `gzip` could encode the array. Putting `gzip` first makes
+    that impossible because `gzip` requires bytes as input.
     """
     furthest: CodecDefinition[Any] | None = None
     encoder: CodecDefinition[Any] | None = None
-    unclaimed = False
     for index, codec in enumerate(codecs):
         definition = codec.definition
         if definition is None:
-            unclaimed = True
             continue
         if furthest is not None and _POSITIONS[definition.kind] < _POSITIONS[furthest.kind]:
             yield ValidationProblem(
@@ -233,8 +235,33 @@ def _order_problems(
             furthest = definition
         if definition.kind == "array_bytes" and encoder is None:
             encoder = definition
-    if encoder is None and not unclaimed:
+    if encoder is None and not _could_hold_encoder(codecs):
         yield ValidationProblem(loc, "expected an array -> bytes codec, got none", "invalid_value")
+
+
+def _could_hold_encoder(codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]]) -> bool:
+    """Whether some unclaimed codec of `codecs` could be the array -> bytes codec.
+
+    In a valid ordering, every recognized codec before the encoder takes
+    and returns an array, and every recognized codec after it takes and
+    returns bytes.
+    """
+    kinds = [None if codec.definition is None else codec.definition.kind for codec in codecs]
+    # The encoder must precede the first recognized codec that returns bytes.
+    stop = next(
+        (index for index, kind in enumerate(kinds) if kind not in (None, "array_array")),
+        len(kinds),
+    )
+    # The encoder must follow the last recognized codec that takes an array.
+    start = next(
+        (
+            index + 1
+            for index, kind in reversed(tuple(enumerate(kinds)))
+            if kind not in (None, "bytes_bytes")
+        ),
+        0,
+    )
+    return any(kind is None for kind in kinds[start:stop])
 
 
 def _chunk_problems(

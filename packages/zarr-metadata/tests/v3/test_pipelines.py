@@ -190,10 +190,36 @@ def _lengths(*axes: set[int]) -> tuple[frozenset[int], ...]:
         # chunk with unknown shape and data type.
         (["acme.shuffle", "bytes"], CHUNK, [CHUNK, Chunk()]),
         # So does a codec that nothing in scope claims, which might be of any
-        # kind. A pipeline that holds one may have it as its array -> bytes codec.
+        # kind.
         (["zfpy", "bytes"], CHUNK, [CHUNK, Chunk()]),
-        (["zfpy"], CHUNK, [CHUNK]),
         (["bytes", "zfpy"], CHUNK, [CHUNK, None]),
+        (["zfpy", "bytes", "acme.vlen"], CHUNK, [CHUNK, Chunk(), None]),
+        # A pipeline with no claimed array -> bytes codec may have an unclaimed
+        # codec as its array -> bytes codec: one with only array -> array
+        # codecs claimed before it, and only bytes -> bytes codecs claimed
+        # after it.
+        (["zfpy"], CHUNK, [CHUNK]),
+        (["zfpy", GZIP], CHUNK, [CHUNK, None]),
+        ([_transpose(1, 0), "zfpy"], CHUNK, [CHUNK, Chunk(_lengths({2}, {4}), UINT8)]),
+        (
+            [_transpose(1, 0), "zfpy", GZIP, "crc32c"],
+            CHUNK,
+            [CHUNK, Chunk(_lengths({2}, {4}), UINT8), None, None],
+        ),
+        # Either of two unclaimed codecs may be it.
+        (["zfpy", "acme.vlen"], CHUNK, [CHUNK, None]),
+        (
+            [_transpose(1, 0), "zfpy", "acme.vlen", GZIP],
+            CHUNK,
+            [CHUNK, Chunk(_lengths({2}, {4}), UINT8), None, None],
+        ),
+        # One unclaimed codec that may be it is enough, whatever the others
+        # must be.
+        (
+            ["zfpy", _transpose(1, 0), "acme.vlen", GZIP, "acme.sum"],
+            CHUNK,
+            [CHUNK, Chunk(), Chunk(), None, None],
+        ),
         # A chunk with unknown properties stays unknown, and no codec rejects it.
         ([_transpose(1, 0, 2), "bytes"], Chunk(), [Chunk(), Chunk()]),
         # `bytes` requires an `endian` for values of several bytes, and accepts
@@ -271,6 +297,55 @@ def test_error_a_second_array_to_bytes_codec() -> None:
 @pytest.mark.parametrize("codecs", [[], [GZIP], [_transpose(0, 1)]])
 def test_error_a_pipeline_without_an_array_to_bytes_codec(codecs: list[JSONValue]) -> None:
     assert _problems(codecs) == [((), "invalid_value")]
+
+
+@pytest.mark.parametrize(
+    "codecs",
+    [
+        # After gzip, the unclaimed codec would have to take bytes.
+        [GZIP, "zfpy"],
+        [GZIP, "zfpy", "crc32c"],
+        [_transpose(0, 1), GZIP, "zfpy"],
+        # Before transpose, the unclaimed codec would have to return an array.
+        ["zfpy", _transpose(0, 1)],
+        ["zfpy", _transpose(0, 1), GZIP],
+        [_transpose(0, 1), "zfpy", _transpose(0, 1)],
+        # Neither of two unclaimed codecs can be it, whether or not the claimed
+        # codec that rules one out is next to it.
+        ["zfpy", _transpose(0, 1), GZIP, "acme.vlen"],
+        [GZIP, "zfpy", "acme.vlen"],
+        ["zfpy", "acme.vlen", _transpose(0, 1)],
+    ],
+)
+def test_error_a_pipeline_whose_unclaimed_codecs_cannot_be_its_array_to_bytes_codec(
+    codecs: list[JSONValue],
+) -> None:
+    # Report the missing encoder at the pipeline location.
+    assert [(p.loc, p.kind, p.message) for p in _read(codecs, CHUNK)[1]] == [
+        ((), "invalid_value", "expected an array -> bytes codec, got none")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("codecs", "other"),
+    [
+        # A codec whose configuration has a problem is still claimed, so its
+        # kind is known.
+        (
+            [{"name": "gzip", "configuration": {"level": 99}}, "zfpy"],
+            ((0, "configuration", "level"), "invalid_value"),
+        ),
+        # A codec out of order is reported too.
+        ([GZIP, _transpose(0, 1), "zfpy"], ((1,), "invalid_value")),
+        ([GZIP, "zfpy", _transpose(0, 1)], ((2,), "invalid_value")),
+    ],
+)
+def test_error_an_unclaimed_codec_that_cannot_be_the_array_to_bytes_codec_beside_another_problem(
+    codecs: list[JSONValue], other: tuple[tuple[str | int, ...], str]
+) -> None:
+    # The pipeline is reported for having no array -> bytes codec, after the
+    # other problem.
+    assert _problems(codecs) == [other, ((), "invalid_value")]
 
 
 def test_error_a_transpose_order_with_another_number_of_axes_than_its_chunk() -> None:
@@ -512,6 +587,18 @@ def test_error_an_array_document_s_codecs_out_of_order_or_not_fitting_its_chunks
         (("codecs", 0, "configuration", "order"), "invalid_value"),
         (("codecs", 1, "configuration"), "missing_key"),
     ]
+
+
+def test_error_an_array_document_s_unclaimed_codec_that_cannot_be_its_array_to_bytes_codec() -> (
+    None
+):
+    # The problem is located at the document's codecs, and the document
+    # has no model.
+    document = dict(ZarrV3ArrayMetadata.create_default(shape=(4, 4)).to_json())
+    document["codecs"] = [GZIP, "acme.codec"]
+    reading = read_array_metadata_v3(document)
+    assert [(p.loc, p.kind) for p in reading.problems] == [(("codecs",), "invalid_value")]
+    assert reading.metadata is None
 
 
 class AcmeHolderConfiguration(TypedDict, closed=True):
