@@ -1807,6 +1807,33 @@ def test_get_block_selection_2d_raises(store: StorePath, case: ExpectFail[Any]) 
         z.get_block_selection(case.input)
 
 
+@pytest.mark.parametrize("chunks", [(100,), ((100,) * 9,)], ids=["regular", "rectilinear"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        Expect(input=np.uint8(3), output=slice(300, 400), id="uint8"),
+        Expect(input=np.int8(-2), output=slice(700, 800), id="negative-int8"),
+        Expect(input=slice(np.uint8(2), np.uint8(4)), output=slice(200, 400), id="uint8-slice"),
+        Expect(input=slice(-20, None), output=slice(0, 900), id="start-before-first"),
+        Expect(input=slice(-20, 2), output=slice(0, 200), id="start-before-first-to-2"),
+        Expect(input=slice(None, -20), output=slice(0, 0), id="stop-before-first"),
+    ],
+    ids=lambda c: c.id,
+)
+def test_block_selection_normalizes_indices(chunks: Any, case: Expect[Any, slice]) -> None:
+    """A block index of any integer type selects the block it names, though the offset of that
+    block does not fit the index's own type, and a slice bound before the first block is moved
+    to it. Reads and writes agree, on regular and rectilinear chunk grids."""
+    a = np.arange(900)
+    with zarr.config.set({"array.rectilinear_chunks": True}):
+        z = zarr.create_array(MemoryStore(), shape=a.shape, chunks=chunks, dtype=a.dtype)
+    z[:] = a
+    assert_array_equal(z.blocks[case.input], a[case.output])
+    z.blocks[case.input] = -1
+    a[case.output] = -1
+    assert_array_equal(z[:], a)
+
+
 def _test_set_block_selection(
     v: npt.NDArray[Any],
     a: npt.NDArray[Any],

@@ -45,7 +45,7 @@ Prior iterations on the chunk grid design were based on the Zarr V3 spec's defin
 1. **A chunk grid is a concrete arrangement of chunks.** Not an abstract tiling pattern. This means that the chunk grid is bound to specific array dimensions, which enables the chunk grid to answer any question about any chunk (offset, size, count) without external parameters.
 2. **One implementation, multiple serialization forms.** A single `ChunkGrid` class handles all chunking logic. The serialization format (`"regular"` vs `"rectilinear"`) is chosen by the metadata layer, not the grid.
 3. **No chunk grid registry.** Simple name-based dispatch in the metadata layer's `parse_chunk_grid()`.
-4. **Fixed vs Varying per dimension.** `FixedDimension(size, extent)` for uniform chunks; `VaryingDimension(edges, extent)` for per-chunk edge lengths with precomputed prefix sums. Avoids expanding regular dimensions into lists of identical values.
+4. **Fixed vs Varying per dimension.** `FixedDimension(size, extent)` for uniform chunks; `VaryingDimension(edges, extent)` for per-chunk edge lengths, held as run-length encoded runs with precomputed prefix sums. No dimension is expanded into one value per chunk.
 5. **Transparent transitions.** Operations like `resize()` can move an array from regular to rectilinear chunking.
 
 ### Internal representation
@@ -75,13 +75,10 @@ class FixedDimension:
         return self.size                                       # always uniform; raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int:
         return max(0, min(self.size, self.extent - chunk_ix * self.size))  # raises IndexError if OOB
-    @property
-    def unique_edge_lengths(self) -> Iterable[int]:
-        return (self.size,)                                    # O(1)
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]:
+        return chunk_ix * self.size, self.size                 # (chunk_offset, chunk_size)
     def indices_to_chunks(self, indices: NDArray) -> NDArray:
         return indices // self.size
-    def with_extent(self, new_extent: int) -> FixedDimension:
-        return FixedDimension(size=self.size, extent=new_extent)
     def resize(self, new_extent: int) -> FixedDimension:
         return FixedDimension(size=self.size, extent=new_extent)
 
@@ -93,49 +90,35 @@ class VaryingDimension:
     processing. This underflow is allowed to match how regular grids
     handle boundary chunks, and to support shrinking an array without
     rewriting chunk edges (the spec allows trailing edges beyond the extent)."""
-    edges: tuple[int, ...]           # per-chunk edge lengths (all > 0)
-    cumulative: tuple[int, ...]      # prefix sums for O(log n) lookup
-    extent: int                      # array dimension length (may be < sum(edges))
+    edges: RunLengthEdges            # per-chunk edge lengths (all > 0) as (size, count) runs
+    extent: int                      # array dimension length (may be < edges.total)
+    nchunks: int                     # number of chunks that overlap [0, extent)
 
-    def __init__(self, edges: Sequence[int], extent: int) -> None:
-        # validates edges non-empty, all > 0, extent >= 0, extent <= sum(edges)
-        # computes cumulative via itertools.accumulate
+    def __init__(self, edges: Sequence[int] | RunLengthEdges, extent: int) -> None:
+        # validates edges non-empty, all > 0, extent >= 0, extent <= edges.total
         # uses object.__setattr__ for frozen dataclass
 
-    @property
-    def nchunks(self) -> int:
-        # number of chunks that overlap [0, extent)
-        if extent == 0:
-            return 0
-        return bisect.bisect_left(self.cumulative, extent) + 1
-
-    @property
-    def ngridcells(self) -> int:
-        return len(self.edges)
-
     def index_to_chunk(self, idx: int) -> int:
-        return bisect.bisect_right(self.cumulative, idx)       # raises IndexError if OOB
+        return self.edges.index_at(idx)                        # raises IndexError if OOB
     def chunk_offset(self, chunk_ix: int) -> int:
-        return self.cumulative[chunk_ix - 1] if chunk_ix > 0 else 0  # raises IndexError if OOB
+        return self.edges.offset_of(chunk_ix)                  # raises IndexError if OOB
     def chunk_size(self, chunk_ix: int) -> int:
-        return self.edges[chunk_ix]                            # raises IndexError if OOB
+        return self.edges.size_of(chunk_ix)                    # raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int:
-        offset = self.chunk_offset(chunk_ix)
-        return max(0, min(self.edges[chunk_ix], self.extent - offset))  # raises IndexError if OOB
-    @property
-    def unique_edge_lengths(self) -> Iterable[int]:
-        # lazy generator: yields unseen values, short-circuits deduplication
+        offset, size = self.chunk_span(chunk_ix)
+        return max(0, min(size, self.extent - offset))         # raises IndexError if OOB
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]:
+        return self.edges.span(chunk_ix)                       # (chunk_offset, chunk_size), one search
     def indices_to_chunks(self, indices: NDArray) -> NDArray:
-        return np.searchsorted(self.cumulative, indices, side='right')
-    def with_extent(self, new_extent: int) -> VaryingDimension:
-        # validates cumulative[-1] >= new_extent (O(1)), re-binds extent
-        return VaryingDimension(self.edges, extent=new_extent)
+        return self.edges.indices_at(indices)
     def resize(self, new_extent: int) -> VaryingDimension:
-        # grow past edge sum: append chunk of size (new_extent - sum(edges))
+        # grow past edge sum: append chunk of size (new_extent - edges.total)
         # shrink or grow within edge sum: preserve all edges, re-bind extent
 ```
 
-Both types implement the `DimensionGrid` protocol: `nchunks`, `extent`, `index_to_chunk`, `chunk_offset`, `chunk_size`, `data_size`, `indices_to_chunks`, `unique_edge_lengths`, `with_extent`, `resize`. Memory usage scales with the number of *varying* dimensions, not total chunks.
+Both types implement the `DimensionGrid` protocol: `nchunks`, `extent`, `index_to_chunk`, `chunk_offset`, `chunk_size`, `data_size`, `chunk_span`, `indices_to_chunks`, `resize`.
+
+`RunLengthEdges` stores the edges as `(size, count)` runs with prefix sums per run, so construction and memory scale with the number of runs, not the number of chunks, and each lookup is a binary search over the runs. It is not a sequence: `expand()` is the one method that yields every edge.
 
 All per-chunk methods (`chunk_offset`, `chunk_size`, `data_size`) raise `IndexError` for out-of-bounds chunk indices, providing consistent fail-fast behavior across both dimension types.
 
@@ -151,30 +134,25 @@ For `FixedDimension`, these differ only at the boundary. For `VaryingDimension`,
 ### DimensionGrid Protocol
 
 ```python
-@runtime_checkable
 class DimensionGrid(Protocol):
     """Structural interface shared by FixedDimension and VaryingDimension."""
 
     @property
     def nchunks(self) -> int: ...
     @property
-    def ngridcells(self) -> int: ...
-    @property
     def extent(self) -> int: ...
     def index_to_chunk(self, idx: int) -> int: ...
     def chunk_offset(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
     def chunk_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
     def data_size(self, chunk_ix: int) -> int: ...  # raises IndexError if OOB
+    def chunk_span(self, chunk_ix: int) -> tuple[int, int]: ...  # (chunk_offset, chunk_size)
     def indices_to_chunks(self, indices: NDArray[np.intp]) -> NDArray[np.intp]: ...
-    @property
-    def unique_edge_lengths(self) -> Iterable[int]: ...
-    def with_extent(self, new_extent: int) -> DimensionGrid: ...
     def resize(self, new_extent: int) -> DimensionGrid: ...
 ```
 
-The protocol is `@runtime_checkable`, enabling polymorphic handling of both dimension types without `isinstance` checks.
+The protocol enables polymorphic handling of both dimension types without `isinstance` checks.
 
-`nchunks` and `ngridcells` differ when `extent < sum(edges)`: `nchunks` counts only chunks that overlap `[0, extent)`, while `ngridcells` counts total defined grid cells (i.e., `len(edges)`). For `FixedDimension`, both are equal. For `VaryingDimension`, they differ after a resize that shrinks the extent below the edge sum.
+`nchunks` counts only chunks that overlap `[0, extent)`. After a resize that shrinks the extent below the edge sum, a `VaryingDimension` declares more edges (`edges.num_edges`) than it has chunks.
 
 ### ChunkSpec
 
@@ -229,7 +207,7 @@ arr.chunks  # (10, 20)
 arr.write_chunk_sizes  # ((10, 10, ..., 10), (20, 20, ..., 20))
 ```
 
-`ChunkGrid.__getitem__` constructs `ChunkSpec` using `chunk_size` for `codec_shape` and `data_size` for `slices`:
+`ChunkGrid.__getitem__` constructs `ChunkSpec` from `chunk_span`, using the full chunk size for `codec_shape` and clipping `slices` at the extent:
 
 ```python
 def __getitem__(self, coords: int | tuple[int, ...]) -> ChunkSpec | None:
@@ -237,12 +215,12 @@ def __getitem__(self, coords: int | tuple[int, ...]) -> ChunkSpec | None:
         coords = (coords,)
     slices = []
     codec_shape = []
-    for dim, ix in zip(self.dimensions, coords):
+    for dim, ix in zip(self.dimensions, map(operator.index, coords)):
         if ix < 0 or ix >= dim.nchunks:
             return None
-        offset = dim.chunk_offset(ix)
-        slices.append(slice(offset, offset + dim.data_size(ix)))
-        codec_shape.append(dim.chunk_size(ix))
+        offset, size = dim.chunk_span(ix)
+        slices.append(slice(offset, min(offset + size, dim.extent)))
+        codec_shape.append(size)
     return ChunkSpec(tuple(slices), tuple(codec_shape))
 ```
 
@@ -297,8 +275,8 @@ The rectilinear format requires `"kind": "inline"` (validated by `validate_recti
 RLE compression is used when serializing: runs of identical sizes become `[value, count]` pairs, singletons stay as bare integers.
 
 ```python
-# compress_rle([10, 10, 10, 5]) -> [[10, 3], 5]
-# expand_rle([[10, 3], 5])      -> [10, 10, 10, 5]
+parse_rle([[10, 3], 5]).to_rle()  # [[10, 3], 5]
+RunLengthEdges.from_edges([10, 10, 10, 5]).to_rle()  # [[10, 3], 5]
 ```
 
 For a single-element `chunk_shapes` tuple like `(10,)`, `RectilinearChunkGridMetadata.to_dict()` serializes it as a bare integer `10`. Per the rectilinear spec, a bare integer is repeated until the sum >= extent, preserving the full codec buffer size for boundary chunks.
@@ -335,7 +313,7 @@ arr.resize((30, 100))  # VaryingDimension shrinks: preserves all edges, re-binds
 ```
 
 Resize uses `ChunkGrid.update_shape(new_shape)`, which delegates to each dimension's `.resize()` method:
-- `FixedDimension.resize()`: simply re-binds the extent (identical to `with_extent`)
+- `FixedDimension.resize()`: simply re-binds the extent
 - `VaryingDimension.resize()`: grow past `sum(edges)` appends a chunk covering the gap; shrink or grow within `sum(edges)` preserves all edges and re-binds the extent (the spec allows trailing edges beyond the array extent)
 
 **Known limitation (deferred):** When growing a `VaryingDimension`, the current implementation always appends a single chunk covering the new region. For example, `[10, 10, 10]` resized from 30 to 45 produces `[10, 10, 10, 15]` instead of the more natural `[10, 10, 10, 10, 10]`. A future improvement should add an optional `chunks` parameter to `resize()` that controls how the new region is partitioned, with a sane default (e.g., repeating the last chunk size). This is safely deferrable because:
@@ -393,7 +371,7 @@ Read:  store → decode to codec_shape → slice via chunk_selection → user da
 
 ### Sharding
 
-The `ShardingCodec` constructs a `ChunkGrid` per shard using the shard shape as extent and the subchunk shape as `FixedDimension`. Each shard is self-contained — it doesn't need to know whether the outer grid is regular or rectilinear. Validation checks that every unique edge length per dimension is divisible by the inner chunk size, using `dim.unique_edge_lengths` for efficient polymorphic iteration (O(1) for fixed dimensions, lazy-deduplicated for varying).
+The `ShardingCodec` constructs a `ChunkGrid` per shard using the shard shape as extent and the subchunk shape as `FixedDimension`. Each shard is self-contained — it doesn't need to know whether the outer grid is regular or rectilinear. Validation checks that every edge length per dimension is divisible by the inner chunk size, one check per run of equal edges.
 
 ```
 Level 1 — Outer chunk grid (shard boundaries): regular or rectilinear
