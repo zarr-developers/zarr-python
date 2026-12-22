@@ -3741,8 +3741,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         fields: Fields | None = None,
         prototype: BufferPrototype | None = None,
     ) -> NDArrayLikeOrScalar:
-        """Retrieve a selection of individual items, by providing the indices
-        (coordinates) for each selected item.
+        """Read whole blocks by their coordinates.
+
+        Each block is a chunk on an unsharded array or a shard on a sharded array.
 
         Parameters
         ----------
@@ -3798,11 +3799,23 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
                    [40, 41, 42, 43, 44, 45, 46, 47, 48, 49],
                    [50, 51, 52, 53, 54, 55, 56, 57, 58, 59]], dtype=uint16)
 
+        With sharding, each block spans a shard. The last block along a
+        dimension can be smaller where the array ends.
+
+            >>> sharded = zarr.create_array({}, data=data, chunks=(2, 2), shards=(4, 4))
+            >>> sharded.get_block_selection((0, 1)).shape
+            (4, 4)
+            >>> sharded.blocks[0, 2].shape
+            (4, 2)
+            >>> sharded.blocks[0, 3]
+            Traceback (most recent call last):
+            ...
+            zarr.errors.BoundsCheckError: ...
+
         Notes
         -----
-        Block indexing is a convenience indexing method to work on individual chunks
-        with chunk index slicing. It has the same concept as Dask's `Array.blocks`
-        indexing.
+        [write_chunk_sizes][zarr.Array.write_chunk_sizes] gives the block sizes
+        along each dimension, including any partial blocks at the array boundary.
 
         Slices are supported. However, only with a step size of one.
 
@@ -3845,8 +3858,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         fields: Fields | None = None,
         prototype: BufferPrototype | None = None,
     ) -> None:
-        """Modify a selection of individual blocks, by providing the chunk indices
-        (coordinates) for each block to be modified.
+        """Write whole blocks by their coordinates.
+
+        Each block is a chunk on an unsharded array or a shard on a sharded array.
 
         Parameters
         ----------
@@ -3907,9 +3921,8 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Notes
         -----
-        Block indexing is a convenience indexing method to work on individual chunks
-        with chunk index slicing. It has the same concept as Dask's `Array.blocks`
-        indexing.
+        [write_chunk_sizes][zarr.Array.write_chunk_sizes] gives the block sizes
+        along each dimension, including any partial blocks at the array boundary.
 
         Slices are supported. However, only with a step size of one.
 
@@ -3954,7 +3967,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
     @property
     def blocks(self) -> BlockIndex:
-        """Shortcut for blocked chunked indexing, see
+        """Index chunks on unsharded arrays or shards on sharded arrays. See
         [get_block_selection][zarr.Array.get_block_selection] and
         [set_block_selection][zarr.Array.set_block_selection] for documentation and
         examples."""
