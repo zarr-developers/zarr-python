@@ -1,71 +1,29 @@
-"""Write one shard inner chunk by inner chunk, without holding the shard in memory."""
+"""Write one shard of a local array inner chunk by inner chunk."""
 
 from __future__ import annotations
 
 import operator
 import threading
-from typing import TYPE_CHECKING, Any, Protocol, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
 from zarr.codecs.sharding import ShardingCodec, _ShardIndex
 from zarr.core.array import _get_chunk_spec
-from zarr.core.buffer import Buffer, default_buffer_prototype
+from zarr.core.buffer import default_buffer_prototype
 from zarr.core.chunk_utils import encode_or_elide_chunk, fill_value_or_default
 from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.core.sync import sync
-from zarr.storage._local import LocalStore
+from zarr.storage._local import LocalStore, _LocalStreamWriter
 
 if TYPE_CHECKING:
     from types import TracebackType
 
     import numpy.typing as npt
 
-    from zarr.abc.store import Store
     from zarr.core.array import Array
 
 __all__ = ["ShardWriter", "open_shard_writer"]
-
-
-class _StreamWriter(Protocol):
-    def write(self, value: Buffer) -> None: ...
-    def commit(self) -> None: ...
-    def abort(self) -> None: ...
-
-
-class _BufferedStreamWriter:
-    """Collect the encoded pieces and store them with one `set`.
-
-    For stores that cannot take a value in pieces. It holds the encoded shard in memory,
-    never the decoded one. With `index_first`, the last piece is stored before the others.
-    """
-
-    def __init__(self, store: Store, key: str, *, exclusive: bool, index_first: bool) -> None:
-        self._store = store
-        self._key = key
-        self._exclusive = exclusive
-        self._index_first = index_first
-        self._pieces: list[Buffer] = []
-
-    def write(self, value: Buffer) -> None:
-        self._pieces.append(value)
-
-    def commit(self) -> None:
-        if self._index_first:
-            self._pieces.insert(0, self._pieces.pop())
-        empty = default_buffer_prototype().buffer.create_zero_length()
-        value = empty.combine(self._pieces)
-        self._pieces.clear()
-        if self._exclusive:
-            # `set_if_not_exists` does not report a key that appeared in the meantime.
-            if sync(self._store.exists(self._key)):
-                raise FileExistsError(self._key)
-            sync(self._store.set_if_not_exists(self._key, value))
-        else:
-            sync(self._store.set(self._key, value))
-
-    def abort(self) -> None:
-        self._pieces.clear()
 
 
 def _parse_coords(coords: Any, grid: tuple[int, ...], what: str) -> tuple[int, ...]:
@@ -81,12 +39,12 @@ def _parse_coords(coords: Any, grid: tuple[int, ...], what: str) -> tuple[int, .
 class ShardWriter:
     """Writes one shard. Use `open_shard_writer` to make one.
 
-    `writer[i, j] = block` encodes one inner chunk and appends it to the shard. The
+    `writer[i, j] = block` encodes one inner chunk and appends it to a temporary file. The
     coordinates count inner chunks from the start of the shard. The shard index is written
-    last, and only then does the shard become visible to readers.
+    last, and then the file takes the place of the shard.
 
-    Threads may write different inner chunks of the same `ShardWriter`. Two writers of
-    the same shard are not coordinated: with `overwrite=True` the last to finish wins.
+    Threads may write different inner chunks of the same `ShardWriter`. Two writers of the
+    same shard are not coordinated: with `overwrite=True`, the last one stored wins.
     """
 
     def __init__(self, array: Array[Any], shard_coords: Any, *, overwrite: bool) -> None:
@@ -102,7 +60,11 @@ class ShardWriter:
             )
         if not codec._sync_capable:
             raise NotImplementedError("The codecs of the shard cannot run synchronously.")
+        if codec.index_location != "end":
+            raise NotImplementedError("Only shards with the index at the end are supported.")
         store = array.store_path.store
+        if type(store) is not LocalStore:
+            raise NotImplementedError(f"Only LocalStore is supported, got {type(store).__name__}.")
         store._check_writable()
 
         async_array = array.async_array
@@ -116,11 +78,10 @@ class ShardWriter:
         self._chunk_spec = codec._get_chunk_spec(shard_spec)
         self._encode = codec._get_inner_chunk_transform(shard_spec).encode_chunk
         self._dtype = self._chunk_spec.dtype.to_native_dtype()
+        position = grid[self._shard]
+        assert position is not None  # noqa: S101
         # How much of the shard lies inside the array.
-        self._extent = tuple(
-            min(edge, size - i * edge)
-            for i, edge, size in zip(self._shard, shard_spec.shape, metadata.shape, strict=True)
-        )
+        self._extent = position.shape
         self._store = store
         self._key = (array.store_path / metadata.encode_chunk_key(self._shard)).path
         self._overwrite = overwrite
@@ -129,10 +90,10 @@ class ShardWriter:
         self._state = "new"
         self._failed = False
         self._in_flight = 0
-        self._claimed: set[tuple[int, ...]] = set()
+        self._claimed = np.zeros(self._chunks_per_shard, dtype=bool)
         self._index = _ShardIndex.create_empty(self._chunks_per_shard)
         self._position = 0
-        self._stream: _StreamWriter
+        self._stream: _LocalStreamWriter
 
     @property
     def chunk_grid_shape(self) -> tuple[int, ...]:
@@ -154,21 +115,17 @@ class ShardWriter:
         )
 
     def __enter__(self) -> Self:
-        if self._state != "new":
-            raise RuntimeError("A ShardWriter can be used only once.")
-        exclusive = not self._overwrite
-        if exclusive and sync(self._store.exists(self._key)):
-            raise FileExistsError(f"Shard {self._shard} exists. Use overwrite=True to replace it.")
-        index_first = self._codec.index_location == "start"
-        if type(self._store) is LocalStore and not index_first:
+        with self._lock:
+            if self._state != "new":
+                raise RuntimeError("A ShardWriter can be used only once.")
+            self._state = "closed"
+            exclusive = not self._overwrite
+            if exclusive and sync(self._store.exists(self._key)):
+                raise FileExistsError(
+                    f"Shard {self._shard} exists. Use overwrite=True to replace it."
+                )
             self._stream = self._store._open_stream_writer(self._key, exclusive=exclusive)
-        else:
-            self._stream = _BufferedStreamWriter(
-                self._store, self._key, exclusive=exclusive, index_first=index_first
-            )
-        if index_first:
-            self._position = self._codec._shard_index_size(self._chunks_per_shard)
-        self._state = "open"
+            self._state = "open"
         return self
 
     def __setitem__(self, coords: Any, block: npt.ArrayLike) -> None:
@@ -192,9 +149,9 @@ class ShardWriter:
         if data.shape != expected:
             raise ValueError(f"Inner chunk {coords} has shape {expected}, got {data.shape}.")
         with self._lock:
-            if coords in self._claimed:
+            if self._claimed[coords]:
                 raise ValueError(f"Inner chunk {coords} was already written.")
-            self._claimed.add(coords)
+            self._claimed[coords] = True
         if expected != self._chunk_spec.shape:
             # As in ordinary writes, what lies past the end of the array is fill value.
             padded = np.full(
@@ -249,19 +206,20 @@ def open_shard_writer(
 ) -> ShardWriter:
     """Write one shard of `array` inner chunk by inner chunk.
 
-    Assigning to part of a sharded array reads and rewrites the whole shard, so filling a
-    shard with `n` separate assignments writes it `n` times. A `ShardWriter` encodes each
-    inner chunk once and stores the shard once.
+    Assigning to part of a shard that exists reads and rewrites the whole shard, so filling
+    a shard with many small assignments writes it many times. A `ShardWriter` encodes each
+    inner chunk once and appends it to a temporary file, which becomes the shard at the
+    end. In memory it keeps the shard index and the chunks being encoded, not the chunks
+    already written.
 
-    On a `LocalStore`, with the shard index at the end (the default), encoded chunks go
-    straight to a temporary file, so memory use does not grow with the size of the chunks
-    already written, only with the index. In every other case the *encoded* chunks are held in
-    memory until the shard is complete.
+    Only a `LocalStore` is supported, not its subclasses or wrappers.
 
     Parameters
     ----------
     array : Array
-        A Zarr format 3 array whose only codec is the sharding codec.
+        A Zarr format 3 array on a `LocalStore`. The sharding codec must be its only codec, keep
+        the shard index at the end (the default), and contain only codecs that can run
+        synchronously.
     shard_coords : int or tuple of int
         The position of the shard in the grid of shards.
     overwrite : bool, default False
@@ -276,14 +234,19 @@ def open_shard_writer(
 
     Examples
     --------
+    >>> from tempfile import TemporaryDirectory
     >>> import numpy as np
     >>> import zarr
     >>> from zarr.experimental.shard_writer import open_shard_writer
-    >>> array = zarr.create_array({}, shape=(8,), chunks=(2,), shards=(8,), dtype="int64")
+    >>> folder = TemporaryDirectory()
+    >>> array = zarr.create_array(
+    ...     folder.name, shape=(8,), chunks=(2,), shards=(8,), dtype="int64"
+    ... )
     >>> with open_shard_writer(array, 0) as writer:
     ...     for i in range(4):
     ...         writer[i] = np.array([i, i])
     >>> array[:]
     array([0, 0, 1, 1, 2, 2, 3, 3])
+    >>> folder.cleanup()
     """
     return ShardWriter(array, shard_coords, overwrite=overwrite)

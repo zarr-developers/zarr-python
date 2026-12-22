@@ -21,15 +21,13 @@ from zarr.storage import LocalStore, MemoryStore
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from zarr.abc.store import Store
+
+@pytest.fixture
+def store(tmp_path: Path) -> LocalStore:
+    return LocalStore(tmp_path)
 
 
-@pytest.fixture(params=["local", "memory"])
-def store(request: pytest.FixtureRequest, tmp_path: Path) -> Store:
-    return LocalStore(tmp_path) if request.param == "local" else MemoryStore()
-
-
-def _create(store: Store, shape: tuple[int, ...] = (8, 8), **kwargs: Any) -> zarr.Array[Any]:
+def _create(store: LocalStore, shape: tuple[int, ...] = (8, 8), **kwargs: Any) -> zarr.Array[Any]:
     options: dict[str, Any] = {"chunks": (2, 2), "shards": (4, 4), "dtype": "int32"}
     return zarr.create_array(store, shape=shape, **(options | {"fill_value": 0} | kwargs))
 
@@ -46,7 +44,7 @@ def _files(tmp_path: Path) -> list[str]:
 
 @settings(max_examples=150, deadline=None)
 @given(data=st.data())
-def test_matches_numpy(data: st.DataObject) -> None:
+def test_matches_numpy(tmp_path_factory: pytest.TempPathFactory, data: st.DataObject) -> None:
     """Whatever is written, in any order, reads back as the same writes to a NumPy array."""
     ndim = data.draw(st.integers(1, 3))
     dims = st.tuples(*[st.integers(1, 3)] * ndim)
@@ -61,14 +59,13 @@ def test_matches_numpy(data: st.DataObject) -> None:
     ]
     if data.draw(st.booleans()):
         inner.insert(0, TransposeCodec(order=data.draw(st.permutations(range(ndim)))))
-    location = data.draw(st.sampled_from(["start", "end"]))
     array = zarr.create_array(
-        {},
+        tmp_path_factory.mktemp("array"),
         shape=shape,
         chunks=shards,
         dtype=dtype,
         fill_value=fill,
-        serializer=ShardingCodec(chunk_shape=chunks, codecs=inner, index_location=location),
+        serializer=ShardingCodec(chunk_shape=chunks, codecs=inner),
         compressors=None,
         config={"write_empty_chunks": data.draw(st.booleans())},
     )
@@ -89,22 +86,6 @@ def test_matches_numpy(data: st.DataObject) -> None:
                 at = [b + i * c for b, i, c in zip(start, coords, chunks, strict=True)]
                 model[tuple(slice(a, a + n) for a, n in zip(at, block.shape, strict=True))] = block
     np.testing.assert_array_equal(array[...], model)
-
-
-def test_writes_the_shard_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store gets one value, the size of the shard, however many chunks arrive."""
-    store = MemoryStore()
-    array = _create(store, shape=(4, 4))
-    sizes: list[int] = []
-    original = MemoryStore.set_if_not_exists
-
-    async def counting(self: MemoryStore, key: str, value: Any) -> None:
-        sizes.append(len(value))
-        await original(self, key, value)
-
-    monkeypatch.setattr(MemoryStore, "set_if_not_exists", counting)
-    _fill(array, (0, 0), 7)
-    assert sizes == [len(store._store_dict["c/0/0"])]
 
 
 def test_threads_share_a_writer(tmp_path: Path) -> None:
@@ -130,7 +111,7 @@ def test_local_store_streams(tmp_path: Path) -> None:
     assert array[0] == 1
 
 
-def test_existing_shard(store: Store) -> None:
+def test_existing_shard(store: LocalStore) -> None:
     array = _create(store)
     _fill(array, (0, 0), 1)
     with pytest.raises(FileExistsError, match="overwrite=True"):
@@ -141,7 +122,7 @@ def test_existing_shard(store: Store) -> None:
     assert (array[4:] == 0).all()
 
 
-def test_shard_that_appears_during_the_write(store: Store) -> None:
+def test_shard_that_appears_during_the_write(store: LocalStore) -> None:
     """Without `overwrite`, a shard stored by someone else in the meantime is kept."""
     array = _create(store)
     with pytest.raises(FileExistsError), open_shard_writer(array, (0, 0)) as writer:
@@ -150,7 +131,7 @@ def test_shard_that_appears_during_the_write(store: Store) -> None:
     assert (array[:4, :4] == 5).all()
 
 
-def test_nothing_written(store: Store) -> None:
+def test_nothing_written(store: LocalStore) -> None:
     array = _create(store)
     array[...] = 3
     with open_shard_writer(array, (0, 0), overwrite=True):
@@ -171,7 +152,7 @@ def test_failure_keeps_the_old_shard(tmp_path: Path, error: type[BaseException])
     assert _files(tmp_path) == before
 
 
-def test_swallowed_failure_stores_nothing(store: Store) -> None:
+def test_swallowed_failure_stores_nothing(store: LocalStore) -> None:
     """A write that failed cannot be hidden by catching its error inside the block."""
     array = _create(store)
     array[...] = 3
@@ -185,7 +166,7 @@ def test_swallowed_failure_stores_nothing(store: Store) -> None:
     assert (array[...] == 3).all()
 
 
-def test_write_still_running_at_exit(monkeypatch: pytest.MonkeyPatch, store: Store) -> None:
+def test_write_still_running_at_exit(monkeypatch: pytest.MonkeyPatch, store: LocalStore) -> None:
     array = _create(store)
     array[...] = 3
     started, release = threading.Event(), threading.Event()
@@ -208,7 +189,7 @@ def test_write_still_running_at_exit(monkeypatch: pytest.MonkeyPatch, store: Sto
     assert (array[...] == 3).all()
 
 
-def test_single_use(store: Store) -> None:
+def test_single_use(store: LocalStore) -> None:
     array = _create(store)
     writer = open_shard_writer(array, (0, 0))
     with pytest.raises(RuntimeError, match="not open"):
@@ -231,8 +212,8 @@ def test_single_use(store: Store) -> None:
         ((True, 0), TypeError),
     ],
 )
-def test_bad_coordinates(coords: Any, error: type[Exception]) -> None:
-    array = _create(MemoryStore())
+def test_bad_coordinates(store: LocalStore, coords: Any, error: type[Exception]) -> None:
+    array = _create(store)
     with pytest.raises(error):
         open_shard_writer(array, coords)
     writer = open_shard_writer(array, (0, 0))
@@ -241,31 +222,148 @@ def test_bad_coordinates(coords: Any, error: type[Exception]) -> None:
     assert array.nchunks_initialized == 0
 
 
-def test_chunk_written_twice() -> None:
-    array = _create(MemoryStore())
+def test_chunk_written_twice(store: LocalStore) -> None:
+    array = _create(store)
     with pytest.raises(ValueError, match="already written"), open_shard_writer(array, (0, 0)) as w:
         w[0, 0] = np.ones((2, 2))
         w[0, 0] = np.ones((2, 2))
 
 
-def test_nothing_hides_past_the_end_of_the_array(store: Store) -> None:
-    """A chunk cut by the edge is padded with fill value, which a later resize shows."""
+@pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning")
+@pytest.mark.parametrize(
+    ("dtype", "fill", "values"),
+    [
+        ("int16", 7, [1, 2]),
+        ("U3", "q", ["ab", "\u00e9"]),
+        ([("x", "i4"), ("y", "i4")], (7, 9), [(1, 2), (3, 4)]),
+        ("variable_length_bytes", b"z\0", [b"a\0b", b""]),
+        ("string", "\u03c6", ["", "\u03b1\u03b2"]),
+    ],
+)
+def test_chunk_cut_by_the_edge(tmp_path: Path, dtype: Any, fill: Any, values: list[Any]) -> None:
+    """The part past the end holds fill value, which a later resize shows."""
+    if isinstance(dtype, list):
+        dtype = np.dtype(dtype)
+        fill = np.array(fill, dtype=dtype)[()]
+    arrays = [
+        zarr.create_array(
+            tmp_path / name, shape=(5,), chunks=(3,), shards=(6,), dtype=dtype, fill_value=fill
+        )
+        for name in ("writer", "assigned")
+    ]
+    block = np.array(values, dtype=arrays[0].dtype)
+    with open_shard_writer(arrays[0], 0) as writer:
+        assert writer.chunk_shape(1) == (2,)
+        writer[1] = block
+    arrays[1][3:] = block
+    for array in arrays:
+        array.resize((6,))
+    np.testing.assert_array_equal(arrays[0][:], arrays[1][:])
+    assert arrays[0][5] == fill
+
+
+def test_whole_block_at_the_edge_is_refused(store: LocalStore) -> None:
     array = _create(store, shape=(3, 3))
-    with open_shard_writer(array, (0, 0)) as writer:
-        assert writer.chunk_shape((1, 1)) == (1, 1)
-        with pytest.raises(ValueError, match="has shape"):
-            writer._write_chunk((1, 1), np.ones((2, 2)))
-        writer[1, 1] = [[9]]
-    array.resize((4, 4))
-    expected = np.zeros((4, 4))
-    expected[2, 2] = 9
-    np.testing.assert_array_equal(array[...], expected)
+    with (
+        pytest.raises(ValueError, match="has shape"),
+        open_shard_writer(array, (0, 0)) as writer,
+    ):
+        writer[1, 1] = np.ones((2, 2))
+    assert array.nchunks_initialized == 0
+
+
+def test_block_reused_by_the_caller(tmp_path: Path) -> None:
+    array = zarr.create_array(
+        tmp_path, shape=(4,), chunks=(2,), shards=(4,), dtype="u1", compressors=None
+    )
+    block = np.array([1, 1], dtype="u1")
+    with open_shard_writer(array, 0) as writer:
+        writer[0] = block
+        block[:] = 2
+        writer[1] = block
+    np.testing.assert_array_equal(array[:], [1, 1, 2, 2])
+
+
+def test_shards_of_different_sizes(tmp_path: Path) -> None:
+    with zarr.config.set({"array.rectilinear_chunks": True}):
+        array = zarr.create_array(
+            tmp_path, shape=(12,), chunks=(2,), shards=((4, 8),), dtype="int32"
+        )
+        for shard, grid in ((0, (2,)), (1, (4,))):
+            with open_shard_writer(array, shard) as writer:
+                assert writer.chunk_grid_shape == grid
+                for i in range(*grid):
+                    writer[i] = [10 * shard + i] * 2
+        np.testing.assert_array_equal(array[::2], [0, 1, 10, 11, 12, 13])
+
+
+@pytest.mark.parametrize("fail", ["close", "move"])
+def test_failure_while_storing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str) -> None:
+    """A full disk, or a failed rename, keeps the old shard and leaves no temporary file."""
+    array = _create(LocalStore(tmp_path))
+    array[...] = 3
+    before = _files(tmp_path)
+
+    def broken(*args: Any) -> None:
+        raise OSError("disk full")
+
+    writer = open_shard_writer(array, (0, 0), overwrite=True)
+    with pytest.raises(OSError, match="disk full"), writer:
+        writer[0, 0] = np.ones((2, 2))
+        if fail == "move":
+            monkeypatch.setattr("zarr.storage._local._move_with_retry", broken)
+        else:
+            file = writer._stream._file
+
+            class FullDisk:
+                write = file.write
+
+                def close(self) -> None:
+                    file.close()
+                    broken()
+
+            monkeypatch.setattr(writer._stream, "_file", FullDisk())
+    assert (array[...] == 3).all()
+    assert _files(tmp_path) == before
+
+
+def test_failed_cleanup_does_not_hide_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    array = _create(LocalStore(tmp_path))
+    writer = open_shard_writer(array, (0, 0))
+    with pytest.raises(ZeroDivisionError), writer:
+        file = writer._stream._file
+
+        class FullDisk:
+            def close(self) -> None:
+                file.close()
+                raise OSError("disk full")
+
+        monkeypatch.setattr(writer._stream, "_file", FullDisk())
+        raise ZeroDivisionError
+    assert _files(tmp_path) == ["zarr.json"]
 
 
 def test_read_only(tmp_path: Path) -> None:
     _create(LocalStore(tmp_path))
     with pytest.raises(ValueError, match="read-only"):
         open_shard_writer(zarr.open_array(tmp_path, mode="r"), (0, 0))
+
+
+def test_unsupported_stores_and_index(tmp_path: Path) -> None:
+    with pytest.raises(NotImplementedError, match="Only LocalStore"):
+        open_shard_writer(_create(MemoryStore()), (0, 0))
+    first = zarr.create_array(
+        tmp_path,
+        shape=(4,),
+        chunks=(4,),
+        dtype="int8",
+        serializer=ShardingCodec(chunk_shape=(2,), index_location="start"),
+        compressors=None,
+    )
+    with pytest.raises(NotImplementedError, match="index at the end"):
+        open_shard_writer(first, 0)
 
 
 def test_unsupported_arrays() -> None:

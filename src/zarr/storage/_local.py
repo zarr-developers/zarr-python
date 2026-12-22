@@ -159,7 +159,9 @@ class _LocalStreamWriter:
             raise
 
     def abort(self) -> None:
-        self._file.close()
+        # Closing flushes, which can fail (a full disk). The data is being discarded anyway.
+        with contextlib.suppress(OSError):
+            self._file.close()
         self._tmp_path.unlink(missing_ok=True)
 
 

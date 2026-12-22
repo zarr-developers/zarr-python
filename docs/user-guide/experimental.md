@@ -361,28 +361,31 @@ architecture allows for flexible cache persistence and management.
 
 ## Writing a shard piece by piece
 
-Assigning to part of a shard reads the stored shard, changes it and writes all of it again. Filling a shard with many small assignments therefore writes it many times. The alternative, collecting the whole shard in memory first, needs memory for the whole shard.
+Assigning to part of a shard that exists reads the shard, changes it and writes all of it again. Filling a shard with many small assignments therefore writes it many times. The alternative, collecting the whole shard first, needs memory for the whole shard.
 
-`open_shard_writer` encodes each inner chunk once, as it arrives, and stores the shard once:
+`open_shard_writer` encodes each inner chunk once, as it arrives, and appends it to a temporary file, which becomes the shard at the end. Chunks already written do not stay in memory:
 
 ```python exec="true" session="experimental-shard-writer" source="above" result="ansi"
+from tempfile import TemporaryDirectory
+
 import numpy as np
 import zarr
 from zarr.experimental.shard_writer import open_shard_writer
 
-array = zarr.create_array({}, shape=(8, 8), chunks=(2, 2), shards=(8, 8), dtype="int32")
+with TemporaryDirectory() as folder:
+    array = zarr.create_array(folder, shape=(8, 8), chunks=(2, 2), shards=(8, 8), dtype="int32")
 
-with open_shard_writer(array, (0, 0)) as writer:
-    for coords in np.ndindex(writer.chunk_grid_shape):
-        writer[coords] = np.full(writer.chunk_shape(coords), sum(coords))
+    with open_shard_writer(array, (0, 0)) as writer:
+        for coords in np.ndindex(writer.chunk_grid_shape):
+            writer[coords] = np.full(writer.chunk_shape(coords), sum(coords))
 
-print(array[:])
+    print(array[:])
 ```
 
 Coordinates count inner chunks from the start of the shard. The chunks can come in any order and from several threads.
 
-- The shard becomes visible when the block ends. If the block raises, or a write fails, nothing is stored and an existing shard stays as it was.
+- The shard appears when the block ends. If the block raises, or a write fails, nothing is stored and an existing shard stays as it was.
 - The writer replaces a whole shard. An existing shard is refused unless `overwrite=True`, and inner chunks that are not written read as the fill value.
-- On a `LocalStore`, with the shard index at the end (the default), encoded chunks go straight to a temporary file. In every other case the encoded chunks are kept in memory until the shard is complete.
 - Two writers of the same shard are not coordinated.
-- The sharding codec must be the only codec of the array.
+- Only `LocalStore` is supported. The sharding codec must be the only codec of the array, with the shard index at the end (the default).
+- As with other `LocalStore` writes, nothing is flushed with `fsync`, and a killed process can leave a `.partial` file behind.
