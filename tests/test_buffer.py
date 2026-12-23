@@ -341,6 +341,22 @@ def test_all_equal_distinguishes_negative_zero(dtype: str) -> None:
     assert not cpu.NDBuffer.from_numpy_array(positive).all_equal(-0.0)
 
 
+@pytest.mark.parametrize(
+    ("fill", "value"),
+    [
+        (complex(np.nan, 0), complex(np.nan, 7)),
+        (complex(0, np.nan), complex(7, np.nan)),
+        (complex(np.nan, 0), complex(0, np.nan)),
+    ],
+)
+def test_all_equal_compares_complex_nan_components(fill: complex, value: complex) -> None:
+    data = np.full((2, 3), fill, dtype=np.complex64)
+    assert cpu.NDBuffer.from_numpy_array(data).all_equal(fill)
+
+    data[1, 2] = value
+    assert not cpu.NDBuffer.from_numpy_array(data).all_equal(fill)
+
+
 @pytest.mark.parametrize("kind", ["M8", "m8"])
 @pytest.mark.parametrize("byteorder", ["<", ">"])
 @pytest.mark.parametrize("scale_factor", [2, 2**31 - 1])
