@@ -464,3 +464,50 @@ handles a range of input types:
   ```python exec="true" session="data_types" source="above" result="ansi"
   print(parse_dtype(dt_dict, zarr_format=3).to_json(zarr_format=3))
   ```
+
+#### NumPy object dtype is ambiguous {#ambiguous-object-dtype}
+
+`np.dtype("O")` says nothing about the values in an object array. If the values are text, use
+[VariableLengthUTF8][zarr.dtype.VariableLengthUTF8]; if they are bytes, use
+[VariableLengthBytes][zarr.dtype.VariableLengthBytes]. Neither stores arbitrary Python objects.
+For an existing object array, create the Zarr array with its shape and the intended data type,
+then assign the values:
+
+```python exec="true" session="object_dtype" source="above"
+import numpy as np
+import zarr
+from zarr.dtype import VariableLengthBytes, VariableLengthUTF8
+
+words = np.array(["café", "tea"], dtype=object)
+text = zarr.create_array({}, shape=words.shape, dtype=VariableLengthUTF8())
+text[:] = words
+assert text[:].tolist() == words.tolist()
+```
+
+For binary data, this example uses Zarr format 2. The variable-length bytes type in format 3
+does not yet have a stable specification.
+
+```python exec="true" session="object_dtype" source="above"
+blobs = np.array([b"x", b"\x00\xff"], dtype=object)
+binary = zarr.create_array({}, shape=blobs.shape, dtype=VariableLengthBytes(), zarr_format=2)
+binary[:] = blobs
+assert binary[:].tolist() == blobs.tolist()
+```
+
+#### Multiple matching wrappers {#multiple-matching-wrappers}
+
+If two registered wrappers accept the same NumPy dtype, the error lists the matches. Choose the
+one that represents your data and pass an **instance**, not its class or the ambiguous NumPy dtype.
+For example, if a custom wrapper also accepts `np.dtype("uint8")` but you want the built-in
+unsigned byte type, use:
+
+```python exec="true" session="explicit_wrapper" source="above"
+import zarr
+from zarr.dtype import UInt8
+
+array = zarr.create_array({}, shape=(2,), dtype=UInt8())
+```
+
+This leaves both registrations available to other arrays. If you registered an unwanted wrapper
+yourself, you can instead call `zarr.dtype.data_type_registry.unregister(key)` with the key you
+registered. This changes the registry for the process, not just for this array.

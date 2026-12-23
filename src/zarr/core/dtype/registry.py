@@ -18,6 +18,8 @@ if TYPE_CHECKING:
     from zarr.core.dtype.wrapper import TBaseDType, TBaseScalar, ZDType
 
 
+_DTYPE_GUIDE_URL: Final = "https://zarr.readthedocs.io/en/stable/user-guide/data_types/"
+
 # Zarr V2 data type names are NumPy typestrs, whose first character is the byte order: "<", ">", or
 # "|" (not relevant). For the data types below the byte order is not relevant, so their "<" and ">"
 # spellings name the same data type as the canonical "|" spelling. Other implementations write
@@ -217,12 +219,9 @@ class DataTypeRegistry:
         if dtype == np.dtype("O"):
             msg = (
                 f"Zarr data type resolution from {dtype} failed. "
-                'Attempted to resolve a zarr data type from a numpy "Object" data type, which is '
-                'ambiguous, as multiple zarr data types can be represented by the numpy "Object" '
-                "data type. "
-                "In this case you should construct your array by providing a specific Zarr data "
-                'type. For a list of Zarr data types that are compatible with the numpy "Object"'
-                "data type, see https://github.com/zarr-developers/zarr-python/issues/3117"
+                "NumPy's object dtype is ambiguous: it does not specify the type of its elements. "
+                "Pass an explicit Zarr data type when creating your array. "
+                f"See {_DTYPE_GUIDE_URL}#ambiguous-object-dtype"
             )
             raise ValueError(msg)
         matched: list[ZDType[TBaseDType, TBaseScalar]] = []
@@ -239,9 +238,8 @@ class DataTypeRegistry:
             msg = (
                 f"Zarr data type resolution from {dtype} failed. "
                 f"Multiple data type wrappers found that match dtype '{dtype}': {matched}. "
-                "You should unregister one of these data types, or avoid Zarr data type inference "
-                "entirely by providing a specific Zarr data type when creating your array."
-                "For more information, see https://github.com/zarr-developers/zarr-python/issues/3117"
+                "Pass the intended Zarr data type explicitly when creating your array. "
+                f"See {_DTYPE_GUIDE_URL}#multiple-matching-wrappers"
             )
             raise ValueError(msg)
         raise ValueError(f"No Zarr data type found that matches dtype '{dtype!r}'")
