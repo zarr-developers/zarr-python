@@ -19,11 +19,9 @@ that test and prompts removing the exclusion.
 
 from __future__ import annotations
 
-import dataclasses
 import importlib.util
 import json
 import warnings
-from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
@@ -37,10 +35,8 @@ from hypothesis import strategies as st
 from zarr_metadata.definition import canonical_of, resolve
 from zarr_metadata.testing.strategies import (
     DEFAULT_STRATEGIES,
-    ChunkGridStrategy,
     array_documents,
 )
-from zarr_metadata.v3.chunk_grid import RECTILINEAR_CHUNK_GRID
 from zarr_metadata.v3.codec import CAST_VALUE_CODEC
 from zarr_metadata.v3.data_type import RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import (
@@ -58,9 +54,9 @@ from zarr.core.dtype import get_data_type_from_json, get_data_type_from_native_d
 from zarr.core.metadata.v3 import ArrayV3Metadata, parse_codecs
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
-    from zarr_metadata.testing.strategies import Configurations, Strategies
+    from zarr_metadata.testing.strategies import Strategies
 
 _HAS_CAST_VALUE_RS: Final = importlib.util.find_spec("cast_value_rs") is not None
 
@@ -79,53 +75,17 @@ _DIVERGENCES: Final = {
         "is cast, whether or not the entry maps that value. Encoding the fill value fails "
         "the same way, so the property does not see it. Not excluded."
     ),
-    "expanded rectilinear runs": (
-        "zarr-python expands each run-length pair of rectilinear edges into a list, so a "
-        "valid run of many chunks exhausts memory. No grid listing more than "
-        "`_MAX_LISTED_CHUNKS` chunks along an axis is drawn."
-    ),
 }
-
-_MAX_LISTED_CHUNKS: Final = 10_000
-
-
-def _listed_chunks(dimension: Any) -> int:
-    """How many chunks a dimension's edges list, counting each run; 0 for a bare length."""
-    if isinstance(dimension, int):
-        return 0
-    return sum(edge[1] if isinstance(edge, tuple | list) else 1 for edge in dimension)
-
-
-def _readable(configuration: Mapping[str, Any]) -> bool:
-    """Whether zarr-python reads the rectilinear grid without a known divergence."""
-    return all(
-        _listed_chunks(dimension) <= _MAX_LISTED_CHUNKS
-        for dimension in configuration["chunk_shapes"]
-    )
-
-
-def _readable_grids(
-    configurations: Callable[[tuple[int, ...] | None, Strategies], Configurations],
-    shape: tuple[int, ...] | None,
-    strategies: Strategies,
-) -> Configurations:
-    return configurations(shape, strategies).filter(_readable)
 
 
 def _supported(strategies: Strategies) -> Strategies:
     """`strategies` without the known divergences in `_DIVERGENCES`."""
-    out = {
+    return {
         definition: strategy
         for definition, strategy in strategies.items()
         if definition is not RAW_BYTES_DATA_TYPE
         and (_HAS_CAST_VALUE_RS or definition is not CAST_VALUE_CODEC)
     }
-    grid_strategy = out.get(RECTILINEAR_CHUNK_GRID)
-    if isinstance(grid_strategy, ChunkGridStrategy):
-        out[RECTILINEAR_CHUNK_GRID] = dataclasses.replace(
-            grid_strategy, configurations=partial(_readable_grids, grid_strategy.configurations)
-        )
-    return out
 
 
 _VALUE_DATA_TYPES: Final = frozenset(
@@ -338,9 +298,6 @@ def test_cast_value_scalar_map_hex_float() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True, raises=MemoryError, reason=_DIVERGENCES["expanded rectilinear runs"]
-)
 def test_rectilinear_run_is_not_expanded() -> None:
     """A run of 2**62 chunks of length 2 is read without listing them."""
     document = _document("uint8", 0, [{"name": "bytes"}], chunk_shape=(2**63 - 1,))
