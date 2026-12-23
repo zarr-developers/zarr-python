@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numcodecs.vlen import VLenBytes, VLenUTF8
 
-from zarr._compat import _reshape_view
 from zarr.abc.codec import ArrayBytesCodec
 from zarr.core.common import JSON, parse_named_configuration
 
@@ -47,7 +46,7 @@ class VLenUTF8Codec(ArrayBytesCodec):
     ) -> NDBuffer:
         raw_bytes = chunk_bytes.as_array_like()
         decoded = _vlen_utf8_codec.decode(raw_bytes)
-        decoded = _reshape_view(decoded, chunk_spec.shape)
+        decoded = decoded.reshape(chunk_spec.shape, copy=False)
         as_string_dtype = decoded.astype(chunk_spec.dtype.to_native_dtype(), copy=False)
         return chunk_spec.prototype.nd_buffer.from_numpy_array(as_string_dtype)
 
@@ -104,7 +103,7 @@ class VLenBytesCodec(ArrayBytesCodec):
     ) -> NDBuffer:
         raw_bytes = chunk_bytes.as_array_like()
         decoded = _vlen_bytes_codec.decode(raw_bytes)
-        decoded = _reshape_view(decoded, chunk_spec.shape)
+        decoded = decoded.reshape(chunk_spec.shape, copy=False)
         return chunk_spec.prototype.nd_buffer.from_numpy_array(decoded)
 
     async def _decode_single(

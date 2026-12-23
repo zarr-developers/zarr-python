@@ -402,9 +402,7 @@ async def make_store(
         return await make_store({}, mode=mode, storage_options=storage_options)
 
     elif isinstance(store_like, UPath):
-        # This must be checked before Path: in universal-pathlib < 0.3 every UPath, including
-        # remote ones like S3Path, subclasses pathlib.Path, and would otherwise be misrouted to a
-        # LocalStore. Local UPaths get a LocalStore so that UPath("/data") and Path("/data") agree,
+        # Local UPaths get a LocalStore so that UPath("/data") and Path("/data") agree,
         # mirroring how the equivalent strings are routed below.
         if store_like.protocol in ("", "file"):
             return await make_store(

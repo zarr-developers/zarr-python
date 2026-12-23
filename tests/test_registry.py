@@ -204,9 +204,9 @@ def test_get_numcodec_known_codec_still_works() -> None:
 
 def test_get_numcodec_without_an_id_keeps_the_numcodecs_error() -> None:
     """With no codec id there is nothing to look up, so numcodecs' own error stands."""
-    # Not asserting on numcodecs' exception class: it only gained a dedicated
-    # `numcodecs.errors.UnknownCodecError` in 0.15.1, and zarr supports numcodecs >= 0.14.
-    with pytest.raises(ValueError, match="codec not available") as excinfo:
+    from numcodecs.errors import UnknownCodecError as NumcodecsUnknownCodecError
+
+    with pytest.raises(NumcodecsUnknownCodecError, match="codec not available") as excinfo:
         get_numcodec({"level": 2})  # type: ignore[typeddict-item,typeddict-unknown-key]
     assert not isinstance(excinfo.value, UnknownCodecError)
 

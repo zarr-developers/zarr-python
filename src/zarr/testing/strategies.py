@@ -982,10 +982,7 @@ def orthogonal_indices(
         newshape[pos] = idxr.size
         npindexer[axis] = idxr.reshape(newshape)
 
-    # casting the output of broadcast_arrays is needed for numpy < 2
-    return tuple(zindexer), tuple(
-        np.broadcast_arrays(*(npindexer[axis] for axis in range(len(shape))))
-    )
+    return tuple(zindexer), np.broadcast_arrays(*(npindexer[axis] for axis in range(len(shape))))
 
 
 @st.composite

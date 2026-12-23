@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal, NotRequired, TypedDi
 
 import numcodecs
 from numcodecs.blosc import Blosc
-from packaging.version import Version
 
 from zarr.abc.codec import BytesBytesCodec
 from zarr.codecs._deprecated_enum import _coerce_enum_input, _DeprecatedStrEnumMeta
@@ -311,10 +310,8 @@ class BloscCodec(BytesBytesCodec):
             "clevel": self.clevel,
             "shuffle": map_shuffle_str_to_int[self.shuffle],
             "blocksize": self.blocksize,
+            "typesize": self.typesize,
         }
-        # See https://github.com/zarr-developers/numcodecs/pull/713
-        if Version(numcodecs.__version__) >= Version("0.16.0"):
-            config_dict["typesize"] = self.typesize
         return Blosc.from_config(config_dict)
 
     def _decode_sync(

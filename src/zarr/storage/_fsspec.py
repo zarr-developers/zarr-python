@@ -5,8 +5,6 @@ import warnings
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
-from packaging.version import parse as parse_version
-
 from zarr.abc.store import (
     ByteRequest,
     OffsetByteRequest,
@@ -44,9 +42,6 @@ def _make_async(fs: AbstractFileSystem) -> AsyncFileSystem:
     If the filesystem class does not support async operations, the existing instance
     is wrapped with AsyncFileSystemWrapper.
     """
-    import fsspec
-
-    fsspec_version = parse_version(fsspec.__version__)
     if fs.async_impl and fs.asynchronous:
         # Already an async instance of an async filesystem, nothing to do
         return fs
@@ -56,12 +51,6 @@ def _make_async(fs: AbstractFileSystem) -> AsyncFileSystem:
         # options may hold objects that are not JSON-serializable (e.g. credentials).
         return type(fs)(*fs.storage_args, **{**fs.storage_options, "asynchronous": True})
 
-    if fsspec_version < parse_version("2024.12.0"):
-        raise ImportError(
-            f"The filesystem '{fs}' is synchronous, and the required "
-            "AsyncFileSystemWrapper is not available. Upgrade fsspec to version "
-            "2024.12.0 or later to enable this functionality."
-        )
     from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
 
     return AsyncFileSystemWrapper(fs, asynchronous=True)
@@ -242,12 +231,7 @@ class FsspecStore(Store):
         -------
         FsspecStore
         """
-        try:
-            from fsspec import url_to_fs
-        except ImportError:
-            # before fsspec==2024.3.1
-            from fsspec.core import url_to_fs
-
+        from fsspec import url_to_fs
         from fsspec.core import split_protocol
         from fsspec.registry import get_filesystem_class
         from fsspec.utils import stringify_path
