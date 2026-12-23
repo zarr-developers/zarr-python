@@ -102,6 +102,7 @@ nav:
       # keeps the reader on this site's domain.
       - 'zarr-metadata ↪': https://zarr.readthedocs.io/projects/zarr-metadata/
       - 'zarr-indexing ↪': https://zarr.readthedocs.io/projects/zarr-indexing/
+      - 'zarr-storage ↪': https://zarr.readthedocs.io/projects/zarr-storage/
   - release-notes.md
   - roadmap.md
   - contributing.md
