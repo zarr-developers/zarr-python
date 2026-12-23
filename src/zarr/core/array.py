@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import math
+import operator
 import warnings
 from asyncio import gather
 from collections.abc import Iterable, Mapping, Sequence
@@ -1785,7 +1786,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         data : array-like
             Data to be appended.
         axis : int
-            Axis along which to append.
+            Axis along which to append. Negative values count from the end.
 
         Returns
         -------
@@ -1793,8 +1794,8 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Notes
         -----
-        The size of all dimensions other than `axis` must match between this
-        array and `data`.
+        This array and `data` must have the same number of dimensions and
+        matching sizes along all dimensions other than `axis`.
         """
         return await _append(self, data, axis)
 
@@ -4006,7 +4007,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         data : array-like
             Data to be appended.
         axis : int
-            Axis along which to append.
+            Axis along which to append. Negative values count from the end.
 
         Returns
         -------
@@ -4014,8 +4015,8 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Notes
         -----
-        The size of all dimensions other than `axis` must match between this
-        array and `data`.
+        This array and `data` must have the same number of dimensions and
+        matching sizes along all dimensions other than `axis`.
 
         Examples
         --------
@@ -6110,9 +6111,23 @@ async def _append(
     The size of all dimensions other than `axis` must match between the
     array and `data`.
     """
+    ndim = array.ndim
+    axis = operator.index(axis)
+    if not -ndim <= axis < ndim:
+        raise np.exceptions.AxisError(axis, ndim=ndim)
+    axis %= ndim
+
     # ensure data is array-like
     if not hasattr(data, "shape"):
         data = np.asanyarray(data)
+
+    data_ndim = len(data.shape)
+    if data_ndim != ndim:
+        raise ValueError(
+            "shape of data to append is not compatible with the array. "
+            "The data and array must have the same number of dimensions "
+            f"(got {data_ndim} and {ndim}, respectively)."
+        )
 
     self_shape_preserved = tuple(s for i, s in enumerate(array.shape) if i != axis)
     data_shape_preserved = tuple(s for i, s in enumerate(data.shape) if i != axis)

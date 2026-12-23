@@ -1069,6 +1069,91 @@ def test_append_bad_shape(store: MemoryStore, zarr_format: ZarrFormat) -> None:
         z.append(b)
 
 
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("shape", "axis", "append_size"),
+    [
+        ((3,), -1, 3),
+        ((3,), -1, 2),
+        ((3, 4), -2, 3),
+        ((3, 4), -2, 2),
+        ((3, 4), -1, 4),
+        ((3, 4), -1, 2),
+        ((3, 4, 5), -3, 3),
+        ((3, 4, 5), -3, 2),
+        ((3, 4, 5), -1, 5),
+        ((3, 4, 5), -1, 2),
+        ((3, 4), -1, 0),
+        ((3, 4), True, 2),
+    ],
+)
+async def test_append_axis(
+    zarr_format: ZarrFormat, use_async: bool, shape: tuple[int, ...], axis: int, append_size: int
+) -> None:
+    original = np.arange(math.prod(shape)).reshape(shape)
+    append_shape = list(shape)
+    append_shape[axis] = append_size
+    data = np.full(append_shape, -1, dtype=original.dtype)
+    expected = np.concatenate((original, data), axis=int(axis))
+    z = await create_array(
+        store=MemoryStore(), data=original, chunks=(2,) * len(shape), zarr_format=zarr_format
+    )
+
+    if use_async:
+        new_shape = await z.append(data, axis=axis)
+    else:
+        new_shape = Array(z).append(data, axis=axis)
+
+    assert new_shape == z.shape == expected.shape
+    np.testing.assert_array_equal(await z.getitem(Ellipsis), expected)
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("shape", "data_shape", "axis", "error", "match"),
+    [
+        ((2, 3), (2, 3), 2, np.exceptions.AxisError, "out of bounds"),
+        ((2, 3), (2, 3), -3, np.exceptions.AxisError, "out of bounds"),
+        ((2, 3), (2, 1), 2, np.exceptions.AxisError, "out of bounds"),
+        ((2, 3), (2, 3), 2**100, np.exceptions.AxisError, "out of bounds"),
+        ((2, 3), (2, 3), -(2**100), np.exceptions.AxisError, "out of bounds"),
+        ((), (), 0, np.exceptions.AxisError, "out of bounds"),
+        ((), (), -1, np.exceptions.AxisError, "out of bounds"),
+        ((2, 3), (2, 3), 0.5, TypeError, "cannot be interpreted as an integer"),
+        ((2, 3), (2, 3), "0", TypeError, "cannot be interpreted as an integer"),
+        ((2, 3), (2,), 1, ValueError, "same number of dimensions"),
+        ((2, 3), (2,), -1, ValueError, "same number of dimensions"),
+        ((2, 3), (2, 3, 1), 1, ValueError, "same number of dimensions"),
+    ],
+)
+async def test_append_rejects_invalid_axis_or_rank(
+    zarr_format: ZarrFormat,
+    use_async: bool,
+    shape: tuple[int, ...],
+    data_shape: tuple[int, ...],
+    axis: Any,
+    error: type[Exception],
+    match: str,
+) -> None:
+    original = np.arange(math.prod(shape)).reshape(shape)
+    data = np.full(data_shape, -1, dtype=original.dtype)
+    store = LoggingStore(MemoryStore())
+    z = await create_array(store=store, data=original, zarr_format=zarr_format)
+    store.counter.clear()
+
+    if use_async:
+        with pytest.raises(error, match=match):
+            await z.append(data, axis=axis)
+    else:
+        with pytest.raises(error, match=match):
+            Array(z).append(data, axis=axis)
+
+    assert store.counter["set"] == 0
+    assert store.counter["delete"] == 0
+    assert z.shape == original.shape
+    np.testing.assert_array_equal(await z.getitem(Ellipsis), original)
+
+
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 @pytest.mark.parametrize("write_empty_chunks", [True, False])
 @pytest.mark.parametrize("fill_value", [0, 5])
