@@ -80,6 +80,7 @@ def test_migrate_group(local_store: LocalStore) -> None:
 
     result = runner.invoke(cli.app, ["migrate", "v3", str(local_store.root)])
     assert result.exit_code == 0
+    assert "cli is experimental" not in result.output.lower()
     assert (local_store.root / "zarr.json").exists()
 
     zarr_array = zarr.open(local_store.root, zarr_format=3)
