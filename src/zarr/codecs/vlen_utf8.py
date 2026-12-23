@@ -105,6 +105,19 @@ class VLenBytesCodec(ArrayBytesCodec):
         raw_bytes = chunk_bytes.as_array_like()
         decoded = _vlen_bytes_codec.decode(raw_bytes)
         decoded = _reshape_view(decoded, chunk_spec.shape)
+        dtype = chunk_spec.dtype.to_native_dtype()
+        if dtype.kind in "SV":
+            # The data type of the array is fixed-length bytes. NumPy would truncate a longer
+            # item, so refuse it.
+            if any(len(item) > dtype.itemsize for item in decoded.flat):
+                raise ValueError(
+                    f"The 'vlen-bytes' codec decoded an item that is longer than the data type "
+                    f"{dtype} allows."
+                )
+            decoded = decoded.astype(dtype)
+        elif dtype.kind != "O":
+            # Never leave it to NumPy to convert bytes from a chunk to any other data type.
+            raise ValueError(f"The 'vlen-bytes' codec cannot decode a chunk to data type {dtype}.")
         return chunk_spec.prototype.nd_buffer.from_numpy_array(decoded)
 
     async def _decode_single(

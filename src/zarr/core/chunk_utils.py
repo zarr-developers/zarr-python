@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from zarr.abc.codec import GetResult, SupportsSyncCodec, _codec_supports_sync
+from zarr.core.decode_limit import bytes_codec_limits, with_decode_limit
 from zarr.core.indexing import is_scalar
 
 if TYPE_CHECKING:
@@ -317,8 +318,9 @@ class ChunkTransform:
         aa_specs, ab_spec = self._resolve_specs(chunk_spec)
 
         data: Buffer = chunk_bytes
-        for bb_codec in reversed(self._bb_codecs):
-            data = bb_codec._decode_sync(data, ab_spec)
+        limits = bytes_codec_limits(self._ab_codec, self._bb_codecs, ab_spec)
+        for bb_codec, limit in zip(reversed(self._bb_codecs), reversed(limits), strict=True):
+            data = bb_codec._decode_sync(data, with_decode_limit(ab_spec, limit))
 
         chunk_array: NDBuffer = self._ab_codec._decode_sync(data, ab_spec)
 

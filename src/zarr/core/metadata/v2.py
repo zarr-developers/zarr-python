@@ -7,7 +7,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypedDict, cast
 
 from zarr.abc.metadata import Metadata
-from zarr.abc.numcodec import Numcodec, _is_numcodec
+from zarr.abc.numcodec import Numcodec, _check_numcodec_dtypes, _is_numcodec
 from zarr.core.dtype import get_data_type_from_json
 from zarr.core.dtype.common import OBJECT_CODEC_IDS, DTypeSpec_V2
 from zarr.errors import ZarrUserWarning
@@ -300,6 +300,7 @@ def parse_filters(data: object) -> tuple[Numcodec, ...] | None:
     if isinstance(data, Iterable):
         for idx, val in enumerate(data):
             if _is_numcodec(val):
+                _check_numcodec_dtypes(val)
                 out.append(val)
             elif isinstance(val, dict):
                 out.append(get_numcodec(val))  # type: ignore[arg-type]
@@ -313,6 +314,7 @@ def parse_filters(data: object) -> tuple[Numcodec, ...] | None:
             return tuple(out)
     # take a single codec instance and wrap it in a tuple
     if _is_numcodec(data):
+        _check_numcodec_dtypes(data)
         return (data,)
     msg = f"Invalid filters. Expected None, an iterable of numcodecs.abc.Codec or dict representations of numcodecs.abc.Codec. Got {type(data)} instead."
     raise TypeError(msg)
@@ -322,7 +324,10 @@ def parse_compressor(data: object) -> Numcodec | None:
     """
     Parse a potential compressor.
     """
-    if data is None or _is_numcodec(data):
+    if data is None:
+        return data
+    if _is_numcodec(data):
+        _check_numcodec_dtypes(data)
         return data
     if isinstance(data, dict):
         return get_numcodec(data)  # type: ignore[arg-type]

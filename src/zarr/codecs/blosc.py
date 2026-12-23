@@ -13,6 +13,7 @@ from zarr.abc.codec import BytesBytesCodec
 from zarr.codecs._deprecated_enum import _coerce_enum_input, _DeprecatedStrEnumMeta
 from zarr.core.buffer.cpu import as_numpy_array_wrapper
 from zarr.core.common import JSON, NamedRequiredConfig, parse_named_configuration
+from zarr.core.decode_limit import decode_with_limit
 from zarr.core.dtype.common import HasItemSize
 from zarr.core.json_parse import parse_field
 
@@ -219,6 +220,7 @@ class BloscCodec(BytesBytesCodec):
     # This attribute tracks parameters were set to None at init time, and thus tunable
     _tunable_attrs: set[Literal["typesize", "shuffle"]] = field(init=False)
     is_fixed_size = False
+    _encoded_size_is_bounded: ClassVar[bool] = True
 
     typesize: int
     cname: BloscCnameLiteral
@@ -322,7 +324,11 @@ class BloscCodec(BytesBytesCodec):
         chunk_bytes: Buffer,
         chunk_spec: ArraySpec,
     ) -> Buffer:
-        return as_numpy_array_wrapper(self._blosc_codec.decode, chunk_bytes, chunk_spec.prototype)
+        return as_numpy_array_wrapper(
+            lambda data: decode_with_limit(self._blosc_codec, data, chunk_spec._decode_limit),
+            chunk_bytes,
+            chunk_spec.prototype,
+        )
 
     async def _decode_single(
         self,

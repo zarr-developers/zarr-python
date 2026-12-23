@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -8,16 +9,19 @@ from numpy.lib.recfunctions import repack_fields
 
 import zarr
 from tests.test_dtype.test_wrapper import BaseTestZDType
+from zarr.core.buffer import default_buffer_prototype
 from zarr.core.dtype import (
     Float16,
     Float64,
     Int32,
     Int64,
+    NullTerminatedBytes,
     Struct,
     Structured,
     UInt8,
     get_data_type_from_json,
 )
+from zarr.core.dtype.npy.structured import check_native_dtype_layout
 from zarr.errors import ZarrUserWarning
 
 if TYPE_CHECKING:
@@ -402,3 +406,125 @@ def test_default_scalar_bytes_field_is_zero(field_dtype: str) -> None:
     """
     dtype = np.dtype([("a", field_dtype), ("b", "<f4")])
     assert Struct.from_native_dtype(dtype).default_scalar().tobytes() == bytes(dtype.itemsize)
+
+
+_MAX = 2**31 - 1
+
+
+@pytest.mark.parametrize(
+    "sizes", [(_MAX, _MAX, 10), (_MAX, 1), (2**30, 2**30)], ids=["wraps", "over", "wraps-negative"]
+)
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("name", ["v2", "struct", "structured"])
+def test_struct_too_large(sizes: tuple[int, ...], nested: bool, name: str) -> None:
+    """
+    Test that a structured data type is refused if the sizes of its fields add up to more than
+    NumPy can represent. NumPy < 2.6 lets the item size and the field offsets wrap, which leads to
+    memory access out of bounds.
+    """
+    data: Any
+    if name == "v2":
+        data = [[f"f{i}", f"|S{size}"] for i, size in enumerate(sizes)]
+        if nested:
+            data = [["outer", data]]
+        data = {"name": data, "object_codec_id": None}
+    else:
+
+        def to_json(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+            if name == "struct":
+                items: list[Any] = [{"name": k, "data_type": v} for k, v in fields]
+            else:
+                items = [[k, v] for k, v in fields]
+            return {"name": name, "configuration": {"fields": items}}
+
+        data = to_json(
+            [
+                (f"f{i}", {"name": "null_terminated_bytes", "configuration": {"length_bytes": n}})
+                for i, n in enumerate(sizes)
+            ]
+        )
+        if nested:
+            data = to_json([("outer", data)])
+    msg = f"at most {_MAX} bytes in total. Got {sum(sizes)} bytes"
+    with pytest.raises(ValueError, match=re.escape(msg)):
+        get_data_type_from_json(data, zarr_format=2 if name == "v2" else 3)
+
+
+def test_struct_nested_total_too_large() -> None:
+    """Test that the size of a nested structured data type counts towards the total."""
+    inner = Struct(fields=(("a", NullTerminatedBytes(length=2**30)),))
+    with pytest.raises(ValueError, match="at most"):
+        Struct(fields=(("x", inner), ("y", inner)))
+
+
+def test_struct_largest_size() -> None:
+    """Test that a structured data type of exactly the largest size is accepted."""
+    dtype = Struct(
+        fields=(("a", NullTerminatedBytes(length=_MAX - 1)), ("b", UInt8()))
+    ).to_native_dtype()
+    assert dtype.itemsize == _MAX
+    assert dtype.fields is not None
+    assert dtype.fields["b"][1] == _MAX - 1
+
+
+@pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning")
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_open_struct_too_large(zarr_format: ZarrFormat) -> None:
+    """Test that opening an array with a structured data type that is too large raises an error."""
+    store: dict[str, Any] = {}
+    zarr.create_array(
+        store,
+        shape=(1,),
+        dtype=[("f0", "S5"), ("f1", "S6"), ("f2", "S7")],
+        zarr_format=zarr_format,
+    )
+    key = ".zarray" if zarr_format == 2 else "zarr.json"
+    text = store[key].to_bytes().decode()
+    for old, new in ((5, _MAX), (6, _MAX), (7, 10)):
+        for template in ('"|S{}"', '"length_bytes": {}'):
+            text = text.replace(template.format(old), template.format(new))
+    assert text.count(str(_MAX)) == 2
+    store[key] = default_buffer_prototype().buffer.from_bytes(text.encode())
+    with pytest.raises(ValueError, match="at most"):
+        zarr.open_array(store, mode="r")
+
+
+_WRAPPED_DTYPE = np.dtype("S2147483647,S2147483647,S10")
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        _WRAPPED_DTYPE,
+        np.dtype("S2147483647,S1"),
+        np.dtype([("outer", _WRAPPED_DTYPE), ("b", "i4")]),
+        np.dtype((_WRAPPED_DTYPE, (3,))),
+        np.dtype([("sub", _WRAPPED_DTYPE, (3,))]),
+        np.dtype(
+            {"names": ["a", "b"], "formats": ["S2147483647", "S10"], "offsets": [0, 2147483647]}
+        ),
+    ],
+    ids=["wraps", "wraps-negative", "nested", "subarray", "subarray-field", "explicit-offsets"],
+)
+def test_check_native_dtype_layout_invalid(dtype: np.dtype[Any]) -> None:
+    """Test that a data type with an item size or a field offset that wrapped is refused."""
+    with pytest.raises(ValueError, match=f"at most {_MAX} bytes in total"):
+        check_native_dtype_layout(dtype)
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        np.dtype("i4"),
+        np.dtype("O"),
+        np.dtype("S0"),
+        np.dtype(f"S{_MAX - 1},S1"),
+        np.dtype([("a", "i4", (2, 3)), ("b", [("c", "f8")])]),
+        np.dtype("i1,i8", align=True),
+        np.dtype({"names": ["a", "b"], "formats": ["i4", "i2"], "offsets": [4, 4], "itemsize": 16}),
+    ],
+    ids=["plain", "object", "empty", "largest", "nested", "padded", "overlapping"],
+)
+def test_check_native_dtype_layout_valid(dtype: np.dtype[Any]) -> None:
+    """Test that every data type whose fields are inside the item is accepted."""
+    check_native_dtype_layout(dtype)

@@ -1,6 +1,9 @@
+import io
+import pickle
 import re
+from collections.abc import Callable
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, ClassVar, TypedDict
 
 import pytest
 
@@ -16,6 +19,25 @@ from zarr.core.sync import _collect_aiterator
 from zarr.storage import ObjectStore
 from zarr.testing.stateful import ZarrHierarchyStateMachine
 from zarr.testing.store import StoreTests
+
+
+class _CallOnLoad:
+    """Runs `callback` when it is unpickled."""
+
+    callback: ClassVar[Callable[[], None]]
+
+    def __reduce__(self) -> tuple[Callable[[], None], tuple[()]]:
+        return _run_callback, ()
+
+
+def _run_callback() -> None:
+    _CallOnLoad.callback()
+
+
+class _SlottedObjectStore(ObjectStore[LocalStore]):
+    __slots__ = ("extra",)
+
+    extra: int
 
 
 class StoreKwargs(TypedDict):
@@ -76,6 +98,63 @@ class TestObjectStore(StoreTests[ObjectStore[LocalStore], cpu.Buffer]):
         # Test two memory stores cannot be equal
         second_memory_store = ObjectStore(MemoryStore())
         assert new_memory_store != second_memory_store
+
+    def test_pickle_uses_outer_unpickler(self, store: ObjectStore[LocalStore]) -> None:
+        """Test that a restricted unpickler sees every class that is loaded, see GHSA-2q52."""
+        seen = []
+
+        class Unpickler(pickle.Unpickler):
+            def find_class(self, module: str, name: str) -> Any:
+                seen.append(f"{module}.{name}")
+                return super().find_class(module, name)
+
+        assert Unpickler(io.BytesIO(pickle.dumps(store))).load() == store
+        assert "obstore.store.LocalStore" in seen
+
+    def test_unpickle_nested_pickle_raises(self, store: ObjectStore[LocalStore]) -> None:
+        """Test that the nested pickle of earlier versions is refused and not loaded."""
+        loaded = []
+        nested = pickle.dumps(_CallOnLoad())
+        _CallOnLoad.callback = lambda: loaded.append(True)
+        new = object.__new__(ObjectStore)
+        with pytest.raises(TypeError, match="pickled by an earlier version of Zarr-Python"):
+            new.__setstate__({**store.__dict__, "store": nested})
+        assert loaded == []
+
+    def test_pickle_subclass_with_slots(self, tmp_path: Path) -> None:
+        """Test that a subclass with __slots__, whose state is a tuple, can be pickled."""
+        store = _SlottedObjectStore(LocalStore(prefix=tmp_path), read_only=True)
+        store.extra = 1
+        assert isinstance(store.__getstate__(), tuple)
+        new = pickle.loads(pickle.dumps(store))
+        assert new == store
+        assert new.extra == 1
+
+    def test_unpickle_slots_cannot_replace_store(self, store: ObjectStore[LocalStore]) -> None:
+        """Test that the slots of a tuple state can't replace the obstore instance that was checked."""
+        new = object.__new__(ObjectStore)
+        new.__setstate__((store.__dict__, {"store": b"nested"}))
+        assert new == store
+
+    @pytest.mark.parametrize("value", [True, None, "path/to/store", {}])
+    def test_unpickle_wrong_store_type_raises(
+        self, store: ObjectStore[LocalStore], value: object
+    ) -> None:
+        """Test that unpickling applies the same check to the obstore instance as __init__."""
+        new = object.__new__(ObjectStore)
+        with pytest.raises(TypeError, match="expected an obstore store instance"):
+            new.__setstate__({**store.__dict__, "store": value})
+        assert new.__dict__ == {}
+
+    @pytest.mark.parametrize(
+        "state", [{}, {"_read_only": False}, None, True, ({}, {}), ({"store": None}, None)]
+    )
+    def test_unpickle_invalid_state_raises(self, state: Any) -> None:
+        """Test that a state that is not a dict, or that has no store, is refused."""
+        new = object.__new__(ObjectStore)
+        with pytest.raises(TypeError, match="must be a dict with a 'store' key"):
+            new.__setstate__(state)
+        assert new.__dict__ == {}
 
     def test_store_init_raises(self) -> None:
         """Test __init__ raises appropriate error for improper store type"""
