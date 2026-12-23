@@ -78,7 +78,7 @@ _JSON: Final = st.recursive(
     ),
     max_leaves=8,
 )
-"""JSON values, with JSON arrays as tuples. Only finite numbers: JSON has no others."""
+"""JSON values, with JSON arrays as tuples. Only finite numbers, so a drawn value is JSON to a strict JSON parser too."""
 
 _ATTRIBUTES: Final = st.dictionaries(_TEXT, _JSON, max_size=_MAX_MEMBERS)
 

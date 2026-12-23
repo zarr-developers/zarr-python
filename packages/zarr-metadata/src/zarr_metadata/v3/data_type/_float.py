@@ -12,6 +12,7 @@ the imaginary part
 """
 
 import dataclasses
+import math
 import struct
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -20,8 +21,9 @@ from typing import Final, Literal
 
 from zarr_metadata._common import EmptyConfiguration, JSONValue
 from zarr_metadata._json import ValidationProblem, choices, shown
+from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import Nested
-from zarr_metadata.v3._types.data_type import FLOAT_SPECIAL_FILL_VALUES
+from zarr_metadata.v3._types.data_type import FLOAT_SPECIAL_FILL_VALUES, FloatSpecialFillValue
 
 
 def float_fill_value_rules(
@@ -29,7 +31,10 @@ def float_fill_value_rules(
 ) -> Callable[[EmptyConfiguration, Nested, float | str], Iterator[ValidationProblem]]:
     """Return the fill value rules of the floating-point type `name`. `hex_form` accepts its hex strings.
 
-    A number may have any value, because a reader rounds it. A string
+    A finite number may have any value, because a reader rounds it. A
+    number that is not finite (`NaN`, `Infinity` or `-Infinity`, as
+    Python's `json` module reads them) is a problem, because the spec
+    writes such a value by its name, `float_fill_value_named`. A string
     must be one of the named values, or a hex string of the type's own
     width. The type-checked shape accepts any string here, so `hex_form`
     raises `ValueError` for a string that is not a valid hex string.
@@ -47,7 +52,17 @@ class _FloatFillValue:
     def __call__(
         self, configuration: EmptyConfiguration, nested: Nested, value: float | str
     ) -> Iterator[ValidationProblem]:
-        if not isinstance(value, str) or value in FLOAT_SPECIAL_FILL_VALUES:
+        if not isinstance(value, str):
+            name = float_fill_value_named(configuration, nested, value)
+            if name is not UNSET:
+                yield ValidationProblem(
+                    (),
+                    f"expected a non-finite value written by its name, {name!r}, "
+                    f"got the number {name}",
+                    "invalid_value",
+                )
+            return
+        if value in FLOAT_SPECIAL_FILL_VALUES:
             return
         try:
             self.hex_form(value)
@@ -58,6 +73,24 @@ class _FloatFillValue:
                 f"{self.name} hex string, got {shown(value)}",
                 "invalid_value",
             )
+
+
+def float_fill_value_named(
+    configuration: EmptyConfiguration, nested: Nested, value: float | str
+) -> FloatSpecialFillValue | UNSET:
+    """Return `value`, a float fill value, written by the name the spec gives it, when it is a number that is not finite: `"NaN"`, `"Infinity"` or `"-Infinity"`. `UNSET` for any other value."""
+    name = None if isinstance(value, str) else _named(value)
+    return UNSET if name is None else name
+
+
+def _named(value: float) -> FloatSpecialFillValue | None:
+    """The name the spec gives `value`, a number, when it is not finite. None for a finite number."""
+    if not isinstance(value, float) or math.isfinite(value):
+        # An integer is finite, and may be too large to convert to a float.
+        return None
+    if math.isnan(value):
+        return "NaN"
+    return "Infinity" if value > 0 else "-Infinity"
 
 
 FloatWidth = Literal[16, 32, 64]
@@ -235,11 +268,25 @@ class _ComplexCanonical:
         return tuple(self.component(configuration, nested, part) for part in value)
 
 
+def complex_fill_value_named(
+    configuration: EmptyConfiguration, nested: Nested, value: tuple[float | str, float | str]
+) -> tuple[float | str, float | str] | UNSET:
+    """Return `value`, a complex fill value, with each component that is a number that is not finite written by its name, as `float_fill_value_named` writes it. `UNSET` when it has no such component."""
+    real, imag = value
+    real_name = float_fill_value_named(configuration, nested, real)
+    imag_name = float_fill_value_named(configuration, nested, imag)
+    if real_name is UNSET and imag_name is UNSET:
+        return UNSET
+    return (real if real_name is UNSET else real_name, imag if imag_name is UNSET else imag_name)
+
+
 __all__ = [
     "FloatWidth",
     "complex_fill_value_canonical",
+    "complex_fill_value_named",
     "complex_fill_value_rules",
     "float_bits",
     "float_fill_value_canonical",
+    "float_fill_value_named",
     "float_fill_value_rules",
 ]

@@ -27,6 +27,7 @@ from zarr_metadata.definition import (
     ConstantFillValue,
     EmptyConfiguration,
     Nested,
+    RefusedDeclaration,
     UnclaimedDeclaration,
     canonical_of,
     configuration_of,
@@ -791,8 +792,36 @@ _NOSHUFFLE = {"cname": "lz4", "clevel": 5, "shuffle": "noshuffle", "blocksize": 
             "default",
             {"name": "default", "configuration": {"separator": "/"}},
         ),
+        (
+            "codecs",
+            [{"name": "cast_value", "configuration": {"data_type": "uint16"}}, _LITTLE],
+            [
+                {
+                    "name": "cast_value",
+                    "configuration": {"data_type": "uint16", "rounding": "nearest-even"},
+                },
+                _LITTLE,
+            ],
+        ),
+        (
+            "data_type",
+            {"name": "numpy.datetime64", "configuration": {"unit": "us", "scale_factor": 1}},
+            {"name": "numpy.datetime64", "configuration": {"unit": "μs", "scale_factor": 1}},
+        ),
+        (
+            "data_type",
+            {"name": "numpy.timedelta64", "configuration": {"unit": "us", "scale_factor": 10}},
+            {"name": "numpy.timedelta64", "configuration": {"unit": "μs", "scale_factor": 10}},
+        ),
     ],
-    ids=["blosc-typesize-noshuffle", "zstd-checksum-false", "default-separator"],
+    ids=[
+        "blosc-typesize-noshuffle",
+        "zstd-checksum-false",
+        "default-separator",
+        "cast-value-rounding",
+        "datetime64-microseconds",
+        "timedelta64-microseconds",
+    ],
 )
 def test_two_models_are_one_array_when_their_declarations_read_the_same(
     member: str, left: object, right: object
@@ -1395,9 +1424,10 @@ JSON_VALIDATE_CASES: list[Expect[object, frozenset[tuple[str | int, ...]]]] = [
     Expect(None, frozenset(), id="none"),
     Expect({"a": [1, {"b": None}], "c": "x"}, frozenset(), id="nested-containers"),
     Expect((1, 2, 3), frozenset(), id="tuple-array"),
-    Expect(float("nan"), frozenset({()}), id="nan"),
-    Expect(float("inf"), frozenset({()}), id="inf"),
-    Expect(float("-inf"), frozenset({()}), id="negative-inf"),
+    # The readers do not check that a number is finite; that is for the code
+    # that parses the text. (NaN is left out: it does not equal itself.)
+    Expect(float("inf"), frozenset(), id="inf"),
+    Expect(float("-inf"), frozenset(), id="negative-inf"),
     Expect(object(), frozenset({()}), id="object"),
     Expect(b"abc", frozenset({()}), id="bytes"),
     Expect(bytearray(b"abc"), frozenset({()}), id="bytearray"),
@@ -1578,7 +1608,7 @@ V3_DOC_CASES: list[Expect[Callable[[], object], frozenset[tuple[str | int, ...]]
     ),
     Expect(
         _mutate(_build_v3, _set("shape", [1, "x"])),
-        frozenset({("shape",)}),
+        frozenset({("shape", 1)}),
         id="shape-non-int-item",
     ),
     Expect(
@@ -2027,19 +2057,23 @@ def test_array_v3_from_json_materializes_abstract_containers() -> None:
 
 
 def test_from_key_value_rejects_non_standard_json_constant() -> None:
-    """A JavaScript NaN constant outside the attributes is located, not decoded as a fill value."""
-    doc = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    """A NaN constant, which `json.loads` reads, is not a float fill value: the spec writes it by its name."""
+    doc = dict(ZarrV3ArrayMetadata.create_default(data_type="float32").to_json())
     doc["fill_value"] = float("nan")
     raw = json.dumps(doc)
 
-    with pytest.raises(MetadataValidationError, match="fill_value: non-finite float nan"):
+    with pytest.raises(
+        MetadataValidationError,
+        match="fill_value: expected a non-finite value written by its name",
+    ):
         ZarrV3ArrayMetadata.from_key_value({"zarr.json": raw.encode()})
 
 
 @pytest.mark.parametrize(
     ("members", "problems"),
     [
-        ({"fill_value": math.nan}, [(("fill_value",), "invalid_value")]),
+        # A float's non-finite fill value is written by its name.
+        ({"data_type": "float32", "fill_value": math.nan}, [(("fill_value",), "invalid_value")]),
         # A fill value given, 0, is not a boolean. A data type requires a
         # fill value of that type.
         ({"data_type": "bool", "fill_value": 0}, [(("fill_value",), "invalid_type")]),
@@ -2099,20 +2133,22 @@ def test_error_replace_refuses_to_leave_out_a_member_a_document_holds() -> None:
 
 
 @pytest.mark.parametrize(
-    ("shape", "kind"),
+    ("shape", "loc", "kind"),
     [
-        (5, "invalid_type"),
-        (None, "invalid_type"),
-        (("a",), "invalid_type"),
-        ((-1,), "invalid_value"),
+        (5, ("shape",), "invalid_type"),
+        (None, ("shape",), "invalid_type"),
+        (("a",), ("shape", 0), "invalid_type"),
+        ((-1,), ("shape", 0), "invalid_value"),
     ],
     ids=["a-number", "null", "not-integers", "negative"],
 )
-def test_error_create_default_reports_a_shape_it_cannot_read(shape: object, kind: str) -> None:
+def test_error_create_default_reports_a_shape_it_cannot_read(
+    shape: object, loc: tuple[str | int, ...], kind: str
+) -> None:
     """A shape that cannot be read is reported the way the read reports it, rather than as a failure to derive a grid from it."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV3ArrayMetadata.create_default(shape=shape)  # pyright: ignore[reportArgumentType]
-    assert [(p.loc, p.kind) for p in raised.value.problems] == [(("shape",), kind)]
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [(loc, kind)]
 
 
 @pytest.mark.parametrize(
@@ -2142,15 +2178,19 @@ def test_error_create_default_reports_a_data_type_it_cannot_read(
 
 
 def test_a_codec_that_is_not_json_is_placed_by_the_definition_that_claims_its_name() -> None:
-    """A codec whose configuration is not JSON takes the kind of the definition that claims its name, as a codec refused for a JSON configuration does. `gzip` is a bytes -> bytes codec, so the pipeline still lacks an array -> bytes codec."""
+    """A codec whose configuration is not JSON is refused, and takes the kind of the definition that claims its name, as a codec refused for a JSON configuration does: `gzip` is a bytes -> bytes codec. A document with a declaration that is not JSON is not typed, so its codecs are not read as a pipeline, and only the codec's own problem is reported."""
     document = {
         **ZarrV3ArrayMetadata.create_default().to_json(),
-        "codecs": [{"name": "gzip", "configuration": {"level": math.nan}}],
+        "codecs": [{"name": "gzip", "configuration": {"level": b"5"}}],
     }
-    assert [(p.loc, p.kind) for p in read_array_metadata_v3(document).problems] == [
-        (("codecs", 0, "configuration", "level"), "invalid_value"),
-        (("codecs",), "invalid_value"),
+    reading = read_array_metadata_v3(document)
+    assert [(p.loc, p.kind) for p in reading.problems] == [
+        (("codecs", 0, "configuration", "level"), "invalid_type"),
     ]
+    codec = reading.pipeline[0].codec
+    assert isinstance(codec, RefusedDeclaration)
+    assert codec.definition is not None
+    assert codec.definition.kind == "bytes_bytes"
 
 
 def test_a_shard_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
@@ -2290,7 +2330,9 @@ def test_missing_key_kind_is_machine_readable() -> None:
     del doc["chunk_key_encoding"]
     problems = read_array_metadata_v3(doc).problems
     assert problems == (
-        ValidationProblem(("chunk_key_encoding",), "missing required key", "missing_key"),
+        ValidationProblem(
+            ("chunk_key_encoding",), "missing required key 'chunk_key_encoding'", "missing_key"
+        ),
     )
 
 
@@ -2336,7 +2378,7 @@ def test_shape_rejects_json_booleans() -> None:
     """JSON booleans are not integers: shape/chunks containing true/false are
     rejected (bool is an int subclass in Python, so isinstance alone passes)."""
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": (True, True)}
-    assert [p.loc for p in read_array_metadata_v3(v3).problems] == [("shape",)]
+    assert [p.loc for p in read_array_metadata_v3(v3).problems] == [("shape", 0), ("shape", 1)]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (True,)}
     assert [p.loc for p in read_array_metadata_v2(v2).problems] == [("chunks",)]
 
@@ -2345,7 +2387,7 @@ def test_shape_rejects_negative_dimensions() -> None:
     """Dimension lengths must be non-negative; a negative entry is invalid_value."""
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": (-1,)}
     assert [(p.loc, p.kind) for p in read_array_metadata_v3(v3).problems] == [
-        (("shape",), "invalid_value")
+        (("shape", 0), "invalid_value")
     ]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (-5,)}
     assert [(p.loc, p.kind) for p in read_array_metadata_v2(v2).problems] == [
@@ -2702,30 +2744,37 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     interpreter_writes_4300_digits: None,
 ) -> None:
     # `int` refuses to write more than 4,300 digits. The message gives the
-    # size instead of raising.
+    # size instead of raising. A v2 document's `zarr_format` is compared
+    # with the value as given; a v3 document's is refined first, which
+    # refuses the integer itself.
+    document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000}
+    (problem,) = read_array_metadata_v2(document).problems
+    assert problem.message == f"expected 2, got an integer of {(10**5000).bit_length()} bits"
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000}
     (problem,) = read_array_metadata_v3(document).problems
-    assert problem.message == f"expected 3, got an integer of {(10**5000).bit_length()} bits"
-    (problem,) = resolve(
-        {"name": "gzip", 10**5000: 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
-    )[1]
-    assert problem.message == (
-        f"non-string key an integer of {(10**5000).bit_length()} bits in JSON object"
+    assert (problem.loc, problem.message) == (
+        ("zarr_format",),
+        (
+            f"an integer of {(10**5000).bit_length()} bits has more digits than JSON text "
+            "holds here, as sys.get_int_max_str_digits bounds it"
+        ),
     )
+    problem = resolve({"name": "gzip", 10**5000: 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)[
+        1
+    ][0]
+    assert problem.message == f"non-string key an integer of {(10**5000).bit_length()} bits"
     # When such an integer is inside a container (JSON or not) or a key, the
     # message says the interpreter will not write the value.
     for held in ([10**5000], [10**5000, object()]):
-        document = {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": held}
-        (problem,) = read_array_metadata_v3(document).problems
+        document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": held}
+        (problem,) = read_array_metadata_v2(document).problems
         assert (
-            problem.message == "expected 3, got a value of type list the interpreter will not write"
+            problem.message == "expected 2, got a value of type list the interpreter will not write"
         )
-    (problem,) = resolve(
+    problem = resolve(
         {"name": "gzip", (10**5000,): 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
-    )[1]
-    assert problem.message == (
-        "non-string key a value of type tuple the interpreter will not write in JSON object"
-    )
+    )[1][0]
+    assert problem.message == "non-string key a value of type tuple the interpreter will not write"
     # The same applies to a value that `refine_json` reports as not JSON at
     # all: a set holding such an integer.
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "attributes": {"a": {10**5000}}}
@@ -2747,10 +2796,17 @@ def test_a_problem_shows_a_value_nested_too_deep_to_write_by_saying_so() -> None
         nested: list[object] = []
         innermost.append(nested)
         innermost = nested
-    document = {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": deep}
+    document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": deep}
     # Only one problem: a value that the literal check refuses is not walked,
     # so the depth rule does not also check it.
     assert [
         (problem.loc, problem.kind, problem.message)
-        for problem in read_array_metadata_v3(document).problems
+        for problem in read_array_metadata_v2(document).problems
+    ] == [(("zarr_format",), "invalid_type", "expected 2, got a value nested too deep to show")]
+    # A v3 document's `zarr_format` is refused the same way.
+    assert [
+        (problem.loc, problem.kind, problem.message)
+        for problem in read_array_metadata_v3(
+            {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": deep}
+        ).problems
     ] == [(("zarr_format",), "invalid_type", "expected 3, got a value nested too deep to show")]
