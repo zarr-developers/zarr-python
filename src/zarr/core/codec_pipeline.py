@@ -25,9 +25,9 @@ from zarr.core.chunk_utils import (
     chunk_is_empty,
     decode_and_scatter_chunk,
     evolve_codecs,
-    fill_value_or_default,
     merge_and_encode_chunk,
     scatter_chunk,
+    scatter_chunks,
 )
 from zarr.core.common import concurrent_iter, concurrent_map
 from zarr.core.config import config
@@ -378,21 +378,16 @@ async def _async_read_fallback(
             )
         )
 
-    results: list[GetResult] = []
-    for chunk_array, (_, chunk_spec, chunk_selection, out_selection, _) in zip(
-        chunk_array_batch, batch, strict=True
-    ):
-        selected = None if chunk_array is None else chunk_array[chunk_selection]
-        results.append(
-            scatter_chunk(
-                selected,
-                out,
-                chunk_spec=chunk_spec,
-                out_selection=out_selection,
-                drop_axes=drop_axes,
+    return await scatter_chunks(
+        [
+            (chunk_array, chunk_spec, chunk_selection, out_selection)
+            for chunk_array, (_, chunk_spec, chunk_selection, out_selection, _) in zip(
+                chunk_array_batch, batch, strict=True
             )
-        )
-    return tuple(results)
+        ],
+        out,
+        drop_axes=drop_axes,
+    )
 
 
 async def _async_write_fallback(
@@ -777,7 +772,6 @@ class BatchedCodecPipeline(CodecPipeline):
         drop_axes: tuple[int, ...] = (),
     ) -> tuple[GetResult, ...]:
         if self.supports_partial_decode:
-            results: list[GetResult] = []
             batch_info_list = list(batch_info)
             chunk_array_batch = await self.decode_partial_batch(
                 [
@@ -785,18 +779,16 @@ class BatchedCodecPipeline(CodecPipeline):
                     for byte_getter, chunk_spec, chunk_selection, *_ in batch_info_list
                 ]
             )
-            for chunk_array, (_, chunk_spec, _, out_selection, _) in zip(
-                chunk_array_batch, batch_info_list, strict=False
-            ):
-                if chunk_array is not None:
-                    if drop_axes:
-                        chunk_array = chunk_array.squeeze(axis=drop_axes)
-                    out[out_selection] = chunk_array
-                    results.append(GetResult(status="present"))
-                else:
-                    out[out_selection] = fill_value_or_default(chunk_spec)
-                    results.append(GetResult(status="missing"))
-            return tuple(results)
+            return await scatter_chunks(
+                [
+                    (chunk_array, chunk_spec, None, out_selection)
+                    for chunk_array, (_, chunk_spec, _, out_selection, _) in zip(
+                        chunk_array_batch, batch_info_list, strict=False
+                    )
+                ],
+                out,
+                drop_axes=drop_axes,
+            )
         return await _async_read_fallback(self, list(batch_info), out, drop_axes)
 
     async def write_batch(
@@ -1332,19 +1324,16 @@ class FusedCodecPipeline(CodecPipeline):
                     for byte_getter, chunk_spec, chunk_selection, *_ in batch
                 ]
             )
-            results: list[GetResult] = []
-            for chunk_array, (_, chunk_spec, _, out_selection, _) in zip(
-                chunk_array_batch, batch, strict=False
-            ):
-                if chunk_array is not None:
-                    if drop_axes:
-                        chunk_array = chunk_array.squeeze(axis=drop_axes)
-                    out[out_selection] = chunk_array
-                    results.append(GetResult(status="present"))
-                else:
-                    out[out_selection] = fill_value_or_default(chunk_spec)
-                    results.append(GetResult(status="missing"))
-            return tuple(results)
+            return await scatter_chunks(
+                [
+                    (chunk_array, chunk_spec, None, out_selection)
+                    for chunk_array, (_, chunk_spec, _, out_selection, _) in zip(
+                        chunk_array_batch, batch, strict=False
+                    )
+                ],
+                out,
+                drop_axes=drop_axes,
+            )
 
         return await _async_read_fallback(self, batch, out, drop_axes)
 
