@@ -31,7 +31,7 @@ classifiers = [
 ]
 keywords = ["zarr"]
 dependencies = [
-    "numpy>=2",
+    "numpy>=2.3",
 ]
 
 [project.optional-dependencies]

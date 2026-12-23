@@ -751,7 +751,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "hypothesis", marker = "extra == 'testing'", specifier = ">=6.160.0" },
-    { name = "numpy", specifier = ">=2" },
+    { name = "numpy", specifier = ">=2.3" },
 ]
 provides-extras = ["testing"]
 
