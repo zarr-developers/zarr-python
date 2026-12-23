@@ -702,6 +702,47 @@ def test_overwrite_replaces_existing_node(
     assert _store_contents(store) == _store_contents(reference)
 
 
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("node_type", ["array", "group"])
+def test_overwrite_under_array_keeps_existing_chunks(
+    zarr_format: ZarrFormat, node_type: Literal["array", "group"]
+) -> None:
+    store = MemoryStore()
+    parent = create_array(
+        store,
+        name="a",
+        shape=(2, 2),
+        chunks=(1, 1),
+        dtype="uint8",
+        zarr_format=zarr_format,
+        chunk_key_encoding={
+            "name": "v2" if zarr_format == 2 else "default",
+            "separator": "/",
+        },
+    )
+    parent[:] = 1
+    child_path = "a/0" if zarr_format == 2 else "a/c"
+    before = _store_contents(store)
+    assert any(key.startswith(f"{child_path}/") for key in before)
+
+    message = "only groups may have child nodes"
+    if node_type == "array":
+        with pytest.raises(ValueError, match=message):
+            create_array(
+                store,
+                name=child_path,
+                shape=(1,),
+                dtype="uint8",
+                zarr_format=zarr_format,
+                overwrite=True,
+            )
+    else:
+        with pytest.raises(ValueError, match=message):
+            create_group(store, path=child_path, zarr_format=zarr_format, overwrite=True)
+
+    assert _store_contents(store) == before
+
+
 @pytest.mark.parametrize("call", _OVERWRITE_CALLS)
 def test_overwrite_without_deletes_creates_node(tmp_path: Path, call: str) -> None:
     """

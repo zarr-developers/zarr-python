@@ -213,7 +213,8 @@ async def save_new_metadata(
     """Save the metadata of a new array or group, replacing any existing node if requested.
 
     The metadata is encoded first (see `encode_documents`), so metadata that cannot be
-    stored raises, naming the node, without deleting an existing node.
+    stored raises, naming the node, without deleting an existing node. When requested,
+    parent paths are also checked before deleting or writing any keys.
 
     Parameters
     ----------
@@ -229,11 +230,16 @@ async def save_new_metadata(
         Create any missing parent groups, and check no existing parents are arrays.
     """
     to_save = encode_documents(store_path, metadata)
-    if overwrite and store_path.store.supports_deletes:
-        await store_path.delete_dir()
-    else:
+    delete_existing = overwrite and store_path.store.supports_deletes
+    if not delete_existing:
         await ensure_no_existing_node(store_path, zarr_format=metadata.zarr_format)
-    await _write_metadata(store_path, to_save, metadata.zarr_format, ensure_parents=ensure_parents)
+    await _write_metadata(
+        store_path,
+        to_save,
+        metadata.zarr_format,
+        ensure_parents=ensure_parents,
+        delete_existing=delete_existing,
+    )
 
 
 async def _write_metadata(
@@ -242,42 +248,33 @@ async def _write_metadata(
     zarr_format: ZarrFormat,
     *,
     ensure_parents: bool,
+    delete_existing: bool = False,
 ) -> None:
-    set_awaitables = [set_or_delete(store_path / key, value) for key, value in to_save.items()]
-
-    if ensure_parents:
-        # To enable zarr.create(store, path="a/b/c"), we need to create all the intermediate groups.
-        parents = _build_parents(store_path, zarr_format)
-        ensure_array_awaitables = []
-
-        for parent_path, parent_metadata in parents.items():
-            parent_store_path = StorePath(store_path.store, parent_path)
-
-            # Error if an array already exists at any parent location. Only groups can have child nodes.
-            ensure_array_awaitables.append(
-                ensure_no_existing_node(
-                    parent_store_path, parent_metadata.zarr_format, node_type="array"
+    parents = _build_parents(store_path, zarr_format) if ensure_parents else {}
+    if parents:
+        try:
+            await asyncio.gather(
+                *(
+                    ensure_no_existing_node(
+                        StorePath(store_path.store, parent_path), zarr_format, node_type="array"
+                    )
+                    for parent_path in parents
                 )
             )
-            set_awaitables.extend(
-                [
-                    (parent_store_path / key).set_if_not_exists(value)
-                    for key, value in parent_metadata.to_buffer_dict(
-                        default_buffer_prototype()
-                    ).items()
-                ]
-            )
-
-        # Checks for parent arrays must happen first, before any metadata is modified
-        try:
-            await asyncio.gather(*ensure_array_awaitables)
         except ContainsArrayError as e:
-            # clear awaitables to avoid RuntimeWarning: coroutine was never awaited
-            for awaitable in set_awaitables:
-                awaitable.close()
-
             raise ValueError(
                 f"A parent of {store_path} is an array - only groups may have child nodes."
             ) from e
+
+    if delete_existing:
+        await store_path.delete_dir()
+
+    set_awaitables = [set_or_delete(store_path / key, value) for key, value in to_save.items()]
+    for parent_path, parent_metadata in parents.items():
+        parent_store_path = StorePath(store_path.store, parent_path)
+        set_awaitables.extend(
+            (parent_store_path / key).set_if_not_exists(value)
+            for key, value in parent_metadata.to_buffer_dict(default_buffer_prototype()).items()
+        )
 
     await asyncio.gather(*set_awaitables)
