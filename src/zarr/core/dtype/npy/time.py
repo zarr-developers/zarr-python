@@ -561,8 +561,6 @@ class TimeDelta64(TimeDTypeBase[np.dtypes.TimeDelta64DType, np.timedelta64], Has
         raise a TypeError.
         """
         if self._check_scalar(data):
-            if isinstance(data, np.timedelta64) and np.isnat(data):
-                return self._cast_scalar_unchecked("NaT")
             return self._cast_scalar_unchecked(data)
         msg = (
             f"Cannot convert object {data!r} with type {type(data)} to a scalar compatible with the "
@@ -577,8 +575,6 @@ class TimeDelta64(TimeDTypeBase[np.dtypes.TimeDelta64DType, np.timedelta64], Has
         This method provides a default value for the timedelta64 scalar, which is
         a 'Not-a-Time' (NaT) value.
         """
-        # Carry the scale factor: NumPy < 2.2 turns a timedelta NaT into a count when
-        # casting it between scales, e.g. NaT[us] into a [2us] array.
         return self._cast_scalar_unchecked("NaT")
 
     def from_json_scalar(self, data: JSON, *, zarr_format: ZarrFormat) -> np.timedelta64:

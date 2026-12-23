@@ -1975,14 +1975,16 @@ def test_scalar_conversions_match_numpy(convert: Any, selection: Any) -> None:
     [
         (bool, (slice(0, 2), 0, 0), ValueError),
         (bool, (slice(0, 0), 0, 0), ValueError),
-        (int, (slice(0, 1), 0, 0), TypeError),
+        # NumPy 2.3 still converts a size-1 array, with a DeprecationWarning that the pytest
+        # configuration turns into an error. From 2.4 it raises TypeError.
+        (int, (slice(0, 1), 0, 0), (TypeError, DeprecationWarning)),
         (float, (slice(0, 2), 0, 0), TypeError),
         (operator.index, (slice(0, 1), 0, 0), TypeError),
     ],
     ids=["bool-many", "bool-empty", "int-1d", "float-many", "index-1d"],
 )
 def test_scalar_conversions_raise_what_numpy_raises(
-    convert: Any, selection: Any, error: type[Exception]
+    convert: Any, selection: Any, error: type[Exception] | tuple[type[Exception], ...]
 ) -> None:
     data = reference()
     view = make_source("numpy-uniform-parts")[selection]

@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
-from packaging.version import parse as parse_version
 
 import zarr
 from zarr import Group
@@ -274,10 +273,6 @@ async def test_make_store_path_storage_options_raises(store_like: StoreLike) -> 
         await make_store_path(store_like, storage_options={"foo": "bar"})
 
 
-# universal-pathlib 0.2.x emits this from its own subclass registry when a local UPath is built.
-@pytest.mark.filterwarnings(
-    "ignore:Detected a customized `__new__` method in subclass:DeprecationWarning"
-)
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
@@ -293,15 +288,9 @@ async def test_make_store_upath(url: str, expected: type[Store], tmp_path: Path)
     UPath("/data") and Path("/data") agree. See https://github.com/zarr-developers/zarr-python/issues/4244.
     """
     upath = pytest.importorskip("upath")
-    fsspec = pytest.importorskip("fsspec")
+    pytest.importorskip("fsspec")
     if url.startswith("s3://"):
         pytest.importorskip("s3fs")
-    if url.startswith("memory://") and parse_version(fsspec.__version__) < parse_version(
-        "2024.12.0"
-    ):
-        # MemoryFileSystem is synchronous, so it can only be used once fsspec is new enough to
-        # supply AsyncFileSystemWrapper.
-        pytest.skip("No AsyncFileSystemWrapper")
     store = await make_store(upath.UPath(url.format(tmp=tmp_path)))
     assert isinstance(store, expected)
     if isinstance(store, LocalStore):

@@ -3,10 +3,8 @@ import json
 import warnings
 from typing import Any, cast
 
-import numcodecs
 import numpy as np
 import pytest
-from packaging.version import Version
 
 import zarr
 from zarr.abc.codec import SupportsSyncCodec
@@ -125,11 +123,7 @@ async def test_typesize() -> None:
     bytes = data.to_bytes()
     size = len(bytes)
     msg = f"Blosc size mismatch.  First 10 bytes: {bytes[:20]!r} and last 10 bytes: {bytes[-20:]!r}"
-    if Version(numcodecs.__version__) >= Version("0.16.0"):
-        expected_size = 402
-        assert size == expected_size, msg
-    else:
-        expected_size = 10216
+    expected_size = 402
     assert size == expected_size, msg
 
 

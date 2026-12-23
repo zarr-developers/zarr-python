@@ -132,8 +132,6 @@ AnyDType = (
     | TimeDType
     | VariableLengthBytes
 )
-# mypy has trouble inferring the type of variablelengthstring dtype, because its class definition
-# depends on the installed numpy version. That's why the type: ignore statement is needed here.
 ANY_DTYPE: Final = (
     Bool,
     *INTEGER_DTYPE,

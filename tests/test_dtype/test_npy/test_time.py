@@ -223,8 +223,7 @@ def test_nat_scalars_carry_scale(
     cls: type[DateTime64 | TimeDelta64], unit: DateTimeUnit, scale_factor: int
 ) -> None:
     """
-    The default scalar and a cast NaT are NaT in this dtype's unit and scale. NumPy < 2.2
-    turns a timedelta NaT into a count when casting it between scales.
+    The default scalar and a cast NaT are NaT in this dtype's unit and scale.
     """
     zdtype = cls(unit=unit, scale_factor=scale_factor)
     nat = np.timedelta64("NaT", "ns") if cls is TimeDelta64 else np.datetime64("NaT", "ns")

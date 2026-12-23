@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
-from packaging.version import parse as parse_version
 
 import zarr.api.asynchronous
 from zarr import Array
@@ -152,11 +151,8 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
 
     @pytest.fixture
     def store_kwargs(self, endpoint_url: str) -> dict[str, str | bool]:
-        try:
-            from fsspec import url_to_fs
-        except ImportError:
-            # before fsspec==2024.3.1
-            from fsspec.core import url_to_fs
+        from fsspec import url_to_fs
+
         fs, path = url_to_fs(
             f"s3://{test_bucket_name}", endpoint_url=endpoint_url, anon=False, asynchronous=True
         )
@@ -238,10 +234,6 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
         )
         assert dict(group.attrs) == {"key": "value-3"}
 
-    @pytest.mark.skipif(
-        parse_version(fsspec.__version__) < parse_version("2024.03.01"),
-        reason="Prior bug in from_upath",
-    )
     def test_from_upath(self, endpoint_url: str) -> None:
         upath = pytest.importorskip("upath")
         path = upath.UPath(
@@ -255,10 +247,6 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
         assert result.fs.asynchronous
         assert result.path == f"{test_bucket_name}/foo/bar"
 
-    @pytest.mark.skipif(
-        parse_version(fsspec.__version__) < parse_version("2024.03.01"),
-        reason="Prior bug in from_upath",
-    )
     def test_from_upath_sync_filesystem(self, endpoint_url: str) -> None:
         """
         A UPath built without ``asynchronous=True`` -- the common case -- yields an async-mode
@@ -297,11 +285,8 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
         assert dict(reopened.attrs) == {"key": "value"}
 
     def test_init_warns_if_fs_asynchronous_is_false(self, endpoint_url: str) -> None:
-        try:
-            from fsspec import url_to_fs
-        except ImportError:
-            # before fsspec==2024.3.1
-            from fsspec.core import url_to_fs
+        from fsspec import url_to_fs
+
         fs, path = url_to_fs(
             f"s3://{test_bucket_name}", endpoint_url=endpoint_url, anon=False, asynchronous=False
         )
@@ -494,10 +479,6 @@ async def test_fsspec_store_list_nested_via_reference_filesystem(path: str) -> N
     assert [name async for name in subgroup.group_keys()] == ["b"]
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 def test_wrap_sync_filesystem(tmp_path: pathlib.Path) -> None:
     """The local fs is not async so we should expect it to be wrapped automatically"""
     from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
@@ -508,20 +489,6 @@ def test_wrap_sync_filesystem(tmp_path: pathlib.Path) -> None:
     array_roundtrip(store)
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) >= parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
-def test_wrap_sync_filesystem_raises(tmp_path: pathlib.Path) -> None:
-    """The local fs is not async so we should expect it to be wrapped automatically"""
-    with pytest.raises(ImportError, match="The filesystem .*"):
-        FsspecStore.from_url(f"file://{tmp_path}", storage_options={"auto_mkdir": True})
-
-
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 def test_no_wrap_async_filesystem(endpoint_url: str) -> None:
     """An async fs should not be wrapped automatically; fsspec's s3 filesystem is such an fs"""
     from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
@@ -536,33 +503,13 @@ def test_no_wrap_async_filesystem(endpoint_url: str) -> None:
     array_roundtrip(store)
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 def test_open_fsmap_file(tmp_path: pathlib.Path) -> None:
-    min_fsspec_with_async_wrapper = parse_version("2024.12.0")
-    current_version = parse_version(fsspec.__version__)
-
     fs = fsspec.filesystem("file", auto_mkdir=True)
     mapper = fs.get_mapper(tmp_path)
 
-    if current_version < min_fsspec_with_async_wrapper:
-        # Expect ImportError for older versions
-        with pytest.raises(
-            ImportError,
-            match=r"The filesystem .* is synchronous, and the required AsyncFileSystemWrapper is not available.*",
-        ):
-            array_roundtrip(mapper)
-    else:
-        # Newer versions should work
-        array_roundtrip(mapper)
+    array_roundtrip(mapper)
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 def test_open_fsmap_file_raises(tmp_path: pathlib.Path) -> None:
     fsspec = pytest.importorskip("fsspec.implementations.local")
     fs = fsspec.LocalFileSystem(auto_mkdir=False)
@@ -680,10 +627,6 @@ async def test_close_does_not_break_a_sibling_store() -> None:
     assert not session.closed
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 def test_from_mapper_wraps_sync_filesystem(tmp_path: pathlib.Path) -> None:
     """from_mapper() with a sync fs wraps it in an AsyncFileSystemWrapper."""
     import fsspec as _fsspec
@@ -695,10 +638,6 @@ def test_from_mapper_wraps_sync_filesystem(tmp_path: pathlib.Path) -> None:
     assert isinstance(store.fs, AsyncFileSystemWrapper)
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 def test_with_read_only_shares_filesystem(tmp_path: pathlib.Path) -> None:
     """with_read_only() returns a store sharing the source's filesystem."""
     source = FsspecStore.from_url(f"file://{tmp_path}", storage_options={"auto_mkdir": False})
@@ -737,10 +676,6 @@ def test_make_async(asynchronous: bool, endpoint_url: str) -> None:
     assert fs.asynchronous
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 async def test_delete_dir_wrapped_filesystem(tmp_path: Path) -> None:
     from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
     from fsspec.implementations.local import LocalFileSystem
@@ -762,10 +697,6 @@ async def test_delete_dir_wrapped_filesystem(tmp_path: Path) -> None:
     assert not await store.exists("foo/c/0")
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 async def test_with_read_only_auto_mkdir(tmp_path: Path) -> None:
     """
     Test that creating a read-only copy of a store backed by the local file system does not error
@@ -776,10 +707,6 @@ async def test_with_read_only_auto_mkdir(tmp_path: Path) -> None:
     _ = store_w.with_read_only()
 
 
-@pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
 async def test_memory_scheme() -> None:
     """Test that the "memory" scheme creates a `MemoryFileSystem`-backed store"""
     store = await make_store("memory://test")
@@ -819,11 +746,6 @@ def registered_test_filesystems(monkeypatch: pytest.MonkeyPatch) -> None:
 
 LocalFileSystem = fsspec.get_filesystem_class("file")
 
-requires_async_wrapper = pytest.mark.skipif(
-    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
-    reason="No AsyncFileSystemWrapper",
-)
-
 
 @pytest.mark.usefixtures("registered_test_filesystems")
 @pytest.mark.parametrize(
@@ -834,42 +756,36 @@ requires_async_wrapper = pytest.mark.skipif(
             {},
             _SyncStrictFS,
             id="sync-url",
-            marks=requires_async_wrapper,
         ),
         pytest.param(
             f"{SYNC_PROTOCOL}::memory://bucket/data.zarr",
             {},
             _SyncStrictFS,
             id="sync-chained",
-            marks=requires_async_wrapper,
         ),
         pytest.param(
             "bucket/data.zarr",
             {"protocol": SYNC_PROTOCOL},
             _SyncStrictFS,
             id="sync-protocol-option",
-            marks=requires_async_wrapper,
         ),
         pytest.param(
             f"{SYNC_PROTOCOL}::memory://bucket/data.zarr",
             {"protocol": ASYNC_PROTOCOL},
             _SyncStrictFS,
             id="sync-chained-protocol-option",
-            marks=requires_async_wrapper,
         ),
         pytest.param(
             "a::memory://bucket/data.zarr",
             {},
             LocalFileSystem,
             id="chain-head-is-path",
-            marks=requires_async_wrapper,
         ),
         pytest.param(
             pathlib.Path("bucket/data.zarr"),
             {},
             LocalFileSystem,
             id="path-object",
-            marks=requires_async_wrapper,
         ),
         pytest.param(f"{ASYNC_PROTOCOL}://bucket/data.zarr", {}, _AsyncFS, id="async-url"),
         pytest.param(

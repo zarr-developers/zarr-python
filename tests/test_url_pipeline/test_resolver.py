@@ -5,12 +5,11 @@ import dataclasses
 import sys
 import threading
 import warnings
-from importlib.metadata import EntryPoint, version
+from importlib.metadata import EntryPoint
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import pytest
-from packaging.version import parse as parse_version
 
 import zarr
 import zarr.registry
@@ -40,12 +39,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from zarr.core.common import AccessModeLiteral
-
-# fsspec < 2024.12.0 has no AsyncFileSystemWrapper, so a plain memory:// URL
-# (a sync filesystem) cannot be opened at all there
-_has_async_fsspec_wrapper = _has_fsspec and parse_version(version("fsspec")) >= parse_version(
-    "2024.12.0"
-)
 
 pytestmark = pytest.mark.usefixtures("clean_url_adapter_registry")
 
@@ -668,8 +661,8 @@ class TestSpecRoots:
             await URLPipeline.from_url(f"file:{tmp_path}?v=1|wrap:")._resolve_store_path()
 
     @pytest.mark.skipif(
-        not _has_async_fsspec_wrapper,
-        reason="plain memory:// routes to fsspec only with fsspec>=2024.12.0",
+        not _has_fsspec,
+        reason="plain memory:// routes to fsspec only when fsspec is installed",
     )
     async def test_memory_root_is_distinct_from_fsspec_memory_url(self) -> None:
         # known divergence: a plain memory:// URL is fsspec's in-memory

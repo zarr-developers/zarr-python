@@ -16,7 +16,6 @@ import numpy.typing as npt
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from packaging.version import Version
 
 import zarr.api.asynchronous
 import zarr.api.synchronous as sync_api
@@ -2158,10 +2157,6 @@ async def test_orthogonal_set_total_slice() -> None:
         array[:] = 1
 
 
-@pytest.mark.skipif(
-    Version(numcodecs.__version__) < Version("0.15.1"),
-    reason="codec configuration is overwritten on older versions. GH2800",
-)
 def test_roundtrip_numcodecs() -> None:
     store = MemoryStore()
 
