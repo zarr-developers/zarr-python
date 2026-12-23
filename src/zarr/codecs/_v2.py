@@ -27,8 +27,8 @@ def _check_pickle_allowed(codecs: tuple[Numcodec | None, ...]) -> None:
     """
     if not any(getattr(codec, "codec_id", None) == "pickle" for codec in codecs):
         return
-    # Compare with ``True`` rather than testing truthiness: donfig keeps an environment
-    # variable it cannot parse as a Python literal (e.g. ``false``) as a non-empty string.
+    # Compare with `True` rather than testing truthiness: `config.set` does not validate
+    # values, so a string such as `"false"` set programmatically is truthy.
     if config.get("array.allow_unsafe_pickle_decode") is not True:
         raise PickleCodecDisabledError(
             "Refusing to decode data with the 'pickle' codec, because unpickling data "
