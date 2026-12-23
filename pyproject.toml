@@ -137,7 +137,7 @@ release = [
 ]
 docs = [
     # Doc building
-    "mkdocs-material[imaging]==9.8.2",
+    "mkdocs-material==9.8.2",
     "mkdocs==1.6.1",
     "mkdocstrings==1.0.8",
     "mkdocstrings-python==2.0.11",
