@@ -162,6 +162,13 @@ dev = [
     "mypy==2.4.1",
 ]
 
+[tool.uv]
+# numpydoc declares a dependency on sphinx for its Sphinx extension, but we only use its
+# docstring parser (`numpydoc.docscrape`), which does not import sphinx. Leaving sphinx out
+# also keeps docutils out of uv.lock: no sphinx release supporting Python 3.12 allows
+# docutils>=0.23.1, the first version without CVE-2026-144963 and CVE-2026-144966.
+exclude-dependencies = ["sphinx"]
+
 [tool.coverage.report]
 exclude_also = [
     'if TYPE_CHECKING:',
