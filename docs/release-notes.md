@@ -4,6 +4,89 @@
 
 <!-- towncrier release notes start -->
 
+## 3.5.0 (2026-12-23)
+
+### Features
+
+- Added core support for URL pipelines (https://github.com/jbms/url-pipeline), `|`-chained
+  URLs such as `s3://bucket/data.zip|zip:|zarr3:`. Parse one with
+  `zarr.storage.URLPipeline.from_url` and pass it to any function that accepts a `StoreLike`;
+  plain strings are never read as pipelines. A trailing `zarr:`, `zarr2:` or `zarr3:` segment
+  gives the node path and selects (or detects) the format. Packages provide adapters for other
+  schemes by subclassing `zarr.abc.url_pipeline.URLPipelineAdapter` and registering it under the
+  `zarr.url_adapters` entry-point group or with `zarr.registry.register_url_adapter`. ([#4192](https://github.com/zarr-developers/zarr-python/pull/4192))
+- Reading part of an uncompressed chunk now fetches only the bytes it needs. When `BytesCodec` is the only codec, a selection is read with a single byte range request covering the rows along the first axis that it touches, instead of the whole chunk. Chunks with a compressor or any other codec are read whole, as before. ([#4458](https://github.com/zarr-developers/zarr-python/pull/4458))
+- Partial reads of uncompressed chunks now narrow past the first axis. When `BytesCodec` is the only codec and a selection takes a single index along the leading axes, the byte range request covers only the rows it touches along the next axis. For example, `arr[t, y0:y1, x0:x1]` fetches rows `y0` to `y1` of frame `t` instead of the whole frame, and a single element is fetched for a point. ([#4611](https://github.com/zarr-developers/zarr-python/pull/4611))
+- Added the config key `codec_pipeline.max_decompressed_nbytes`, the most bytes that the Blosc, gzip, LZ4, Zstandard, zlib, bz2 and LZMA codecs may decompress a chunk to. It is `None` by default, which limits the decompressed size only where it is known from the metadata of the array. If it is set, there is also a limit for variable-length data types, compressors around a whole shard and Zarr format 2 arrays with a filter whose encoded size is not known. See the "Limit on the decompressed size" section of the arrays user guide.
+
+### Bugfixes
+
+- Fix `Array.blocks` and `get_block_selection` / `set_block_selection` reading or writing the wrong region when a block index is a small NumPy integer such as `np.uint8(3)`. A block slice that starts or stops before the first block, such as `blocks[-10:]` on an array of 3 blocks, now selects the blocks that exist, as NumPy slicing does. ([#4479](https://github.com/zarr-developers/zarr-python/pull/4479))
+- Accept a list of byte values as the `fill_value` of a Zarr format 3 array with the `bytes` or `raw_bytes` data type. The `bytes` specification allows that form as well as a base64 string, and reading it raised `TypeError`. The list is read under `variable_length_bytes` too, the name Zarr-Python writes for `bytes`. For `raw_bytes` the list must hold one value for each byte of the data type; the raw data types of the Zarr V3 specification, `r*`, write their fill value as such a list. ([#4493](https://github.com/zarr-developers/zarr-python/pull/4493))
+- Writing one field of a structured array, with `fields=` or a field name in the selection such as `z["a"] = 7`, no longer overwrites the other fields of each selected record. Naming several fields in a write raises `IndexError` whether they come as a list or a tuple, and an empty field name raises `IndexError` for reads and writes. Coordinate writes (`set_coordinate_selection`, `vindex`) now convert Python values to the dtype being written, as other writes already do: a tuple written to a nested structured field is read as a record, and an out-of-range Python number raises instead of wrapping. ([#4503](https://github.com/zarr-developers/zarr-python/pull/4503))
+- Array metadata that uses Zarr V3.1 short-hand extension names, such as
+  `"codecs": ["bytes", "crc32c"]` or `"chunk_key_encoding": "default"`, can now be
+  read. A bare name is read as an object with only a `name` key. Previously, a
+  short-hand codec or chunk key encoding raised
+  `TypeError: Expected dict, got <class 'str'>`, and a short-hand storage
+  transformer was kept as a bare string. Metadata is still written in the object
+  form, which Zarr V3.0 readers require. The `chunk_key_encoding` parameter of
+  `create_array` and the other array creation functions also accepts a bare name,
+  such as `chunk_key_encoding="v2"`. ([#4506](https://github.com/zarr-developers/zarr-python/pull/4506))
+- Arrays that apply a Numcodecs `Delta` or `FixedScaleOffset` filter followed by a
+  `TransposeCodec` now read back the values that were written. The filter now
+  decodes the transposed chunk in logical (C) order rather than memory order. ([#4558](https://github.com/zarr-developers/zarr-python/pull/4558))
+- Numcodecs filters such as `Delta` and `FixedScaleOffset` now pass chunks of
+  their declared shape to the next codec when writing. Before, the next codec
+  received a flattened 1-D chunk, so chaining a filter with `TransposeCodec` or
+  a 2-D image codec failed or lost data. ([#4560](https://github.com/zarr-developers/zarr-python/pull/4560))
+- The generic time unit of a datetime64 or timedelta64 data type is now written in brackets in Zarr format 2 metadata — `<M8[generic]`, or `<M8[2generic]` with a scale — as the v2 spec requires, instead of NumPy's unitless typestr `<M8`. The unitless spellings stay readable as the generic unit. ([#4581](https://github.com/zarr-developers/zarr-python/pull/4581))
+- Fix an issue that prevents the correct parsing of NumPy `longlong` and `ulonglong` dtypes on Linux and macOS. ([#4589](https://github.com/zarr-developers/zarr-python/pull/4589))
+- Fix orthogonal selection (`Array.oindex`, `get_orthogonal_selection` and `set_orthogonal_selection`) raising `ValueError` when an integer or boolean array is followed by an `Ellipsis`, e.g. `z.oindex[[1, 2], ...]`. ([#4595](https://github.com/zarr-developers/zarr-python/pull/4595))
+- The `ArrayV2Metadata.chunk_grid` and `zarr.storage.default_compressor` deprecation warnings now point at the calling code instead of zarr internals, so Python no longer hides them by default. ([#4612](https://github.com/zarr-developers/zarr-python/pull/4612))
+- `zarr migrate v3` now migrates Zarr format 2 arrays whose `fill_value` is
+  `null`, such as the integer variables and coordinates xarray writes. The v3
+  metadata uses the data type's default fill value, which is what reading an
+  unwritten chunk of the v2 array already returned. Before, the migration failed
+  with `TypeError: Cannot convert object None ... to a scalar`. ([#4616](https://github.com/zarr-developers/zarr-python/pull/4616))
+- `zarr migrate v3` now migrates Zarr format 2 arrays compressed with
+  `Blosc(shuffle=Blosc.AUTOSHUFFLE)`. The v3 Blosc codec gets the shuffle that
+  numcodecs used for the array's item size: `bitshuffle` for 1-byte items and
+  `shuffle` otherwise. Before, the migration failed with
+  `ValueError: Value must be between 0 and 2. Got -1.` ([#4630](https://github.com/zarr-developers/zarr-python/pull/4630))
+- Fixed `Group` item access with a non-string key (e.g. `group[0]`) failing with a cryptic string-join `TypeError` from the storage layer. `StorePath.__truediv__` now validates the appended path with `normalize_path`, so an invalid key raises a clear `TypeError` naming the offending type. ([#4658](https://github.com/zarr-developers/zarr-python/pull/4658))
+- Reading an uncompressed sharded array into GPU memory with `FusedCodecPipeline`
+  no longer raises `ValueError: non-scalar numpy.ndarray cannot be used for fill`.
+  Under `FusedCodecPipeline`, whole uncompressed shards with structured data types
+  now also take the fast path. ([#4669](https://github.com/zarr-developers/zarr-python/pull/4669))
+- Invalidate full-key and byte-range caches when clearing a `CacheStore` or deleting a directory, so subsequent reads do not return deleted data. ([#4696](https://github.com/zarr-developers/zarr-python/pull/4696))
+- Fixed `FsspecStore.from_url` passing `asynchronous=True` to synchronous fsspec filesystems such as `ssh://` and `sftp://`, which rejected it. With fsspec 2024.12.0 or later, these filesystems are now wrapped for async use instead. ([#4705](https://github.com/zarr-developers/zarr-python/pull/4705))
+- `Array.nchunks_initialized` and `Array.info_complete()` now take time and memory proportional to the number of stored chunks instead of the number of chunks in the chunk grid, so they no longer hang or run out of memory on arrays with a very large number of mostly empty chunks. ([#4745](https://github.com/zarr-developers/zarr-python/pull/4745))
+- Check the data type of the chunks that a `numcodecs.*` filter or serializer decodes. A chunk that decodes to another data type than the array has was converted before, which with NumPy before 2.4.5 could write outside the array. The output of a filter is now read as the data type of the array if the items have the same size, so a filter that was configured with another data type returns the values that were written instead of converted ones; if the size differs, `ValueError` is raised. For the `numcodecs.pcodec` and `numcodecs.zfpy` serializers, any other data type than the one they use for the data type of the array raises `ValueError`. Filter configurations whose data type contradicts that of the array, such as `Delta(dtype="<i4")` before `PCodec` for a `uint32` array, now raise `ValueError` when a chunk is read, where they happened to round-trip before. For both Zarr formats, a numcodecs codec that is configured with both a datetime64 or timedelta64 and a string data type, such as `AsType(encode_dtype="<m8[s]", decode_dtype="S1")`, is now refused with `ValueError` when an array is created or opened, whichever version of NumPy is installed: numcodecs converts between the two itself, so NumPy before 2.4.5 could write outside the chunk. The `vlen-bytes` codec now converts decoded items only to a fixed-length bytes data type, and raises `ValueError` for an item that is longer than that data type allows or for an array of any other data type. See [GHSA-4mr2-qjmr-phgp](https://github.com/zarr-developers/zarr-python/security/advisories/GHSA-4mr2-qjmr-phgp).
+- Reading a chunk that decompresses to more data than the metadata of the array allows now raises a `ValueError` before the memory is allocated. A small crafted chunk could exhaust the memory of the process before. The limit covers the Blosc, gzip, LZ4, Zstandard, zlib, bz2 and LZMA codecs, for data types with a fixed item size. This is a mitigation, and does not make it safe to read untrusted data: there is no limit for variable-length data types, Zarr format 2 arrays with a filter whose encoded size is not known (such as `VLenUTF8`, `JSON`, `MsgPack` or a third-party filter), compressors around a whole shard, or other codecs, including third-party ones. See the "Limit on the decompressed size" section of the arrays user guide, and [GHSA-879f-949f-g974](https://github.com/zarr-developers/zarr-python/security/advisories/GHSA-879f-949f-g974).
+- Refuse a structured data type whose fields take more than 2147483647 bytes in total. NumPy before 2.6 lets the item size and the field offsets of such a data type wrap around, so opening or reading an array with crafted metadata could crash the process or read memory outside the array. Refuse a numcodecs codec whose configuration names such a data type, for example the `decode_dtype` of `astype`. The codec passes the data type to NumPy directly, so it could cause the same crash. Zarr raises a `ValueError` when it creates the codec: on opening an array for Zarr format 2, and at the latest on reading or writing a chunk for Zarr format 3. Refuse a chunk that names such a data type. The numcodecs codecs `json2` and `msgpack2` store a data type in each chunk and pass it to NumPy directly, so a crafted chunk could cause the same crash. Zarr raises a `ValueError` when it reads the chunk. The check parses each chunk of these two codecs a second time, which makes decoding slower. See [GHSA-8fw9-fwqh-wx3g](https://github.com/zarr-developers/zarr-python/security/advisories/GHSA-8fw9-fwqh-wx3g).
+- The minimum supported numcodecs version is now 0.18.0. That release fixes several memory-safety bugs in decoding chunks, which Zarr cannot prevent from outside the codecs, so earlier versions are no longer accepted.
+- `zarr.storage.ObjectStore` now pickles its obstore instance directly, not as nested pickle bytes. An `ObjectStore` pickled by an earlier version of Zarr-Python can't be unpickled by this version, and an `ObjectStore` pickled by this version can't be unpickled by an earlier version. Use the same version wherever a store is sent between processes, e.g. on the client and all workers of a Dask cluster. This change closes a way to bypass unpicklers that restrict what may be loaded. Applications that use such an unpickler must now also allow the obstore store class. Pickling an `ObjectStore` now requires pickle protocol 2 or later, because obstore instances can't be pickled with protocols 0 and 1. See [GHSA-2q52-vcx8-m9c8](https://github.com/zarr-developers/zarr-python/security/advisories/GHSA-2q52-vcx8-m9c8).
+
+### Improved Documentation
+
+- Document how to pass credentials to private S3 buckets and S3-compatible services such as MinIO through `storage_options`, and how to avoid the `ClientSession._request()` error that an `http://` store URL causes. ([#4108](https://github.com/zarr-developers/zarr-python/pull/4108))
+- The `custom_dtype` example is a plain script that calls its functions from `main()`, so running it no longer needs pytest. It ran them through `pytest.main` with a `-c` argument that pytest 9.2 rejects. ([#4625](https://github.com/zarr-developers/zarr-python/pull/4625))
+- The 3.0 migration guide now records that indexing a single element of an array returns a 0-dimensional `numpy.ndarray`, where Zarr-Python 2 returned a NumPy scalar, and that arrays whose shape is `()` changed in the other direction. `Array.__getitem__` follows the Python array API standard, so the guide shows `item()` and `[()]` as the ways to get a scalar back. ([#4694](https://github.com/zarr-developers/zarr-python/pull/4694))
+
+### Deprecations and Removals
+
+- For arrays with a rectilinear chunk grid (an experimental feature), `Array.metadata.chunk_grid.chunk_shapes` no longer contains one integer per chunk. Use `Array.write_chunk_sizes` to get the size of every stored chunk as a tuple of integers. Its sizes are cut off at the end of the array, where `chunk_shapes` gives the full size of the last chunk. ([#4479](https://github.com/zarr-developers/zarr-python/pull/4479))
+- `zarr.tree`, `zarr.api.synchronous.tree` and `zarr.api.asynchronous.tree` have been removed. Use `Group.tree` / `AsyncGroup.tree` instead. The `Array.compressor` and `AsyncArray.compressor` properties have been removed. Use the `compressors` property instead (for Zarr format 2 arrays, `compressors[0]` is the old `compressor`, and an empty tuple means no compressor). All of these had been deprecated since Zarr-Python 3.0.0. ([#4521](https://github.com/zarr-developers/zarr-python/pull/4521))
+- The Zarr-Python 2 keyword arguments `synchronizer`, `chunk_store`, `cache_metadata`, `cache_attrs`, `object_codec`, `read_only` and `meta_array` accepted by `zarr.create`, `zarr.empty`, `zarr.zeros`, `zarr.ones`, `zarr.full`, `zarr.empty_like`, `zarr.zeros_like`, `zarr.ones_like` and `zarr.full_like` have never had any effect in Zarr-Python 3. The same is true of `synchronizer`, `chunk_store`, `cache_attrs` and `meta_array`, the four of them that `zarr.group` and `zarr.open_group` accept. Passing a value other than `None` for one of them to these functions now emits a `ZarrDeprecationWarning` instead of a "not yet implemented" `ZarrRuntimeWarning`. They will be removed in a release after February 2027. Calls that do not pass these arguments are unaffected. ([#4522](https://github.com/zarr-developers/zarr-python/pull/4522))
+- The minimum supported version of `cast-value-rs`, the optional dependency that the `cast_value` codec requires, is now 0.5.1. Earlier versions give wrong results for some casts at the limits of integer and float ranges. With an earlier version installed, creating or opening an array that uses the codec raises an `ImportError`. ([#4584](https://github.com/zarr-developers/zarr-python/pull/4584))
+- The minimum supported packaging version is now 24.0. ([#4626](https://github.com/zarr-developers/zarr-python/pull/4626))
+
+### Misc
+
+- [#4479](https://github.com/zarr-developers/zarr-python/pull/4479), [#4554](https://github.com/zarr-developers/zarr-python/pull/4554), [#4643](https://github.com/zarr-developers/zarr-python/pull/4643), [#4749](https://github.com/zarr-developers/zarr-python/pull/4749), [#4750](https://github.com/zarr-developers/zarr-python/pull/4750)
+
+
 ## 3.4.2 (2026-10-27)
 
 ### Features
