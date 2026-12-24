@@ -2933,3 +2933,27 @@ def test_sparse_indexer_projection_reconstructs_coordinates(
         assert_array_equal(reconstructed, coords)
         assert_array_equal(covered, np.ones_like(coords))
         assert len(indexer.chunk_run_ends) == len(expected_chunks)
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_scalar_getitem_returns_numpy_scalar(zarr_format: ZarrFormat) -> None:
+    """Scalar indexing on dimensioned arrays returns a NumPy scalar (GH #3741)."""
+    from zarr.core.indexing import is_pure_orthogonal_indexing
+
+    assert not is_pure_orthogonal_indexing(0, 1)
+    assert not is_pure_orthogonal_indexing((1, 2), 2)
+    assert is_pure_orthogonal_indexing(([0, 1], slice(None)), 2)
+
+    a = zarr.create_array(MemoryStore(), shape=(5,), dtype="int32", zarr_format=zarr_format)
+    a[:] = np.arange(5, dtype="int32")
+    val_1d = a[0]
+    assert np.isscalar(val_1d)
+    assert type(val_1d) is np.int32
+    assert val_1d == 0
+
+    b = zarr.create_array(MemoryStore(), shape=(3, 4), dtype="float64", zarr_format=zarr_format)
+    b[:] = np.arange(12, dtype="float64").reshape(3, 4)
+    val_2d = b[1, 2]
+    assert np.isscalar(val_2d)
+    assert type(val_2d) is np.float64
+    assert val_2d == 6.0
