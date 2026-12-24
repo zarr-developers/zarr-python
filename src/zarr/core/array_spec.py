@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, Any, Literal, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypedDict, cast
 
 import numpy as np
 
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from typing import NotRequired
 
     from zarr.core.buffer import BufferPrototype
+    from zarr.core.decode_limit import DecodeLimit
     from zarr.core.dtype.wrapper import TBaseDType, TBaseScalar, ZDType
 
 
@@ -148,6 +149,10 @@ class ArraySpec:
     fill_value: Any
     config: ArrayConfig
     prototype: BufferPrototype
+
+    # Set by the codec pipelines for bytes-to-bytes codecs, see `zarr.core.decode_limit`. Not a
+    # field, as it says how to decode a chunk and is not part of the identity of the spec.
+    _decode_limit: ClassVar[DecodeLimit | None] = None
 
     def __init__(
         self,

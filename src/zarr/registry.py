@@ -8,8 +8,12 @@ from collections.abc import Mapping
 from importlib.metadata import entry_points as get_entry_points
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
+from zarr.abc.numcodec import _check_numcodec_dtypes
 from zarr.core.config import BadConfigError, config
 from zarr.core.dtype import data_type_registry
+from zarr.core.dtype.npy.structured import check_native_dtype_layout
 from zarr.errors import UnknownCodecError, URLPipelineError, ZarrUserWarning
 
 if TYPE_CHECKING:
@@ -679,6 +683,11 @@ def get_numcodec(data: CodecJSON_V2[str]) -> Numcodec:
         If ``data`` carries a string ``"id"`` that is not registered with numcodecs. Any other
         failure, including a registered codec rejecting its configuration and a ``data`` that is
         not a mapping, propagates from numcodecs unchanged.
+    ValueError
+        If ``data`` names a NumPy data type that is too large. NumPy < 2.6 lets the item size and
+        the field offsets of such a data type wrap, which leads to memory access out of bounds.
+        Also if the codec is configured with both a date or time and a string data type, which is
+        unsafe to convert with NumPy < 2.4.5.
 
     Examples
     --------
@@ -705,4 +714,10 @@ def get_numcodec(data: CodecJSON_V2[str]) -> Numcodec:
     codec_id = raw.get("id") if isinstance(raw, Mapping) else None
     if isinstance(codec_id, str) and codec_id not in codec_registry and codec_id not in entries:
         raise UnknownCodecError(_missing_codec_message(codec_id, zarr_format=2))
-    return get_codec(data)  # type: ignore[no-any-return]
+    codec: Numcodec = get_codec(data)
+    # numcodecs does not check the data types in the configuration.
+    for value in getattr(codec, "__dict__", {}).values():
+        if isinstance(value, np.dtype):
+            check_native_dtype_layout(value)
+    _check_numcodec_dtypes(codec)
+    return codec

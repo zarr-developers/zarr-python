@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import pickle
 from collections import defaultdict
 from itertools import chain
 from operator import itemgetter
@@ -37,6 +36,14 @@ _ALLOWED_EXCEPTIONS: tuple[type[Exception], ...] = (
 )
 
 
+def _check_obstore_instance(store: object) -> None:
+    """Raise a `TypeError` if `store` is not an obstore store instance."""
+    from obstore.store import ObjectStore as _UpstreamObjectStore
+
+    if not isinstance(store, _UpstreamObjectStore):
+        raise TypeError(f"expected an obstore store instance, got {store!r}")
+
+
 class ObjectStore[T_Store: "_UpstreamObjectStore"](Store):
     """
     Store that uses obstore for fast read/write from AWS, GCP, Azure.
@@ -67,8 +74,7 @@ class ObjectStore[T_Store: "_UpstreamObjectStore"](Store):
         return self.store == value.store  # type: ignore[no-any-return]
 
     def __init__(self, store: T_Store, *, read_only: bool = False) -> None:
-        if not store.__class__.__module__.startswith("obstore"):
-            raise TypeError(f"expected ObjectStore class, got {store!r}")
+        _check_obstore_instance(store)
         super().__init__(read_only=read_only)
         self.store = store
 
@@ -85,13 +91,28 @@ class ObjectStore[T_Store: "_UpstreamObjectStore"](Store):
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self})"
 
-    def __getstate__(self) -> dict[Any, Any]:
-        state = self.__dict__.copy()
-        state["store"] = pickle.dumps(self.store)
-        return state
-
-    def __setstate__(self, state: dict[Any, Any]) -> None:
-        state["store"] = pickle.loads(state["store"])
+    def __setstate__(self, state: object) -> None:
+        # The state of a subclass with non-empty __slots__ is a tuple (__dict__, slots).
+        slots: object = {}
+        if isinstance(state, tuple) and len(state) == 2:
+            state, slots = state
+        if not isinstance(state, dict) or not isinstance(slots, dict) or "store" not in state:
+            raise TypeError(
+                "The pickled state of an ObjectStore must be a dict with a 'store' key."
+            )
+        # Earlier versions of Zarr-Python pickled the obstore instance to bytes first. Never unpickle
+        # those bytes here: that would bypass the restrictions of the unpickler that is loading this
+        # object.
+        if isinstance(state["store"], bytes):
+            raise TypeError(
+                "This ObjectStore was pickled by an earlier version of Zarr-Python that stored the "
+                "obstore instance as nested pickle bytes, which is not supported. Use the same "
+                "version of Zarr-Python to pickle and to unpickle it."
+            )
+        _check_obstore_instance(state["store"])
+        # Update __dict__ last, so that the slots can't replace the store that was checked.
+        for name, value in slots.items():
+            setattr(self, name, value)
         self.__dict__.update(state)
 
     async def get(

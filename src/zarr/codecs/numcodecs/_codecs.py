@@ -33,21 +33,24 @@ import asyncio
 import math
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 import numpy as np
 
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec
 from zarr.abc.metadata import Metadata
+from zarr.core.array_spec import ArrayConfig, ArraySpec
+from zarr.core.buffer import default_buffer_prototype
 from zarr.core.buffer.cpu import as_numpy_array_wrapper
 from zarr.core.common import JSON, parse_named_configuration, product
+from zarr.core.decode_limit import decode_with_limit
 from zarr.dtype import UInt8, ZDType, parse_dtype
 from zarr.registry import get_numcodec
 
 if TYPE_CHECKING:
     from zarr.abc.numcodec import Numcodec
-    from zarr.core.array_spec import ArraySpec
     from zarr.core.buffer import Buffer, NDBuffer
+    from zarr.core.metadata.v3 import ChunkGridMetadata
 
 CODEC_PREFIX = "numcodecs."
 
@@ -130,12 +133,80 @@ class _NumcodecsCodec(Metadata):
         return f"{self.__class__.__name__}(codec_name={self.codec_name!r}, codec_config={codec_config!r})"
 
 
+def _dtype_mismatch(out: np.ndarray[Any, Any], dtype: np.dtype[Any], codec_name: str) -> ValueError:
+    return ValueError(
+        f"The {codec_name!r} codec decoded a chunk to data type {out.dtype}, which does not "
+        f"match the expected data type {dtype}."
+    )
+
+
+# The two functions below return the output of a numcodecs decoder with the shape and data type of
+# `chunk_spec`, or raise ValueError. Never leave a difference in data type to NumPy to convert when
+# the chunk is copied: that can change the values, and NumPy < 2.4.5 writes past the end of the
+# output when it converts timedelta64 to a short string.
+#
+# Both accept any data type that casts as "equiv", which allows only a difference in byte order.
+# That is safe to convert, and occurs because Zarr V3 metadata has no byte order: an array can be
+# reopened with another one than the codec uses.
+
+
+def _filter_output_as_chunk(
+    out: np.ndarray[Any, Any], chunk_spec: ArraySpec, codec_name: str
+) -> np.ndarray[Any, Any]:
+    """
+    Return the output of a filter as a chunk.
+
+    The configuration of a filter names a data type of its own, and the encoder views the chunk as
+    that data type. If the items have the same size, view the output as the data type of the chunk
+    to undo it.
+    """
+    dtype = chunk_spec.dtype.to_native_dtype()
+    if not np.can_cast(out.dtype, dtype, casting="equiv"):
+        # the bytes of an array of objects or variable-length strings are references to memory
+        is_reference = any(d.hasobject or d.kind == "T" for d in (out.dtype, dtype))
+        if is_reference or out.dtype.itemsize != dtype.itemsize:
+            raise _dtype_mismatch(out, dtype, codec_name)
+        out = out.view(dtype)
+    return out.reshape(chunk_spec.shape)
+
+
+def _serializer_output_as_chunk(
+    out: np.ndarray[Any, Any], chunk_spec: ArraySpec, codec_name: str
+) -> np.ndarray[Any, Any]:
+    """
+    Return the output of a serializer (PCodec, ZFPY) as a chunk.
+
+    An encoded chunk stores its own data type. That is the data type of the chunk, except that a
+    signed integer of the same size stands in for:
+
+    - datetime64 and timedelta64, which numcodecs passes to the serializer as int64.
+    - float16, float32 and float64, because the `numcodecs.bitround` filter returns the bits of
+      the rounded floats as integers. Whether that filter comes before the serializer is not
+      known here, so this is accepted for every array of floats.
+
+    Undo only those. Any other data type means that the chunk was not encoded for this array.
+    """
+    dtype = chunk_spec.dtype.to_native_dtype()
+    if not np.can_cast(out.dtype, dtype, casting="equiv"):
+        stored_as_int = dtype.kind in "mM" or dtype in (np.float16, np.float32, np.float64)
+        if not stored_as_int or out.dtype != np.dtype(f"i{dtype.itemsize}"):
+            raise _dtype_mismatch(out, dtype, codec_name)
+        out = out.view(dtype)
+    return out.reshape(chunk_spec.shape)
+
+
 class _NumcodecsBytesBytesCodec(_NumcodecsCodec, BytesBytesCodec):
+    _encoded_size_is_bounded: ClassVar[bool] = True
+
     def __init__(self, **codec_config: JSON) -> None:
         super().__init__(**codec_config)
 
     def _decode_sync(self, chunk_data: Buffer, chunk_spec: ArraySpec) -> Buffer:
-        return as_numpy_array_wrapper(self._codec.decode, chunk_data, chunk_spec.prototype)
+        return as_numpy_array_wrapper(
+            lambda data: decode_with_limit(self._codec, data, chunk_spec._decode_limit),
+            chunk_data,
+            chunk_spec.prototype,
+        )
 
     def _encode_sync(self, chunk_data: Buffer, chunk_spec: ArraySpec) -> Buffer:
         encoded = self._codec.encode(chunk_data.as_array_like())
@@ -154,10 +225,28 @@ class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
     def __init__(self, **codec_config: JSON) -> None:
         super().__init__(**codec_config)
 
+    def validate(
+        self, *, shape: tuple[int, ...], dtype: ZDType[Any, Any], chunk_grid: ChunkGridMetadata
+    ) -> None:
+        # Build the numcodecs codec, which is otherwise done when the first chunk is encoded or
+        # decoded, so that a configuration that `get_numcodec` refuses for security reasons is
+        # refused when an array is created or opened. The filters in a shard are validated before
+        # they are evolved, so fill in a data type that is missing from the configuration.
+        spec = ArraySpec(
+            shape=shape,
+            dtype=dtype,
+            fill_value=dtype.default_scalar(),
+            config=ArrayConfig.from_dict({}),
+            prototype=default_buffer_prototype(),
+        )
+        self.evolve_from_array_spec(spec)._codec  # noqa: B018
+
     def _decode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
         chunk_ndarray = np.ascontiguousarray(chunk_data.as_ndarray_like())
         out = self._codec.decode(chunk_ndarray)
-        return chunk_spec.prototype.nd_buffer.from_ndarray_like(out.reshape(chunk_spec.shape))
+        return chunk_spec.prototype.nd_buffer.from_ndarray_like(
+            _filter_output_as_chunk(out, chunk_spec, self.codec_name)
+        )
 
     def _encode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
         # numcodecs codecs flatten with order="A", so an F-contiguous chunk
@@ -185,7 +274,9 @@ class _NumcodecsArrayBytesCodec(_NumcodecsCodec, ArrayBytesCodec):
     def _decode_sync(self, chunk_data: Buffer, chunk_spec: ArraySpec) -> NDBuffer:
         chunk_bytes = chunk_data.to_bytes()
         out = self._codec.decode(chunk_bytes)
-        return chunk_spec.prototype.nd_buffer.from_ndarray_like(out.reshape(chunk_spec.shape))
+        return chunk_spec.prototype.nd_buffer.from_ndarray_like(
+            _serializer_output_as_chunk(out, chunk_spec, self.codec_name)
+        )
 
     def _encode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
         # numcodecs codecs flatten with order="A", so an F-contiguous chunk
