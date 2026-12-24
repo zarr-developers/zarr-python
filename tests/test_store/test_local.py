@@ -16,7 +16,8 @@ import pytest
 import zarr
 import zarr.storage._local
 from zarr import create_array
-from zarr.core.buffer import Buffer, cpu
+from zarr.abc.store import RangeByteRequest
+from zarr.core.buffer import Buffer, cpu, default_buffer_prototype
 from zarr.storage import LocalStore
 from zarr.storage._local import _RETRY_DELAYS, _atomic_write, _move_with_retry
 from zarr.testing.store import StoreTests
@@ -120,6 +121,26 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         with pytest.raises(ValueError, match="that is a file"):
             await store.delete_dir("file")
         assert await store.exists("file")
+
+    @pytest.mark.parametrize(
+        ("byte_range", "expected"),
+        [
+            (RangeByteRequest(0, 10**14), b"0123456789"),
+            (RangeByteRequest(5, 10**14), b"56789"),
+            (RangeByteRequest(20, 10**14), b""),
+            (RangeByteRequest(5, 3), b""),
+            (RangeByteRequest(0, 0), b""),
+        ],
+    )
+    async def test_get_range_byte_request_clamps_to_file_size(
+        self, store: LocalStore, byte_range: RangeByteRequest, expected: bytes
+    ) -> None:
+        """Out-of-bounds or empty `RangeByteRequest` values match slice semantics."""
+        await store.set("key", self.buffer_cls.from_bytes(b"0123456789"))
+        observed = await store.get(
+            "key", prototype=default_buffer_prototype(), byte_range=byte_range
+        )
+        assert_bytes_equal(observed, self.buffer_cls.from_bytes(expected))
 
     @pytest.fixture(autouse=True)
     def filesystem_calls(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[_FilesystemCalls]:
