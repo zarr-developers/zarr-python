@@ -245,7 +245,7 @@ for problem in problems:
 
 A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem. It is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out an extra field that says `"must_understand": false`, with everything in it, because a reader may ignore it.
 
-Here the package is stricter than the spec. The spec [allows](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand) `"must_understand": false` on a codec or a storage transformer. The package reports it there as a problem of kind `invalid_value`. It refuses a document the spec allows. Only an extra field can waive `must_understand`. The reason is given in the [validation rules](validation-rules.md).
+The metadata reader accepts `"must_understand": false` on v3 codecs and storage transformers. It preserves the flag when writing metadata back.
 
 To report each unclaimed declaration that a reader must understand as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
 

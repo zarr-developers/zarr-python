@@ -209,22 +209,7 @@ are the package's own choice. Each rule below says which.
   and one or more URI characters. So the package accepts `"foo:bar"`,
   which the spec lists as an invalid name.
 
-**`must_understand: false` is rejected at every extension point**,
-including codecs and storage transformers.
-
-- The package is stricter than the spec here. The
-  [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand)
-  says "An extension object MAY explicitly set `must_understand=False`
-  if implementations can ignore its presence", and that this "is not
-  supported for the following extension points: data type, chunk grid,
-  and chunk key encoding". So the spec allows `must_understand: false`
-  on a codec or a storage transformer that a reader can ignore. The
-  package refuses every document that has one.
-- The package's reason: a reader that skips a codec reads wrong bytes.
-  That is as bad as a reader that skips a data type and reads wrong
-  values.
-- On an extra field, `must_understand` keeps its meaning: a reader can
-  skip that member.
+The v3 [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand) permits `"must_understand": false` on codecs, storage transformers, and extra fields. A data type, chunk grid, or chunk key encoding cannot set it to `false`.
 
 **A v3 `regular` chunk grid's chunk lengths must be at least 1**, even
 along a dimension of length 0. A v2 `chunks` length may be 0.

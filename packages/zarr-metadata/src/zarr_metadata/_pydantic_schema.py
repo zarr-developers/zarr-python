@@ -1,7 +1,8 @@
 """Private input types from which pydantic generates the JSON schemas of documents.
 
 These repeat the document TypedDicts in a stricter form. Extension names match the
-spec's pattern. `must_understand` is `true` at an extension point.
+spec's pattern. `must_understand` is `true` at the data type, the chunk grid and the
+chunk key encoding.
 
 pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
 own `$defs`, such as the ones `zarr_metadata.json_schema` writes. The v3 document
@@ -42,7 +43,7 @@ pydantic writes the pattern into the schema unchanged.
 
 
 class ZarrV3NamedConfigJSON(TypedDict, closed=True):
-    """Closed v3 named configuration read on its own, outside a document.
+    """Closed v3 named configuration of a codec or a storage transformer.
 
     `must_understand` may be `false` here.
     """
@@ -53,7 +54,7 @@ class ZarrV3NamedConfigJSON(TypedDict, closed=True):
 
 
 class ZarrV3MandatoryNamedConfigJSON(TypedDict, closed=True):
-    """Closed v3 named configuration at an extension point of a document.
+    """Closed v3 named configuration of a data type, chunk grid or chunk key encoding.
 
     `must_understand` may only be `true` here.
     """
@@ -65,7 +66,7 @@ class ZarrV3MandatoryNamedConfigJSON(TypedDict, closed=True):
 
 ZarrV3DeclarationJSON = ExtensionName | ZarrV3NamedConfigJSON
 ZarrV3MandatoryDeclarationJSON = ExtensionName | ZarrV3MandatoryNamedConfigJSON
-ZarrV3CodecPipelineJSON = Annotated[tuple[ZarrV3MandatoryDeclarationJSON, ...], MinLen(1)]
+ZarrV3CodecPipelineJSON = Annotated[tuple[ZarrV3DeclarationJSON, ...], MinLen(1)]
 ZarrV2FilterPipelineJSON = tuple[ZarrV2CodecMetadata, ...]
 
 
@@ -81,7 +82,7 @@ class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     fill_value: JSONValue
     codecs: ZarrV3CodecPipelineJSON
     attributes: NotRequired[Mapping[str, JSONValue]]
-    storage_transformers: NotRequired[tuple[ZarrV3MandatoryDeclarationJSON, ...]]
+    storage_transformers: NotRequired[tuple[ZarrV3DeclarationJSON, ...]]
     dimension_names: NotRequired[tuple[str | None, ...]]
 
 

@@ -1493,30 +1493,34 @@ def test_declaration_rejects_unknown_envelope_member() -> None:
     assert [(problem.loc, problem.kind) for problem in problems] == [(("typo",), "unknown_key")]
 
 
-@pytest.mark.parametrize("field", ["codecs", "storage_transformers"])
-def test_every_extension_point_rejects_must_understand_false(field: str) -> None:
-    """No extension point may be declared ignorable.
+def test_canonical_array_metadata_preserves_optional_unknown_extensions() -> None:
+    codec: ZarrV3NamedConfigJSON = {
+        "name": "acme.codec",
+        "configuration": {"a": 1},
+        "must_understand": False,
+    }
+    transformer: ZarrV3NamedConfigJSON = {"name": "acme.cache", "must_understand": False}
+    model = ZarrV3ArrayMetadata.create_default(
+        codecs=("bytes", codec), storage_transformers=(transformer,)
+    )
 
-    Ignoring a codec gives wrong bytes as surely as ignoring a data type
-    gives wrong values, so `must_understand` is a property of the kind of
-    metadata rather than a per-occurrence choice. The spec names only the
-    three required points; this package reads that as an oversight.
-    """
-    doc: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    doc[field] = ({"name": "optional", "must_understand": False},)
-    assert [problem.loc for problem in read_array_metadata_v3(doc).problems] == [
-        (field, 0, "must_understand")
-    ]
+    canonical = model.canonicalize().to_json()
+    assert canonical["codecs"][-1] == codec
+    assert canonical.get("storage_transformers") == (transformer,)
+    assert model != model.replace(storage_transformers=({"name": "acme.cache"},))
 
 
 @pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
-def test_required_extension_points_reject_must_understand_false(field: str) -> None:
-    """Core extension points needed to locate or decode chunks cannot be ignored."""
-    doc: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    doc[field] = {"name": "optional", "must_understand": False}
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems] == [
-        ((field, "must_understand"), "invalid_value")
-    ]
+def test_error_required_extension_points_reject_must_understand_false(field: str) -> None:
+    """Core extension points needed to locate or decode chunks cannot be ignored, whether or not a definition claims the name. The spec does not support `must_understand: false` there."""
+    doc: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    written = doc[field]
+    named = {"name": written} if isinstance(written, str) else dict(written)
+    for declaration in ({"name": "optional"}, named):
+        doc[field] = {**declaration, "must_understand": False}
+        assert [
+            (problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems
+        ] == [((field, "must_understand"), "invalid_value")]
 
 
 def test_v3_codecs_cannot_be_empty() -> None:
