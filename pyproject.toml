@@ -116,12 +116,12 @@ test = [
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "numpydoc==1.11.0",
-    "hypothesis==6.170.36",
+    "hypothesis==6.177.0",
     "pytest-reportlog==1.0.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pytest-benchmark==5.3.1",
     "pytest-codspeed==5.1.0",
-    "uv==0.13.13",
+    "uv==0.13.17",
 ]
 remote-tests = [
     {include-group = "test"},
@@ -145,7 +145,7 @@ docs = [
     "mkdocs-redirects==1.2.3",
     "markdown-exec[ansi]==1.14.1",
     "griffe-inherited-docstrings==1.1.4",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     # Changelog generation
     {include-group = "release"},
     # Optional dependencies to run examples
@@ -159,7 +159,7 @@ dev = [
     {include-group = "remote-tests"},
     {include-group = "docs"},
     "universal-pathlib",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
 ]
 
 [tool.uv]
