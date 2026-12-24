@@ -209,7 +209,42 @@ are the package's own choice. Each rule below says which.
   and one or more URI characters. So the package accepts `"foo:bar"`,
   which the spec lists as an invalid name.
 
-The v3 [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand) permits `"must_understand": false` on codecs, storage transformers, and extra fields. A data type, chunk grid, or chunk key encoding cannot set it to `false`.
+**A codec or a storage transformer may say `must_understand: false`.
+A data type, a chunk grid and a chunk key encoding may not.**
+
+- This rule is the spec's. The
+  [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand)
+  says "An extension object MAY explicitly set `must_understand=False`
+  if implementations can ignore its presence". It also says this "is not
+  supported for the following extension points: data type, chunk grid,
+  and chunk key encoding". The spec does not say how a reader that
+  understands the declaration reads it, or how a writer writes it back.
+  The remaining points are the package's choices.
+- A codec or a storage transformer is read the same way with or without
+  `must_understand: false`. If a definition in the context claims its
+  name, its configuration is checked and its problems are reported. A
+  codec the context claims is read as part of the `codecs` list, and the
+  checks across the list apply to it.
+- The `must_understand` attribute of such a declaration is `False`.
+  `unclaimed_declarations` leaves out an unclaimed declaration with
+  `must_understand: false`. It also leaves out every declaration inside
+  a declaration with `must_understand: false`.
+- Every spelling of the declaration keeps the member, including the one
+  `canonicalize` writes. A reader that does not understand the
+  declaration may ignore it only when the member is present. Two
+  declarations that differ only in this member are not equal. A Zarr v3.0
+  reader does not accept the member in `codecs`.
+- The package does not check that a reader can safely ignore the
+  declaration. The writer of the document is responsible for that.
+- `read_openable_node_metadata_v3` checks the document it is given. It
+  reports an unclaimed declaration at or inside a codec or storage
+  transformer with `must_understand: false`. The caller has to supply a
+  definition for it or leave the optional declaration out. To check a
+  document with a declaration left out, read the revised document. That
+  reading checks its structure, its codec order and its required
+  declarations again.
+- A reader may also skip an unknown extra field that says
+  `must_understand: false`.
 
 **A v3 `regular` chunk grid's chunk lengths must be at least 1**, even
 along a dimension of length 0. A v2 `chunks` length may be 0.

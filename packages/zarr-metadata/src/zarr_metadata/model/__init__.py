@@ -30,9 +30,10 @@ reader returns the problems that the model's constructor raises.
   reading, a group reading, or a `ZarrV3UnknownNodeMetadataReading` or
   `ZarrV2UnknownNodeMetadataReading` when the input is neither an array nor a group.
 - `read_openable_node_metadata_v3` reads as `read_node_metadata_v3` does. It also
-  reports as a problem each unclaimed declaration that a reader must understand. Its
-  reading has no problems exactly when a reader can open the node. There is no v2
-  counterpart.
+  reports as a problem each unclaimed declaration that a reader must understand, and
+  each unclaimed declaration at or inside an optional codec or storage transformer.
+  The caller has to supply a definition for it or leave the optional declaration out,
+  and can pass the revised document to the same function. There is no v2 counterpart.
 
 A reader checks the JSON structure of a document. It reads each declaration through
 the definition that claims its name in the context. In a v3 document the

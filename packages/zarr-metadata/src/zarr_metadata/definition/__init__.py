@@ -71,7 +71,8 @@ message, kind)`. `kind` is one of `invalid_type`, `invalid_value`, `missing_key`
 `read_openable_node_metadata_v3` reports `unclaimed_declaration`. A problem stores
 the content of its message as data. `input` is the value found at `loc`. `ctx` is
 what was expected, when that is more than a type: the bounds `{"ge": 0, "le": 9}`,
-or the values of a closed set.
+or the values of a closed set. For an `unclaimed_declaration` problem it can hold
+`optional_at`, the locations the caller could omit.
 
 A declaration is valid only when it has no problems at all. These problems are
 reported and do not refuse the declaration:

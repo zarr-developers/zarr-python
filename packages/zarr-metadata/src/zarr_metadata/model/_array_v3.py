@@ -477,24 +477,6 @@ def must_understand_subset(
     }
 
 
-def waived_members(values: Mapping[str, object]) -> list[str]:
-    """Return the names of the extra fields that say `"must_understand": false`.
-
-    A reader may ignore such an extra field.
-
-    Parameters
-    ----------
-    values : Mapping of str to object
-        The extra fields as written, keyed by member name.
-
-    Returns
-    -------
-    list of str
-        The member name of each such extra field, in the order of `values`.
-    """
-    return [key for key, value in values.items() if _waived(value)]
-
-
 def _waived(value: object) -> bool:
     """Return whether `value` is an object that says `"must_understand": false`."""
     return is_object(value) and value.get("must_understand") is False
@@ -773,18 +755,17 @@ class ZarrV3ArrayMetadata(Keyed):
 
         A new `dict` on each access, keyed by location in the document. It covers
         declarations at any depth. A codec inside a shard is located inside the shard's
-        configuration. An extra field that says `"must_understand": false` is left out,
-        with every declaration inside it, because a reader may ignore such a member
-        whole.
+        configuration. A codec, a storage transformer or an extra field that says
+        `"must_understand": false` is left out, with every declaration inside it,
+        because a reader may ignore it whole.
 
         The spec requires a reader to refuse a node with a declaration it does not
-        understand. A reader that understands this model's context can therefore open
-        the array when this is empty. The model only reports these declarations.
-        Refusing to open the array is up to the reader.
+        understand, and the context is what the reader understands. The model only
+        reports these declarations. Refusing to open the array is up to the reader.
+        To check a document with such a declaration left out, pass the revised document
+        to `read_openable_node_metadata_v3`.
         """
-        return unclaimed_declarations_of(
-            self._reading.declarations(), waived_members(self._shown[2])
-        )
+        return unclaimed_declarations_of(self._reading.declarations())
 
     @property
     def must_understand_fields(self) -> dict[str, ZarrV3ExtensionField]:

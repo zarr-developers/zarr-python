@@ -2111,8 +2111,9 @@ class UnclaimedDeclaration:
     def must_understand(self) -> bool:
         """Whether a reader must understand the declaration.
 
-        False when a codec, a storage transformer or an extra field says
-        `"must_understand": false`.
+        False for a codec, a storage transformer or an extra field that says
+        `"must_understand": false`. A reader that does not understand the declaration
+        may ignore it, and a model's `unclaimed_declarations` leaves it out.
         """
         return self.read_as._must_understand(self.json)
 

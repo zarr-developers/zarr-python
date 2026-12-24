@@ -448,31 +448,80 @@ def canonical_members(
     return canonical
 
 
-def unclaimed_declarations_of(
-    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
-) -> dict[Loc, UnclaimedDeclaration]:
-    """Return each declaration that nothing in the context claims, by its location.
+@dataclasses.dataclass(frozen=True, slots=True)
+class UnresolvedDeclaration:
+    """An unclaimed declaration and the optional declarations at or above it."""
+
+    loc: Loc
+    declaration: UnclaimedDeclaration
+    optional_at: tuple[Loc, ...]
+    """The locations marked optional, from the outermost declaration down to this one."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class MetadataAssessment:
+    """The problems of a reading and its unclaimed declarations."""
+
+    problems: tuple[ValidationProblem, ...]
+    unresolved: tuple[UnresolvedDeclaration, ...]
+
+
+def assess_metadata(
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+    problems: tuple[ValidationProblem, ...],
+) -> MetadataAssessment:
+    """Return the problems of a reading and its unclaimed declarations.
+
+    Each unclaimed declaration comes with the optional locations at or above it. The
+    caller could leave out the declaration at an optional location, and can check the
+    result by reading the revised document.
 
     Parameters
     ----------
     declarations : Iterable of (Loc, ResolvedDeclaration)
         A reading's declarations, at every depth, with their locations.
-    waived : Iterable of str
-        The names of the extra fields that say `"must_understand": false`. A
-        reader may ignore such a member whole. A declaration at or inside one is
-        left out of the result.
+    problems : tuple of ValidationProblem
+        The problems of the reading.
+
+    Returns
+    -------
+    MetadataAssessment
+        The problems and the unclaimed declarations.
+    """
+    found = tuple(declarations)
+    optional = {loc for loc, declaration in found if not declaration.must_understand}
+    unresolved = tuple(
+        UnresolvedDeclaration(
+            loc,
+            declaration,
+            tuple(loc[:depth] for depth in range(len(loc) + 1) if loc[:depth] in optional),
+        )
+        for loc, declaration in found
+        if isinstance(declaration, UnclaimedDeclaration)
+    )
+    return MetadataAssessment(problems, unresolved)
+
+
+def unclaimed_declarations_of(
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+) -> dict[Loc, UnclaimedDeclaration]:
+    """Return each unclaimed declaration a reader must understand, by its location.
+
+    Parameters
+    ----------
+    declarations : Iterable of (Loc, ResolvedDeclaration)
+        A reading's declarations, at every depth, with their locations.
 
     Returns
     -------
     dict of Loc to UnclaimedDeclaration
-        The unclaimed declarations.
+        The unclaimed declarations that have no optional declaration at or above their
+        location.
     """
-    ignored = frozenset(waived)
     return {
-        loc: declaration
-        for loc, declaration in declarations
-        if isinstance(declaration, UnclaimedDeclaration)
-        and not (len(loc) != 0 and loc[0] in ignored)
+        item.loc: item.declaration
+        for item in assess_metadata(declarations, ()).unresolved
+        if not item.optional_at
     }
 
 

@@ -64,12 +64,12 @@ from zarr_metadata.model._array_v3 import (
     read_array_metadata_v3,
     read_array_v3,
     read_extra_fields_v3,
-    waived_members,
 )
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
     StoreKey,
+    assess_metadata,
     canonical_members,
     check_literal,
     default_document,
@@ -452,20 +452,21 @@ class ZarrV3GroupMetadata(Keyed):
 
         Declarations at any depth are included. An extra field that says
         `"must_understand": false` is left out, with every declaration inside it.
-        A reader may ignore such a member whole.
+        A reader may ignore such a member whole. A codec or a storage transformer
+        that says `"must_understand": false` is left out the same way. An extra field
+        can hold one.
 
-        This answers whether a reader can open the group. The spec requires a
-        reader to refuse a node with a declaration it does not understand, and the
-        context is what the reader understands. The model only reports these
-        declarations. Refusing to open is up to the reader.
+        The spec requires a reader to refuse a node with a declaration it does not
+        understand, and the context is what the reader understands. The model only
+        reports these declarations. Refusing to open is up to the reader. To check a
+        document with such a declaration left out, pass the revised document to
+        `read_openable_node_metadata_v3`.
 
         The declarations of the documents that `consolidated_metadata` lists are
         not included, because the group does not read those documents.
         `consolidated()` reads them.
         """
-        return unclaimed_declarations_of(
-            self._reading.declarations(), waived_members(self._shown[1])
-        )
+        return unclaimed_declarations_of(self._reading.declarations())
 
     def consolidated(self) -> ZarrV3ConsolidatedMetadata | None:
         """Return the model of this group's `consolidated_metadata` member.
@@ -1404,23 +1405,28 @@ def read_node_metadata_v3(
 def read_openable_node_metadata_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
 ) -> ZarrV3NodeMetadataReading:
-    """Read `value`, a v3 `zarr.json`, and report what a reader cannot open.
+    """Read `value`, a v3 `zarr.json`, and report the declarations `context` does not claim.
 
-    `value` is read in `context` as `read_node_metadata_v3` reads it.
+    `value` is read in `context` as `read_node_metadata_v3` reads it, and the problems
+    of that reading are kept.
 
     The spec requires a reader to refuse a node with a declaration it does not
-    understand. Such a declaration is an unknown codec, data type or chunk grid, or an
-    unknown top-level member that does not say `"must_understand": false`.
-    `read_node_metadata_v3` accepts these as `UnclaimedDeclaration`s, to keep the
-    format open. This reader reports each one that nothing in `context` claims as a
-    problem of kind `unclaimed_declaration`, at its location. The reading has no model
-    when any is reported.
+    understand. `read_node_metadata_v3` accepts these as `UnclaimedDeclaration`s, to
+    keep the format open. This reader reports a problem of kind `unclaimed_declaration`
+    at the location of each unclaimed declaration that a reader must understand. It
+    reports another for each unclaimed declaration at or inside a codec or storage
+    transformer that says `"must_understand": false`. The `ctx` of that problem lists
+    the locations of the declarations the caller could leave out, under `optional_at`.
+    An extra field that says `"must_understand": false` is ignored whole, with every
+    declaration in it. A declaration that holds a value that is not JSON must be
+    understood, even when it says `"must_understand": false`. The reading has no model
+    when any problem is reported.
 
-    A member that says `"must_understand": false` is ignored whole, with every
-    declaration in it. The reading then has no problems exactly when a reader that
-    understands `context` can open the node.
+    The caller decides what to leave out. To check the result, pass the revised document
+    to this function. Locations refer to the document passed in.
 
-    The documents a group's `consolidated_metadata` lists are not read.
+    Only metadata is checked. Stored chunks are not read, and neither are the documents
+    a group's `consolidated_metadata` lists.
 
     Parameters
     ----------
@@ -1441,22 +1447,33 @@ def read_openable_node_metadata_v3(
         If `context` is not a `ZarrV3Context`.
     """
     reading = read_node_metadata_v3(value, context=context)
-    # A node reading is only of an array or a group when `value` is an object.
-    if isinstance(reading, ZarrV3UnknownNodeMetadataReading) or not is_object(value):
+    if isinstance(reading, ZarrV3UnknownNodeMetadataReading):
         return reading
-    waived = waived_members({key: value[key] for key in reading.extra_fields})
-    unclaimed = [
-        ValidationProblem(
-            loc,
-            f"nothing in the context claims the {kind_name(declaration.read_as)} {declaration.name!r}, "
-            "which a reader must understand to open the node",
-            "unclaimed_declaration",
+
+    assessment = assess_metadata(reading.declarations(), reading.problems)
+    added: list[ValidationProblem] = []
+    for item in assessment.unresolved:
+        # Keep the existing waiver for optional top-level extra fields.
+        if any(len(loc) == 1 and loc[0] in reading.extra_fields for loc in item.optional_at):
+            continue
+        declaration = item.declaration
+        reason = (
+            ". Supply a definition or metadata with an allowed omission"
+            if item.optional_at
+            else ", which a reader must understand to open the node"
         )
-        for loc, declaration in unclaimed_declarations_of(reading.declarations(), waived).items()
-    ]
-    if len(unclaimed) == 0:
+        added.append(
+            ValidationProblem(
+                item.loc,
+                f"nothing in the context claims the {kind_name(declaration.read_as)} "
+                f"{declaration.name!r}{reason}",
+                "unclaimed_declaration",
+                ctx={"optional_at": item.optional_at} if item.optional_at else {},
+            )
+        )
+    if not added:
         return reading
-    problems = (*reading.problems, *with_input(unclaimed, value))
+    problems = (*assessment.problems, *with_input(added, value))
     return dataclasses.replace(reading, problems=problems, metadata=None)
 
 

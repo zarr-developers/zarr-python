@@ -101,7 +101,7 @@ For each declaration, we do two steps:
 1. **Resolve** the name. We look up the name of the declaration in the context.
 2. **Validate** the configuration. If we found a definition, we check that the configuration of the declaration is valid for it.
 
-What if no definition in the context has the name? This is **not** a problem with the document. The document might be valid, and written by a program with a bigger context than ours. An unknown name tells us something about our context, not about the document. So we don't report it as a problem. We mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only lists the arrays in a hierarchy might accept an unknown codec. A program that decodes chunks cannot, and it can try again with a bigger context.
+What if no definition in the context has the name? This is **not** a problem with the document. The document might be valid, and written by a program with a bigger context than ours. An unknown name tells us something about our context, not about the document. So we don't report it as a problem. We mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only lists the arrays in a hierarchy might accept an unknown codec. A program that decodes chunks cannot, unless the codec says `"must_understand": false` (see the last section of this page). It can try again with a bigger context.
 
 There is one exception. The spec has a [naming rule](https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst#L1571-L1607) for registered names. A name that breaks that rule and is not a URI, such as `"MyCodec"`, is reported as a problem in every context.
 
@@ -175,7 +175,7 @@ A codec is unknown when the current context has no definition for it. If the pip
 
 This procedure yields one of two values:
 
-1. A Zarr metadata object where every known declaration is valid on its own and consistent with every other known declaration. If no declaration is unknown, this is the metadata that a program can use to decode chunks. If some declaration is unknown, the program needs a context that knows it before it can decode chunks.
+1. A Zarr metadata object where every known declaration is valid on its own and consistent with every other known declaration. If no declaration is unknown, this is the metadata that a program can use to decode chunks. If some declaration is unknown, the program needs a context that knows it before it can decode chunks. The next section describes the exception, a declaration with `"must_understand": false`.
 2. A list of localized consistency problems, such as "`/chunk_grid/configuration/chunk_shape`: expected one chunk length per dimension of `shape`".
 
 ## How `zarr-metadata` implements these stages
@@ -243,16 +243,11 @@ for problem in problems:
 # ('configuration', 'level') invalid_value
 ```
 
-A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem. It is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out an extra field that says `"must_understand": false`, with everything in it, because a reader may ignore it.
+A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem. It is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration it must understand is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with everything in it, because a reader may ignore it. An empty `unclaimed_declarations` does not guarantee that a reader can decode the chunks. A reader that ignores a codec decodes with the remaining codecs, and those may not form a valid pipeline.
 
-The metadata reader accepts `"must_understand": false` on v3 codecs and storage transformers. It preserves the flag when writing metadata back.
+`read_openable_node_metadata_v3` checks the metadata a reader plans to use. It reports the problems that `read_node_metadata_v3` reports. It adds an `unclaimed_declaration` problem for each unclaimed declaration that a reader must understand. It adds another for each unclaimed declaration at or inside a codec or storage transformer that says `"must_understand": false`. The `ctx` of that second problem has `optional_at`, the locations of the declarations the caller could leave out. An extra field that says `"must_understand": false` is skipped with everything in it.
 
-To report each unclaimed declaration that a reader must understand as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
-
-1. the problems of `read_node_metadata_v3`,
-2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims.
-
-So its reading has no problems exactly when a reader that understands the context can open the node:
+A caller that leaves an optional declaration out passes the revised document to the same reader, which checks it in full. For example, a document without its only possible array → bytes codec has an invalid pipeline. The reader checks only the metadata, in the given context. It cannot tell whether a program can decode the stored chunks.
 
 ```python test="true" session="parsing-validation"
 from zarr_metadata.model import read_openable_node_metadata_v3
