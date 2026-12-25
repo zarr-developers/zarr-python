@@ -2758,3 +2758,12 @@ async def test_create_array_huge_chunk_count() -> None:
     arr = await create_array(store={}, shape=(2**62,), chunks=(1,), dtype="int32")
     assert arr.shape == (2**62,)
     assert arr.chunks == (1,)
+
+
+def test_scalar_indexing_returns_scalar() -> None:
+    import numpy as np
+
+    z = zarr.array(np.arange(5))
+    assert type(z[0]) is np.int64
+    z2 = zarr.array(np.arange(100).reshape(10, 10))
+    assert type(z2[1, 2]) is np.int64

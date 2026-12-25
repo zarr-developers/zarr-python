@@ -109,6 +109,7 @@ from zarr.core.indexing import (
     is_pure_fancy_indexing,
     is_pure_orthogonal_indexing,
     is_scalar,
+    is_scalar_indexing,
     pop_fields,
 )
 from zarr.core.metadata import (
@@ -2627,7 +2628,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Retrieve a single item:
 
             >>> z[5]
-            array(5, dtype=uint16)
+            np.uint16(5)
 
         Retrieve a region via slicing:
 
@@ -2661,7 +2662,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Retrieve an item:
 
             >>> z[2, 2]
-            array(22, dtype=uint16)
+            np.uint16(22)
 
         Retrieve a region via slicing:
 
@@ -2742,11 +2743,20 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         fields, pure_selection = pop_fields(selection)
         if is_pure_fancy_indexing(pure_selection, self.ndim):
-            return self.vindex[cast("CoordinateSelection | MaskSelection", selection)]
+            result = self.vindex[cast("CoordinateSelection | MaskSelection", selection)]
         elif is_pure_orthogonal_indexing(pure_selection, self.ndim):
-            return self.get_orthogonal_selection(pure_selection, fields=fields)
+            result = self.get_orthogonal_selection(pure_selection, fields=fields)
         else:
-            return self.get_basic_selection(cast("BasicSelection", pure_selection), fields=fields)
+            result = self.get_basic_selection(cast("BasicSelection", pure_selection), fields=fields)
+
+        # scalar indexing returns a numpy scalar rather than a 0-d array
+        if (
+            isinstance(result, np.ndarray)
+            and result.ndim == 0
+            and is_scalar_indexing(pure_selection, self.ndim)
+        ):
+            return result[()]
+        return result
 
     def __setitem__(self, selection: Selection, value: npt.ArrayLike) -> None:
         """Modify data for an item or region of the array.
