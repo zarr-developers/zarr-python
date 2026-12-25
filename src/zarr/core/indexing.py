@@ -329,6 +329,21 @@ def is_pure_orthogonal_indexing(selection: Selection, ndim: int) -> TypeGuard[Or
     )
 
 
+def is_scalar_indexing(selection: Any, ndim: int) -> bool:
+    """Return True if selection indexes every dimension by an integer."""
+    if isinstance(selection, bool):
+        return False
+    if isinstance(selection, numbers.Integral):
+        return ndim == 1
+    if isinstance(selection, tuple):
+        if len(selection) != ndim:
+            return False
+        return all(
+            isinstance(x, numbers.Integral) and not isinstance(x, bool) for x in selection
+        )
+    return False
+
+
 def normalize_integer_selection(dim_sel: int, dim_len: int) -> int:
     # normalize type to int
     dim_sel = int(dim_sel)
