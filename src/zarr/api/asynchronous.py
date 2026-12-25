@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
     from zarr.abc.codec import Codec
     from zarr.abc.numcodec import Numcodec
+    from zarr.core.array import ShardsLike
     from zarr.core.buffer import NDArrayLikeOrScalar
     from zarr.core.chunk_key_encodings import ChunkKeyEncoding
     from zarr.core.metadata.v2 import CompressorLikev2
@@ -929,6 +930,7 @@ async def create(
     attributes: dict[str, JSON] | None = None,
     # v3 only
     chunk_shape: ChunksLike | None = None,
+    shards: ShardsLike | None = None,
     chunk_key_encoding: (
         ChunkKeyEncoding
         | tuple[Literal["default"], Literal[".", "/"]]
@@ -1032,6 +1034,9 @@ async def create(
     chunk_shape : ChunksLike, optional
         The shape of the Array's chunks (default is None).
         Zarr format 3 only. Zarr format 2 arrays should use `chunks` instead.
+    shards : ShardsLike, optional
+        The shape of the Array's shards (default is None, which means no sharding).
+        Zarr format 3 only.
     chunk_key_encoding : ChunkKeyEncoding, optional
         A specification of how the chunk keys are represented in storage.
         Zarr format 3 only. Zarr format 2 arrays should use `dimension_separator` instead.
@@ -1138,6 +1143,7 @@ async def create(
         order=order,
         zarr_format=zarr_format,
         chunk_shape=chunk_shape,
+        shards=shards,
         chunk_key_encoding=chunk_key_encoding,
         codecs=codecs,
         dimension_names=dimension_names,
