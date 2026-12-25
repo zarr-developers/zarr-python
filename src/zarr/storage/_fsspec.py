@@ -4,7 +4,6 @@ import posixpath
 import warnings
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from packaging.version import parse as parse_version
 
@@ -249,6 +248,8 @@ class FsspecStore(Store):
             # before fsspec==2024.3.1
             from fsspec.core import url_to_fs
 
+        from fsspec.implementations.local import LocalFileSystem
+
         opts = storage_options or {}
         opts = {"asynchronous": True, **opts}
 
@@ -256,9 +257,8 @@ class FsspecStore(Store):
         if (
             not read_only
             and path
-            and urlparse(url).scheme in ("", "file", "local")
-            and not opts.get("auto_mkdir")
-            and not getattr(fs, "auto_mkdir", False)
+            and isinstance(fs, LocalFileSystem)
+            and not fs.auto_mkdir
             and not fs.exists(path)
         ):
             # The local filesystem does not create directories on write
