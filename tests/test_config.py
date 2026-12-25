@@ -25,7 +25,12 @@ from zarr.core.buffer.core import Buffer
 from zarr.core.codec_pipeline import BatchedCodecPipeline
 from zarr.core.config import BadConfigError, config
 from zarr.core.indexing import SelectorTuple
-from zarr.errors import ChunkNotFoundError, UnknownCodecError, ZarrUserWarning
+from zarr.errors import (
+    ChunkNotFoundError,
+    UnknownCodecError,
+    ZarrDeprecationWarning,
+    ZarrUserWarning,
+)
 from zarr.registry import (
     fully_qualified_name,
     get_buffer_class,
@@ -488,3 +493,11 @@ def test_deprecated_config(key: str) -> None:
     ):
         with zarr.config.set({key: "foo"}):
             pass
+
+
+def test_enable_gpu_deprecated() -> None:
+    with pytest.warns(ZarrDeprecationWarning, match=r"enable_gpu\(\) is deprecated"):
+        ctx = zarr.config.enable_gpu()
+    with ctx:
+        assert zarr.config.get("buffer") == "zarr.buffer.gpu.Buffer"
+        assert zarr.config.get("ndbuffer") == "zarr.buffer.gpu.NDBuffer"

@@ -29,6 +29,7 @@ For more information, see the Donfig documentation at https://github.com/pytroll
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from donfig import Config as DConfig
@@ -64,7 +65,21 @@ class Config(DConfig):  # type: ignore[misc]
     def enable_gpu(self) -> ConfigSet:
         """
         Configure Zarr to use GPUs where possible.
+
+        .. deprecated::
+            ``enable_gpu`` is deprecated and will be removed in a future release.
+            Declare GPU buffer/compute resources explicitly when creating or
+            opening arrays instead of mutating global configuration.
         """
+        from zarr.errors import ZarrDeprecationWarning
+
+        warnings.warn(
+            "zarr.config.enable_gpu() is deprecated and will be removed in a "
+            "future release. Declare GPU resources explicitly when creating or "
+            "opening arrays instead of mutating global configuration.",
+            ZarrDeprecationWarning,
+            stacklevel=2,
+        )
         return self.set(
             {"buffer": "zarr.buffer.gpu.Buffer", "ndbuffer": "zarr.buffer.gpu.NDBuffer"}
         )
