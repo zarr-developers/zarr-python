@@ -99,3 +99,11 @@ def test_data_type_validation_error_deprecated_import(module_name: str) -> None:
         cls = module.DataTypeValidationError
 
     assert cls is DataTypeValidationError
+
+
+def test_node_not_found_error_is_key_error() -> None:
+    """NodeNotFoundError subclasses should also be KeyError (issue 2821)."""
+    assert issubclass(GroupNotFoundError, KeyError)
+    assert issubclass(ArrayNotFoundError, KeyError)
+    err = GroupNotFoundError("store", "path")
+    assert isinstance(err, KeyError)
