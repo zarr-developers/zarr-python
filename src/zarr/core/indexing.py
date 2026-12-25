@@ -338,9 +338,7 @@ def is_scalar_indexing(selection: Any, ndim: int) -> bool:
     if isinstance(selection, tuple):
         if len(selection) != ndim:
             return False
-        return all(
-            isinstance(x, numbers.Integral) and not isinstance(x, bool) for x in selection
-        )
+        return all(isinstance(x, numbers.Integral) and not isinstance(x, bool) for x in selection)
     return False
 
 
