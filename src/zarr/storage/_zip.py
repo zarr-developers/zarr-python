@@ -72,6 +72,33 @@ class _RawReaderAdapter(io.RawIOBase):
         return n
 
 
+def _retain_last_entries(zf: zipfile.ZipFile) -> None:
+    """Drop all but the last entry for each name from ``zf``'s file list.
+
+    ``zipfile`` appends a new entry every time a name is written, even if that
+    name is already in the archive, and warns about the duplicate. The data
+    for superseded entries stays in the file (a zip archive cannot reclaim it
+    without a rewrite), but the central directory written on close is built
+    from this list, so keeping only the last entry per name makes readers see
+    exactly one, current, entry for each name.
+    """
+    seen: set[str] = set()
+    kept: list[zipfile.ZipInfo] = []
+    for info in reversed(zf.filelist):
+        if info.filename in seen:
+            continue
+        seen.add(info.filename)
+        kept.append(info)
+    if len(kept) != len(zf.filelist):
+        kept.reverse()
+        zf.filelist[:] = kept
+        # zipfile only rewrites the central directory on close when the
+        # archive was modified; dropping entries is such a modification, and
+        # without this an archive opened for appending would keep its
+        # duplicate entries on disk.
+        zf._didModify = True
+
+
 def _is_unfinished_archive(path: Path) -> bool:
     """Whether the file at `path` exists but is not a zip archive."""
     try:
@@ -291,6 +318,9 @@ class ZipStore(Store):
             if not self._is_open:
                 return
             try:
+                # an archive opened for appending may already contain
+                # duplicate entries; keep only the last one for each name
+                _retain_last_entries(self._zf)
                 self._zf.close()
             except BaseException:
                 self._close_failed = True
@@ -393,7 +423,15 @@ class ZipStore(Store):
             keyinfo.external_attr |= 0x10  # MS-DOS directory flag
         else:
             keyinfo.external_attr = 0o644 << 16  # ?rw-r--r--
-        self._zipfile().writestr(keyinfo, value.to_bytes())
+        zf = self._zipfile()
+        if key in zf.NameToInfo:
+            # Writing a name that is already in the archive appends a second
+            # entry for it and warns about the duplicate. Drop the superseded
+            # entry first, so the archive keeps a single entry for the name,
+            # holding the value written here.
+            zf.filelist[:] = [info for info in zf.filelist if info.filename != key]
+            del zf.NameToInfo[key]
+        zf.writestr(keyinfo, value.to_bytes())
 
     async def set(self, key: str, value: Buffer) -> None:
         # docstring inherited
