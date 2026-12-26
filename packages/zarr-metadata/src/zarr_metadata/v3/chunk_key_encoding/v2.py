@@ -1,14 +1,11 @@
-"""
-v2-compatibility chunk key encoding (Zarr v3 core spec).
+"""The v2-compatibility chunk key encoding, from the Zarr v3 core spec.
 
-Intended only to allow existing v2 arrays to be converted to v3 without
-having to rename chunks. Not recommended for new arrays.
+It exists to let v2 arrays be converted to v3 without renaming chunks. It is not
+recommended for new arrays.
 
-Naming note: these are Zarr **v3** types. The leading `V2` in
-`V2ChunkKeyEncodingMetadata` (and friends) is the encoding's registered
-*entity name* (`"v2"`), not the format-version marker that `ZarrV2...`
-names carry — this package's version-prefixed names always spell it
-`ZarrV2` / `ZarrV3`.
+These are Zarr v3 types. The leading `V2` in `V2ChunkKeyEncodingMetadata` and its
+siblings is the encoding's name, `"v2"`. It is not a format version. Names that
+carry a format version begin `ZarrV2` or `ZarrV3`.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#chunk-key-encoding
 """
@@ -33,9 +30,12 @@ V2_CHUNK_KEY_ENCODING: Final = ChunkKeyEncodingDefinition(
     configuration=V2ChunkKeyEncodingConfiguration,
     canonical=without_defaults(separator=V2_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR),
 )
-"""The `v2` chunk key encoding. The type of `separator` already restricts its values, so the encoding has no rules of its own.
+"""The definition of the `v2` chunk key encoding.
 
-A `separator` of `.` and an absent `separator` describe the same
+The type of `separator` restricts its values. The definition has no rules of its
+own.
+
+Canonical form omits a `separator` of `.`. An absent `separator` describes the same
 encoding: "If not specified, `separator` defaults to `.`"
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/v2/index.rst#L27-L29).
 """

@@ -1,13 +1,15 @@
-"""What draws one definition's configurations: a record for each kind of definition.
+"""Records that draw the configurations of one definition, one class per kind.
 
-Each record holds what its kind's configurations depend on, the way
-each kind of definition does: a data type's fill values depend on its
-configuration, a chunk grid's on the shape of the array, a codec's on
-the chunk it is handed. A chunk key encoding's depend on nothing.
+Each record holds functions that take what the configurations of its kind depend on:
 
-Every function a record holds is also handed `Strategies`, every
-definition's strategy: a configuration that holds other declarations --
-a struct's field types, a shard's codecs -- draws them from it.
+- A data type's fill values depend on its configuration.
+- A chunk grid's configurations depend on the shape of the array.
+- A codec's configurations depend on the chunk it is handed.
+- A chunk key encoding's configurations depend on nothing.
+
+Every function a record holds also takes `Strategies`, the strategy of every
+definition. A configuration that nests declarations draws them from it. Examples are
+a struct's field types and a shard's codecs.
 """
 
 from __future__ import annotations
@@ -35,116 +37,199 @@ if TYPE_CHECKING:
     from zarr_metadata.definition._definition import Definition
 
 Spellings = Literal["all", "canonical"]
-"""How declarations are written: every spelling the spec allows, or only the simplest.
+"""The spellings a declaration is drawn in: all the spec allows, or the canonical one.
 
-`"all"` draws each envelope the spec gives a declaration -- a bare name, an
-object without a configuration, an empty configuration, a
-`must_understand` of `true` -- and configurations that say what a
-simpler one says, as a `blosc` `typesize` under `noshuffle` does.
-`"canonical"` draws each in the spelling `canonicalize` gives it, which
-is what a writer that writes the fewest words writes.
+- `"all"` draws every envelope the spec gives a declaration: a bare name, an object
+  without a `configuration`, an object with an empty `configuration`, and an object
+  with a `must_understand` of `true`. It also draws configuration members that change
+  nothing, such as a `blosc` `typesize` with `noshuffle`.
+- `"canonical"` draws only the spelling `canonicalize` returns.
 """
 
 Configurations: TypeAlias = "SearchStrategy[Mapping[str, JSONValue]]"
-"""Configurations of one definition, each the mapping every configuration is."""
+"""A Hypothesis strategy that draws configurations of one definition.
+
+Each configuration is a mapping of member name to JSON value.
+"""
 
 NOTHING_KNOWN: Final = Chunk()
-"""A chunk nothing is known of, which every codec takes."""
+"""A chunk with nothing known about it. Every codec takes it."""
 
 MAX_RANK: Final = 5
-"""The most axes drawn where the number of axes is not known."""
+"""The largest number of axes drawn when the number of axes is not known."""
 
 CHARACTERS: Final = st.characters(exclude_categories=("Cs",))
-"""Characters a JSON document can hold: no lone surrogate, which is no Unicode scalar value."""
+"""A strategy for the characters a JSON document can hold.
+
+Lone surrogates are excluded. They are not Unicode scalar values.
+"""
 
 EMPTY_CONFIGURATIONS: Final = st.builds(EmptyConfiguration)
-"""A fresh empty configuration for each draw, so a test that changes one changes no other."""
+"""A strategy that draws a new empty configuration each time.
+
+A test that changes one drawn configuration changes no other.
+"""
 
 
 class DefinitionStrategy(ABC):
-    """How to draw the configurations of one kind of definition."""
+    """Base class of the records that draw configurations of one kind of definition."""
 
     __slots__ = ()
 
     kind: ClassVar[type[Definition[Any]]]
-    """The kind of definition whose configurations it draws."""
+    """The kind of definition whose configurations the strategy draws."""
 
     @abstractmethod
     def unconstrained(self, strategies: Strategies) -> Configurations:
-        """Configurations when nothing is known of what they depend on: what the definition's rules accept."""
+        """Return the configurations drawn when nothing is known of what they depend on.
+
+        They are the configurations the definition's rules accept.
+
+        Parameters
+        ----------
+        strategies : Strategies
+            The strategy of every definition in use. A configuration that nests
+            declarations of other definitions draws them from it.
+
+        Returns
+        -------
+        Configurations
+            A Hypothesis strategy for the configurations.
+        """
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class DataTypeStrategy(DefinitionStrategy):
-    """How to draw a data type's configurations, and the fill values an array of one takes."""
+    """The functions that draw a data type's configurations and its fill values."""
 
     kind: ClassVar[type[Definition[Any]]] = DataTypeDefinition
-    """The kind of definition it draws configurations of: a data type."""
+    """The kind of definition whose configurations the strategy draws: a data type."""
 
     configurations: Callable[[Strategies], Configurations]
-    """Configurations its definition accepts."""
+    """A function that returns a strategy for the configurations the definition accepts.
+
+    It is called with the strategies in use.
+    """
     fill_values: Callable[[Mapping[str, JSONValue], Strategies], SearchStrategy[JSONValue]]
-    """Fill values of the data type a configuration describes."""
+    """A function that returns a strategy for the fill values of one data type.
+
+    It is called with a configuration of the data type and the strategies in use.
+    """
 
     def unconstrained(self, strategies: Strategies) -> Configurations:
-        """Configurations when nothing is known of what they depend on: what the definition's rules accept."""
+        """Return the configurations the data type's rules accept.
+
+        Parameters
+        ----------
+        strategies : Strategies
+            The strategy of every definition in use, passed to `configurations`.
+
+        Returns
+        -------
+        Configurations
+            The strategy `configurations` returns.
+        """
         return self.configurations(strategies)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ChunkGridStrategy(DefinitionStrategy):
-    """How to draw a chunk grid's configurations over an array of a shape."""
+    """The function that draws a chunk grid's configurations for an array shape."""
 
     kind: ClassVar[type[Definition[Any]]] = ChunkGridDefinition
-    """The kind of definition it draws configurations of: a chunk grid."""
+    """The kind of definition whose configurations the strategy draws: a chunk grid."""
 
     configurations: Callable[[tuple[int, ...] | None, Strategies], Configurations]
-    """Configurations of grids that fit an array of the shape.
+    """A function that returns a strategy for the configurations that fit a shape.
 
-    Handed None, no shape is known, and what is drawn is what the grid's
-    rules accept, whatever shape it is put over.
+    It is called with the shape of the array and the strategies in use. A shape of None
+    means that no shape is known. The strategy then draws the configurations the grid's
+    rules accept, without regard to a shape.
     """
 
     def unconstrained(self, strategies: Strategies) -> Configurations:
-        """Configurations when nothing is known of what they depend on: what the definition's rules accept."""
+        """Return the configurations the grid's rules accept when no shape is known.
+
+        Parameters
+        ----------
+        strategies : Strategies
+            The strategy of every definition in use, passed to `configurations`.
+
+        Returns
+        -------
+        Configurations
+            The strategy `configurations` returns for a shape of None.
+        """
         return self.configurations(None, strategies)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ChunkKeyEncodingStrategy(DefinitionStrategy):
-    """How to draw a chunk key encoding's configurations."""
+    """The function that draws a chunk key encoding's configurations."""
 
     kind: ClassVar[type[Definition[Any]]] = ChunkKeyEncodingDefinition
-    """The kind of definition it draws configurations of: a chunk key encoding."""
+    """The kind of definition whose configurations it draws: a chunk key encoding."""
 
     configurations: Callable[[Strategies], Configurations]
-    """Configurations its definition accepts."""
+    """A function that returns a strategy for the configurations the definition accepts.
+
+    It is called with the strategies in use.
+    """
 
     def unconstrained(self, strategies: Strategies) -> Configurations:
-        """Configurations when nothing is known of what they depend on: what the definition's rules accept."""
+        """Return the configurations the chunk key encoding's rules accept.
+
+        Parameters
+        ----------
+        strategies : Strategies
+            The strategy of every definition in use, passed to `configurations`.
+
+        Returns
+        -------
+        Configurations
+            The strategy `configurations` returns.
+        """
         return self.configurations(strategies)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class CodecStrategy(DefinitionStrategy):
-    """How to draw a codec's configurations, handed a chunk.
+    """The function that draws a codec's configurations for the chunk it is handed.
 
-    Every codec takes `Chunk()`, a chunk nothing is known of, so a
-    strategy that draws nothing for it is refused when it is asked to.
+    `configurations` must not return None for `Chunk()`, a chunk with nothing known
+    about it. Every codec takes that chunk. `unconstrained` raises `ValueError` if it
+    does.
     """
 
     kind: ClassVar[type[Definition[Any]]] = CodecDefinition
-    """The kind of definition it draws configurations of: a codec."""
+    """The kind of definition whose configurations the strategy draws: a codec."""
 
     configurations: Callable[[Chunk, Strategies], Configurations | None]
-    """Configurations of the codec handed the chunk; None when no configuration takes it.
+    """A function that returns a strategy for the configurations that take a chunk.
 
-    A `bytes` codec handed a `string` chunk is None, since the spec gives
-    that data type a codec of its own.
+    It is called with the chunk and the strategies in use. It returns None when no
+    configuration of the codec takes the chunk. A `bytes` codec handed a `string` chunk
+    returns None, because the spec gives that data type a codec of its own.
     """
 
     def unconstrained(self, strategies: Strategies) -> Configurations:
-        """Configurations when nothing is known of what they depend on: what the definition's rules accept."""
+        """Return the configurations the codec's rules accept when no chunk is known.
+
+        Parameters
+        ----------
+        strategies : Strategies
+            The strategy of every definition in use, passed to `configurations`.
+
+        Returns
+        -------
+        Configurations
+            The strategy `configurations` returns for `NOTHING_KNOWN`.
+
+        Raises
+        ------
+        ValueError
+            If `configurations` returns None for `NOTHING_KNOWN`.
+        """
         found = self.configurations(NOTHING_KNOWN, strategies)
         if found is None:
             msg = "a codec strategy draws configurations for Chunk(), a chunk nothing is known of; got None"
@@ -153,11 +238,20 @@ class CodecStrategy(DefinitionStrategy):
 
 
 Strategies: TypeAlias = Mapping[Any, DefinitionStrategy]
-"""How to draw each definition's configurations, by the definition.
+"""A mapping from each definition to the strategy that draws its configurations.
 
-The key is `Any`, not `Definition[Any]`: a mapping's key type is
-invariant, so `{MY_CODEC: CodecStrategy(...)}`, a mapping keyed by a
-`CodecDefinition`, would not be a `Mapping[Definition[Any], ...]`.
+Each key is a Zarr v3 definition. Each value is a `DefinitionStrategy` of the kind of
+its key. A strategy of the wrong kind for its key raises `TypeError` when it is looked
+up.
+
+Together the keys form the context that drawn declarations and documents are read in.
+Only the definitions in that context are drawn. Of two keys with one name, the later
+one is in the context. A key of a kind that `ZarrV3Context` has no slot for, such as a
+v2 codec, raises `TypeError` when the context is built.
+
+The key type is `Any`, not `Definition[Any]`. The key type of a mapping is invariant.
+`{MY_CODEC: CodecStrategy(...)}` is keyed by a `CodecDefinition` and would not be a
+`Mapping[Definition[Any], ...]`.
 """
 
 __all__ = [

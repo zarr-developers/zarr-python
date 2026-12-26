@@ -1,9 +1,8 @@
-"""Zarr v2 consolidated metadata (`.zmetadata` file).
+"""Zarr v2 consolidated metadata types, for the `.zmetadata` document.
 
-This module models the de-facto `.zmetadata` file used by the reference
-Python implementation of Zarr v2. **This is NOT a spec artifact.** There
-is no Zarr v2 specification that defines `.zmetadata`; it is a
-canonical-implementation convention.
+`.zmetadata` gathers the metadata documents of a hierarchy into one document. It is a
+convention of the reference Python implementation of Zarr v2. The Zarr v2 spec does
+not define it.
 """
 
 from collections.abc import Mapping
@@ -17,40 +16,40 @@ from zarr_metadata.v2.group import ZarrV2ZGroupJSON
 
 
 class ZarrV2ConsolidatedMetadataJSON(TypedDict):
-    """
-    `.zmetadata` file contents.
+    """The `.zmetadata` document of a v2 hierarchy.
 
-    The `metadata` map uses flat path keys (`"foo/bar/.zarray"`,
-    `"foo/.zattrs"`, etc.) pointing to the JSON contents of the file at
-    that path. The keys include the filename suffix, not just the node
-    path; the value's shape is determined by which file the key points at:
+    `metadata` maps each store key, such as `"foo/bar/.zarray"` or `"foo/.zattrs"`, to
+    the document stored at that key. A key is the node's path followed by the name of
+    the document. The name gives the type of the value:
 
     - `<path>/.zarray` -> `ZarrV2ZArrayJSON`
     - `<path>/.zgroup` -> `ZarrV2ZGroupJSON`
     - `<path>/.zattrs` -> `ZarrV2ZAttrsJSON`
 
-    The TypedDict cannot discriminate the value shape on the key suffix
-    at the type level; consumers should narrow at runtime by inspecting
-    `key.endswith(".zarray")` etc.
+    The type does not tie the type of a value to its key. Check the end of the key at
+    runtime to narrow the value.
+
+    The document has exactly these two members. The type is not declared closed, but
+    `read_consolidated_metadata_v2` reports any other member as a problem.
     """
 
     zarr_consolidated_format: Literal[1]
     """The version of the consolidated metadata format, `1`."""
     metadata: Mapping[str, ZarrV2ZArrayJSON | ZarrV2ZGroupJSON | ZarrV2ZAttrsJSON]
-    """The content of each metadata file in the hierarchy, by its store key.
+    """The content of each metadata document in the hierarchy, by its store key.
 
-    See the class docstring for the shape each key's value takes.
+    `ZarrV2ConsolidatedMetadataJSON` states the type of the value at each key.
     """
 
 
 ZarrV2ConsolidatedMetadataStoreKey = Literal[".zmetadata"]
-"""Literal type of the store key holding a v2 hierarchy's consolidated metadata."""
+"""Literal type of the store key of a v2 hierarchy's `.zmetadata` document."""
 
 ZARR_V2_CONSOLIDATED_METADATA_STORE_KEY: Final[ZarrV2ConsolidatedMetadataStoreKey] = ".zmetadata"
-"""The store key a v2 hierarchy's consolidated metadata is persisted under.
+"""The store key of a v2 hierarchy's `.zmetadata` document, relative to its root.
 
-Like the document it names, this is a reference-implementation convention
-rather than a spec artifact; see the module docstring.
+The key is a convention of the reference Python implementation of Zarr v2. The v2
+spec does not define it.
 """
 
 

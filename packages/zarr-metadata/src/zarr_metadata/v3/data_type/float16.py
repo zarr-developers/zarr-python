@@ -1,5 +1,4 @@
-"""
-Zarr v3 `float16` data type.
+"""Zarr v3 `float16` data type.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 """
@@ -33,10 +32,22 @@ _HEX_FLOAT16_RE: Final = re.compile(r"^0x[0-9a-fA-F]{4}$")
 
 
 def hex_float16(value: str) -> HexFloat16:
-    """Validate `value` as a HexFloat16 and brand it.
+    """Return `value` typed as `HexFloat16`, after checking it.
 
-    Raises ValueError if `value` is not exactly `0x` followed by 4 hex
-    digits.
+    Parameters
+    ----------
+    value : str
+        A hex string. Digits of either case are accepted.
+
+    Returns
+    -------
+    HexFloat16
+        `value` itself.
+
+    Raises
+    ------
+    ValueError
+        If `value` is not exactly `0x` followed by 4 hex digits.
     """
     if not _HEX_FLOAT16_RE.fullmatch(value):
         raise ValueError(f"Expected '0x' followed by 4 hex digits, got {value!r}")
@@ -54,7 +65,11 @@ FLOAT16_DATA_TYPE: Final = DataTypeDefinition(
     storage=multi_byte,
     number_class="floating_point",
 )
-"""The `float16` data type. It is written as a bare name and has no configuration. Its fill value is a number, a named value or a hex string."""
+"""The `float16` data type.
+
+It has no configuration. Its fill value is a number, one of `"NaN"`, `"Infinity"` and
+`"-Infinity"`, or `0x` followed by 4 hex digits. It defaults to 0.0.
+"""
 
 
 __all__ = [

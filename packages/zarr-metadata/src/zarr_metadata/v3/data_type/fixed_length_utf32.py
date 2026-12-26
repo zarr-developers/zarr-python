@@ -1,7 +1,7 @@
-"""
-Zarr `fixed_length_utf32` data type (fixed-length UTF-32 strings, zarr-extensions).
+"""Zarr `fixed_length_utf32` data type (fixed-length UTF-32 strings, zarr-extensions).
 
-See https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md
+See
+https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md
 """
 
 from collections.abc import Iterator
@@ -24,15 +24,16 @@ _CODE_POINT_BYTES: Final = 4
 def _fill_value_rules(
     configuration: FixedLengthUtf32Configuration, nested: Nested, value: FixedLengthUtf32FillValue
 ) -> Iterator[ValidationProblem]:
-    """Check that the fill value fits: "a JSON string of at most `length_bytes / 4` code points" (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L124-L126).
+    """Check that the fill value has at most `length_bytes / 4` code points.
 
-    Trailing `U+0000` code points count, although `_fill_value_canonical`
-    removes them: a string "with more than `length_bytes / 4` code points
-    is invalid and MUST be rejected"
+    The fill value is "a JSON string of at most `length_bytes / 4` code points"
+    (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L124-L126).
+    Trailing `U+0000` code points count, although `_fill_value_canonical` removes them.
+    A string "with more than `length_bytes / 4` code points is invalid and MUST be
+    rejected"
     (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L112-L113).
-    `null_terminated_bytes`, which no specification defines, follows
-    zarr-python instead, which drops trailing null bytes before it checks
-    the size.
+    `null_terminated_bytes` differs. No specification defines it, and it follows
+    zarr-python. zarr-python drops trailing null bytes before it checks the size.
     """
     capacity = configuration["length_bytes"] // _CODE_POINT_BYTES
     if len(value) > capacity:
@@ -48,11 +49,11 @@ def _fill_value_canonical(
 ) -> str:
     """Return the string without its trailing `U+0000` code points.
 
-    A shorter string "decodes to the scalar whose remaining code points are
-    `U+0000` padding", and a scalar is encoded "with any trailing `U+0000`
-    padding code points removed"
-    (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L107-L116),
-    so `"a"` and `"a\\u0000"` are the same value.
+    A shorter string "decodes to the scalar whose remaining code points are `U+0000`
+    padding". A scalar is encoded "with any trailing `U+0000` padding code points
+    removed"
+    (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L107-L116).
+    `"a"` and `"a\\u0000"` are therefore the same value.
     """
     return value.rstrip("\x00")
 
@@ -67,11 +68,14 @@ FIXED_LENGTH_UTF32_DATA_TYPE: Final = DataTypeDefinition(
     storage=multi_byte,
     number_class="non_numeric",
 )
-"""The `fixed_length_utf32` data type: NumPy's `<U` / `>U`.
+"""The `fixed_length_utf32` data type, for NumPy's `<U` and `>U` strings.
 
-Each code point is a 4-byte UTF-32 code unit, so the `bytes` codec "MUST
-be configured with an explicit `endian` setting"
+Each code point is a 4-byte UTF-32 code unit. The `bytes` codec therefore "MUST be
+configured with an explicit `endian` setting"
 (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L100-L103).
+
+The fill value is a string of at most `length_bytes / 4` code points. It defaults to
+`""`. Its canonical form drops trailing `U+0000` code points.
 """
 
 

@@ -1,13 +1,13 @@
-"""Private input types used only to generate accurate Pydantic JSON schemas.
+"""Private input types from which pydantic generates the JSON schemas of documents.
 
-These repeat the document TypedDicts in a stricter form: extension names
-match the spec's pattern, and `must_understand` is `true` at an extension
-point. They exist because pydantic builds a
-schema from Python types and cannot embed a JSON Schema that has its own
-`$defs`, such as the ones `zarr_metadata.json_schema` writes; the v3
-document schemas are recursive, so they cannot be inlined either.
-`test_the_pydantic_schema_agrees_with_the_package_schema` checks that the
-two schemas accept the same documents.
+These repeat the document TypedDicts in a stricter form. Extension names match the
+spec's pattern. `must_understand` is `true` at an extension point.
+
+pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
+own `$defs`, such as the ones `zarr_metadata.json_schema` writes. The v3 document
+schemas are recursive and cannot be inlined either.
+`test_the_pydantic_schema_agrees_with_the_package_schema` checks that the two schemas
+accept the same documents.
 """
 
 from __future__ import annotations
@@ -31,17 +31,21 @@ from zarr_metadata.v2.data_type import (  # resolved by Pydantic at runtime
 
 NonNegativeInt = Annotated[int, Field(ge=0)]
 ExtensionName = Annotated[str, Field(pattern=re.compile(EXTENSION_NAME_SCHEMA_PATTERN))]
-"""An extension name as the spec defines it: the pattern `well_named` accepts. With it, the schema pydantic generates rejects the same names the reader rejects.
+"""An extension name that `well_named` accepts.
 
-The pattern is compiled so that pydantic matches it with Python's `re`.
-The pattern ends in a look-ahead, which `re` supports and pydantic's own
-regex engine does not. pydantic writes the pattern into the schema
-unchanged.
+The schema pydantic generates from it rejects the names the reader rejects.
+
+The pattern is compiled to make pydantic match it with Python's `re`. The pattern ends
+in a look-ahead. `re` supports look-aheads and pydantic's own regex engine does not.
+pydantic writes the pattern into the schema unchanged.
 """
 
 
 class ZarrV3NamedConfigJSON(TypedDict, closed=True):
-    """Closed v3 named configuration read on its own, outside a document, where `must_understand` may be `false`."""
+    """Closed v3 named configuration read on its own, outside a document.
+
+    `must_understand` may be `false` here.
+    """
 
     name: ExtensionName
     configuration: NotRequired[Mapping[str, JSONValue]]
@@ -49,7 +53,10 @@ class ZarrV3NamedConfigJSON(TypedDict, closed=True):
 
 
 class ZarrV3MandatoryNamedConfigJSON(TypedDict, closed=True):
-    """Closed named configuration at an extension point of a document, where understanding is mandatory."""
+    """Closed v3 named configuration at an extension point of a document.
+
+    `must_understand` may only be `true` here.
+    """
 
     name: ExtensionName
     configuration: NotRequired[Mapping[str, JSONValue]]
@@ -63,7 +70,7 @@ ZarrV2FilterPipelineJSON = tuple[ZarrV2CodecMetadata, ...]
 
 
 class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
-    """Schema input for a v3 array document, including arbitrary extensions."""
+    """Schema input for a v3 array document, open to extra fields of any JSON value."""
 
     zarr_format: Literal[3]
     node_type: Literal["array"]
@@ -79,7 +86,10 @@ class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
 
 
 class ZarrV3ConsolidatedMetadataEnvelopeJSON(TypedDict, closed=True):
-    """Schema input for a group's consolidated-metadata envelope, whose entries a group does not read."""
+    """Schema input for the `consolidated_metadata` member of a v3 group document.
+
+    Closed. Each member of `metadata` may be any JSON value.
+    """
 
     kind: Literal["inline"]
     must_understand: Literal[False]
@@ -87,7 +97,10 @@ class ZarrV3ConsolidatedMetadataEnvelopeJSON(TypedDict, closed=True):
 
 
 class ZarrV3ConsolidatedMetadataJSON(TypedDict, closed=True):
-    """Schema input for the closed inline consolidated-metadata envelope, with each entry read."""
+    """Schema input for a v3 inline consolidated-metadata declaration read on its own.
+
+    Closed. Each member of `metadata` is a v3 array document or a v3 group document.
+    """
 
     kind: Literal["inline"]
     must_understand: Literal[False]
@@ -95,7 +108,7 @@ class ZarrV3ConsolidatedMetadataJSON(TypedDict, closed=True):
 
 
 class ZarrV3GroupMetadataJSON(TypedDict, extra_items=JSONValue):
-    """Schema input for a v3 group document, including arbitrary extensions."""
+    """Schema input for a v3 group document, open to extra fields of any JSON value."""
 
     zarr_format: Literal[3]
     node_type: Literal["group"]
@@ -104,12 +117,14 @@ class ZarrV3GroupMetadataJSON(TypedDict, extra_items=JSONValue):
 
 
 class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
-    """Schema input for the merged v2 array representation.
+    """Schema input for a v2 array document merged with its attributes.
 
-    Open, like the runtime validator: the v2 spec says other keys "SHOULD NOT
-    be present ... and SHOULD be ignored by implementations"
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92); the group document's "MUST NOT" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313) keeps
-    `ZarrV2GroupMetadataJSON` closed.
+    Open to other members. The v2 spec says other keys "SHOULD NOT be present ... and
+    SHOULD be ignored by implementations"
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92).
+    `ZarrV2GroupMetadataJSON` is closed, because the spec says "MUST NOT" for the group
+    document
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313).
     """
 
     zarr_format: Literal[2]
@@ -125,14 +140,17 @@ class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
 
 
 class ZarrV2GroupMetadataJSON(TypedDict, closed=True):
-    """Schema input for the closed, merged v2 group representation."""
+    """Schema input for a v2 group document merged with its attributes, closed."""
 
     zarr_format: Literal[2]
     attributes: NotRequired[Mapping[str, JSONValue]]
 
 
 class ZarrV2ConsolidatedMetadataJSON(TypedDict, closed=True):
-    """Schema input matching the v2 consolidated model's structural parser."""
+    """Schema input for a v2 consolidated-metadata document.
+
+    Closed. Each member of `metadata` may be any JSON value.
+    """
 
     zarr_consolidated_format: Literal[1]
     metadata: Mapping[str, JSONValue]
