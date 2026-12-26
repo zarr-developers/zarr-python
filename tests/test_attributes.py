@@ -93,3 +93,27 @@ def test_del_works(group: bool) -> None:
     else:
         z2 = zarr.open_array(store)
     assert dict(z2.attrs) == {"c": 4}
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("node", ["group", "array"])
+@pytest.mark.parametrize("method", ["setitem", "update_attributes", "put"])
+def test_failed_attribute_write_is_rolled_back(zarr_format, node, method) -> None:
+    store: dict = {}
+    if node == "group":
+        obj = zarr.create_group(store, zarr_format=zarr_format)
+    else:
+        obj = zarr.create_array(store, shape=(2,), dtype="i4", zarr_format=zarr_format)
+    obj.attrs["kept"] = 1
+
+    writes = {
+        "setitem": lambda: obj.attrs.__setitem__("bad", object()),
+        "update_attributes": lambda: obj.update_attributes({"bad": object()}),
+        "put": lambda: obj.attrs.put({"bad": object()}),
+    }
+    with pytest.raises(TypeError):
+        writes[method]()
+
+    assert dict(obj.attrs) == {"kept": 1}
+    obj.attrs["good"] = 2
+    assert dict(obj.attrs) == {"kept": 1, "good": 2}

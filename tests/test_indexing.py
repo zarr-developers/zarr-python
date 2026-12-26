@@ -2933,3 +2933,13 @@ def test_sparse_indexer_projection_reconstructs_coordinates(
         assert_array_equal(reconstructed, coords)
         assert_array_equal(covered, np.ones_like(coords))
         assert len(indexer.chunk_run_ends) == len(expected_chunks)
+
+
+def test_empty_boolean_index_on_zero_length_dimension() -> None:
+    a = np.zeros((0, 3), dtype="i4")
+    z = zarr.create_array({}, shape=a.shape, chunks=(2, 2), dtype=a.dtype)
+    mask = np.zeros(0, dtype=bool)
+
+    assert_array_equal(z.oindex[mask, :], a[mask, :])
+    assert_array_equal(z[mask, :], a[mask, :])
+    z.oindex[mask, :] = a[mask, :]

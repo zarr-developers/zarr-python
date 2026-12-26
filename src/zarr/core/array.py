@@ -6165,10 +6165,16 @@ async def _update_attributes(
     AsyncArray
         The array with the updated attributes.
     """
+    previous = dict(array.metadata.attributes)
     array.metadata.attributes.update(new_attributes)
 
     # Write new metadata
-    await array._save_metadata(array.metadata)
+    try:
+        await array._save_metadata(array.metadata)
+    except Exception:
+        array.metadata.attributes.clear()
+        array.metadata.attributes.update(previous)
+        raise
 
     return array
 
