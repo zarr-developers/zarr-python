@@ -50,8 +50,13 @@ class Attributes(MutableMapping[str, JSON]):
         #> {'a': '3', 'c': 4}
         ```
         """
+        previous = dict(self._obj.metadata.attributes)
         self._obj.metadata.attributes.clear()
-        self._obj = self._obj.update_attributes(d)
+        try:
+            self._obj = self._obj.update_attributes(d)
+        except Exception:
+            self._obj.metadata.attributes.update(previous)
+            raise
 
     def asdict(self) -> dict[str, JSON]:
         return dict(self._obj.metadata.attributes)

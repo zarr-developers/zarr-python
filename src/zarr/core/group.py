@@ -1379,10 +1379,16 @@ class AsyncGroup:
         -------
         self : AsyncGroup
         """
+        previous = dict(self.metadata.attributes)
         self.metadata.attributes.update(new_attributes)
 
         # Write new metadata
-        await self._save_metadata()
+        try:
+            await self._save_metadata()
+        except Exception:
+            self.metadata.attributes.clear()
+            self.metadata.attributes.update(previous)
+            raise
 
         return self
 
