@@ -162,7 +162,7 @@ def float_from_json_v2(data: JSONFloatV2) -> float:
             return float(data)
 
 
-def float_from_json_v3(data: JSONFloatV3) -> float:
+def float_from_json_v3(data: JSONFloatV3, *, item_size: int | None = None) -> float:
     """
     Convert a JSON float to a float (v3).
 
@@ -170,6 +170,11 @@ def float_from_json_v3(data: JSONFloatV3) -> float:
     ----------
     data : JSONFloat
         The JSON float to convert.
+    item_size : int, optional
+        The size in bytes of the floating point type the value belongs to.
+        When given, a hexadecimal string must encode a value of exactly
+        this width, as the spec defines the hex form as the byte
+        representation of a number of the array's own type.
 
     Returns
     -------
@@ -191,6 +196,13 @@ def float_from_json_v3(data: JSONFloatV3) -> float:
             msg = (
                 f"Invalid float value: {data!r}. Expected a string starting with the hex prefix"
                 " '0x', or one of 'NaN', 'Infinity', or '-Infinity'."
+            )
+            raise ValueError(msg)
+        if item_size is not None and len(data[2:]) != item_size * 2:
+            msg = (
+                f"Invalid hexadecimal float value: {data!r}. "
+                f"Expected the '0x' prefix to be followed by {item_size * 2} numeral "
+                f"characters for a {item_size * 8}-bit float, got {len(data[2:])}"
             )
             raise ValueError(msg)
         if len(data[2:]) == 4:
@@ -348,7 +360,9 @@ def complex_float_from_json_v2(data: tuple[JSONFloatV2, JSONFloatV2]) -> complex
     return complex(float_from_json_v2(data[0]), float_from_json_v2(data[1]))
 
 
-def complex_float_from_json_v3(data: tuple[JSONFloatV3, JSONFloatV3]) -> complex:
+def complex_float_from_json_v3(
+    data: tuple[JSONFloatV3, JSONFloatV3], *, item_size: int | None = None
+) -> complex:
     """
     Convert a JSON complex float to a complex number (v3).
 
@@ -356,13 +370,21 @@ def complex_float_from_json_v3(data: tuple[JSONFloatV3, JSONFloatV3]) -> complex
     ----------
     data : tuple[JSONFloat, JSONFloat]
         The JSON complex float to convert.
+    item_size : int, optional
+        The size in bytes of the complex type the value belongs to. When
+        given, each component's hexadecimal string must encode a value
+        of exactly half this width.
 
     Returns
     -------
     np.complexfloating
         The complex number.
     """
-    return complex(float_from_json_v3(data[0]), float_from_json_v3(data[1]))
+    component_item_size = None if item_size is None else item_size // 2
+    return complex(
+        float_from_json_v3(data[0], item_size=component_item_size),
+        float_from_json_v3(data[1], item_size=component_item_size),
+    )
 
 
 def check_json_float_v2(data: JSON) -> TypeGuard[JSONFloatV2]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 
 from tests.test_dtype.test_wrapper import BaseTestZDType
 from zarr.core.dtype.npy.complex import Complex64, Complex128
@@ -101,3 +102,33 @@ class TestComplex128(_BaseTestFloat):
     )
     invalid_scalar_params = ((Complex128(), {"type": "dict"}),)
     item_size_params = (Complex128(),)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [
+        (Complex64(), ("0x3c00", 0.0)),
+        (Complex64(), (0.0, "0x3ff0000000000000")),
+        (Complex128(), ("0x3f800000", 0.0)),
+    ],
+)
+def test_hex_fill_value_wrong_width_rejected(dtype: object, value: tuple[object, object]) -> None:
+    """Each complex component's hex fill value must match the component
+    width. Regression test for
+    https://github.com/zarr-developers/zarr-python/issues/4731."""
+    with pytest.raises(ValueError, match="Invalid hexadecimal float value"):
+        dtype.from_json_scalar(value, zarr_format=3)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [
+        (Complex64(), ("0x3f800000", 0.0)),
+        (Complex128(), ("0x3ff0000000000000", 0.0)),
+    ],
+)
+def test_hex_fill_value_correct_width_accepted(
+    dtype: object, value: tuple[object, object]
+) -> None:
+    """Correct-width hex components still decode as before."""
+    assert dtype.from_json_scalar(value, zarr_format=3) == 1.0 + 0.0j  # type: ignore[attr-defined]

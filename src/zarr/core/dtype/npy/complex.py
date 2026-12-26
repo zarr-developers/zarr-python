@@ -315,7 +315,9 @@ class BaseComplex[
             )
         elif zarr_format == 3:
             if check_json_complex_float_v3(data):
-                return self._cast_scalar_unchecked(complex_float_from_json_v3(data))
+                return self._cast_scalar_unchecked(
+                    complex_float_from_json_v3(data, item_size=self.item_size)
+                )
             raise TypeError(
                 f"Invalid type: {data}. Expected a float or a special string encoding of a float."
             )
