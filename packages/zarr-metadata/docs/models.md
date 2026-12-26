@@ -21,12 +21,12 @@ found, as values. Nothing is raised.
 
 - Each declaration as the context read it, with its location and the kind
   it was read as. The declaration is one of:
-    - an `AcceptedDeclaration`, when a definition claims its name;
-    - an `UnclaimedDeclaration`, when no definition does;
+    - an `AcceptedDeclaration`, when a definition claims its name,
+    - an `UnclaimedDeclaration`, when no definition does,
     - a `RefusedDeclaration`, when a definition claims it but finds problems.
 - Each codec, with the chunk it receives once the members are compared.
 - Every problem the read found. The members are compared with each other
-  only once each has its type, so fixing a problem can show another
+  only once each has its type. So fixing a problem can show another
   ([Checks across the document](validation-rules.md#checks-across-the-document)).
 - The model, when there are no problems.
 
@@ -76,11 +76,11 @@ The other v3 readers work the same way:
   member lists. See [Consolidated metadata](consolidated-metadata.md).
 - `read_node_metadata_v3` reads a `zarr.json` of either kind. It picks the
   kind from the document's
-  [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type),
-  the way a discriminated union uses its tag. If `node_type` names neither
-  kind, the result is a `ZarrV3UnknownNodeMetadataReading` with the
-  problems. Only `zarr_format` is read in that case, so a document of
-  another format is reported as not v3.
+  [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type).
+  If `node_type` names neither kind, the reading is a
+  `ZarrV3UnknownNodeMetadataReading` with the problems. Only `zarr_format`
+  is read in that case, so a document of another format is reported as
+  not v3.
 - `node_metadata_from_json_v3` and `node_metadata_from_key_value_v3` build
   the model of either kind. They work like the models' own `from_json` and
   `from_key_value`.
@@ -104,16 +104,16 @@ Every typed attribute is a view of the read:
 - Each declaration appears as the context read it: an
   `AcceptedDeclaration` or an `UnclaimedDeclaration`.
 - `shape`, `attributes` and the other members that hold no declaration
-  appear as the read refined them.
+  appear as written.
 
 These views are read-only at every level. A list in the document appears
 as a tuple. An object appears as a read-only mapping. Nothing in a model
 can be changed in place.
 
 `to_json` returns a copy that the caller may change. Each object in it is
-a new `dict`, and each array is a new tuple, because the package's JSON
-types spell a JSON array as a tuple. `json.dumps` writes the copy, but it
-does not compare equal to what `json.loads` returns for the same
+a new `dict`. Each array is a new tuple, because the package's JSON
+types spell a JSON array as a tuple. `json.dumps` writes the copy. But the
+copy does not compare equal to what `json.loads` returns for the same
 document, where arrays are lists. To ask whether a model holds a
 document, compare models read in the same context:
 `ZarrV3ArrayMetadata.from_json(document, context=model.context) == model`.
@@ -124,12 +124,16 @@ To change a model, use one of these methods:
 
 - `replace` returns a new model with members of the document replaced, and
   reads it in the model's own context. You do not pass the context again.
-  The model itself is unchanged, as models are immutable. On Python 3.13
-  and later, `copy.replace(model, ...)` calls `replace` too.
+  The model itself is unchanged. On Python 3.13 and later,
+  `copy.replace(model, ...)` calls `replace` too.
     - Give a member the spec defines by its name.
     - Give any other member in `extra_fields`. This is a mapping from the
-      member's key to its value, or to `UNSET` to remove it.
-    - A name `replace` does not take raises `TypeError`, so a misspelled
+      member's name to its value, or to `UNSET` to remove it.
+    - On a v3 model, the `extra_fields` property holds declarations, not
+      values. Passing a declaration to `replace` raises `TypeError`.
+      Give the member's value, `declaration.to_json()[name]`. On a v2
+      array model the property holds the values, and `replace` takes it.
+    - A name `replace` does not take raises `TypeError`. A misspelled
       member is never written.
 - `with_context` reads the document in another context.
 - `refined_in` also reads the document in another context. The new context
@@ -146,7 +150,7 @@ To change a model, use one of these methods:
 A `JSONWriter` decides how those bytes are spelled: `indent`, `sort_keys`,
 `ensure_ascii`, `allow_nan` and `trailing_newline`. Its defaults are those
 of `json.dumps`. `to_key_value` takes a `JSONWriter` or a mapping of its
-settings, so you do not need to import the class to change one:
+settings. You do not need to import the class to change one:
 
 ```python test="true" session="models"
 from zarr_metadata.model import JSONWriter, ZarrV3GroupMetadata
@@ -164,7 +168,7 @@ print(group.to_key_value({"indent": 2, "sort_keys": True})["zarr.json"].decode()
 assert group.to_key_value({"indent": 2}) == group.to_key_value(JSONWriter(indent=2))
 ```
 
-A mapping with a key that is not a setting raises `TypeError`, so a
+A mapping with a key that is not a setting raises `TypeError`. A
 misspelled setting is not ignored. `JSONWriter.from_dict` turns a mapping
 into a writer, and `to_dict` turns a writer back into a mapping.
 
@@ -192,31 +196,29 @@ An extra field is a top-level member that the spec does not define. The
 core spec hands such members to its
 [extension rules](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#unknown).
 
-A context can hold a definition for an extra field, filed by its key. The
-definition goes in the `array_extra_fields` or `group_extra_fields` slot of
-`ZarrV3Context`.
+A context can hold a definition for an extra field, under the member's
+name. The definition goes in the `array_extra_fields` or
+`group_extra_fields` slot of `ZarrV3Context`.
 
-- If a definition claims the key, it reads the member. The declaration is
-  the member alone, `{key: value}`.
+- If a definition claims the name, it reads the member. The declaration is
+  the member alone, `{name: value}`.
 - Otherwise the member is kept as written, as an `UnclaimedDeclaration`.
 
-The spec calls these members
+The latest spec calls these members
 [additional fields](https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#additional-fields).
-The names `extra_fields`, `ExtraFieldDefinition` and
-`must_understand_fields` follow it. That heading comes from
+That heading comes from
 [PR 373](https://github.com/zarr-developers/zarr-specs/pull/373). It
 renamed the section that v3.1.0 calls
 [Unknown](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#unknown).
-As of v3.1.0, no tagged release has the new heading. So the link points at
-the latest spec. Pin it once a release has the heading.
+As of v3.1.0, no tagged release has the new heading, so the link points at
+the latest spec.
 
 Elsewhere, this package uses these words:
 
 - *member*: a name/value pair of a JSON object.
 - *declaration*: the value at an extension point.
 - *field*: a field of a Python class, such as a dataclass or a pydantic
-  model. Following the spec and NumPy, it also means a part of a structured
-  data type (`StructField`).
+  model. It also means a part of a structured data type (`StructField`).
 
 A model has two lists of what its context does not recognize:
 
@@ -241,8 +243,9 @@ equal a model of the same document whose context leaves it unclaimed.
 
 Values the package interprets are compared by their canonical spelling.
 These are each declaration, and the fill value read against its data type.
-`canonical_of` and `canonical_fill_value` return that spelling, except for
-a v3 codec, which is compared as `codec_for_chunk` writes it. For example:
+`canonical_of` and `canonical_fill_value` return that spelling. The
+exception is a v3 codec, which is compared as `codec_for_chunk` writes it.
+For example:
 
 - `"NaN"` and `"0x7fc00000"` are the
   [same `float32` fill value](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/data-types/index.html#permitted-fill-values).
@@ -250,15 +253,15 @@ a v3 codec, which is compared as `codec_for_chunk` writes it. For example:
 - A v3 blosc codec with `noshuffle`
   [ignores `typesize`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/blosc/index.html#configuration-parameters).
   So it is the same codec with or without one.
-- A v3 `bytes` codec's `endian` orders the bytes of each value, and the
+- A v3 `bytes` codec's `endian` orders the bytes of each value. The
   encoding of a value that takes one byte
   [does not depend on it](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/bytes/index.html#configuration-parameters).
   So in a `uint8` array, a `bytes` codec is the same codec with either
   `endian`, or with none. The codec is compared for the chunk it
-  receives: after a `cast_value` to `float32`, the two `endian` values
-  are two codecs. `codec_for_chunk` writes a codec in the spelling that
-  is compared, as JSON, which `canonical_of` cannot give, since it reads
-  the codec alone.
+  receives. After a `cast_value` to `float32`, the two `endian` values
+  are two codecs. `codec_for_chunk` writes a codec, as JSON, in the
+  spelling that is compared. `canonical_of` cannot give that spelling,
+  because it reads the codec alone.
 - A `cast_value` codec with a `rounding` of `nearest-even` is the same
   codec without one, because an absent `rounding`
   [means `nearest-even`](https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/cast_value/README.md?plain=1#L73).
@@ -278,7 +281,7 @@ codecs and fill value are compared the same way:
 - A v2 codec that leaves out a parameter equals one that writes the
   numcodecs default. So `{"id": "zstd", "level": 0}` equals
   `{"id": "zstd", "level": 0, "checksum": false}`.
-- A v2 blosc `typesize` is always kept, whatever the `shuffle`. This
+- A v2 blosc `typesize` is always kept, for every `shuffle`. This
   differs from v3. Numcodecs defines the v2 codecs, and it writes
   `typesize` into each chunk's header. So two v2 blosc codecs that differ
   only in `typesize` encode different bytes, though they decode the same
@@ -286,12 +289,12 @@ codecs and fill value are compared the same way:
   [blosc spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/blosc/index.html#configuration-parameters)
   says `noshuffle` ignores `typesize`.
 - A v2 fill value is compared as the value NumPy stores for the dtype,
-  because the v2 spec gives the dtype as a NumPy typestr. So for `<f4`,
-  `0.1` equals `0.10000000149011612`. For `|S3`, `"YQ=="` equals
-  `"YQAA"`, which only adds padding. For `<U2`, `"abc"` equals `"ab"`,
-  because an item of a NumPy array holds no more than its size. This
-  differs from v3, where `fixed_length_utf32` refuses a string that is
-  too long.
+  because the v2 spec gives the dtype as a NumPy typestr.
+    - For `<f4`, `0.1` equals `0.10000000149011612`.
+    - For `|S3`, `"YQ=="` equals `"YQAA"`, which only adds padding.
+    - For `<U2`, `"abc"` equals `"ab"`, because an element of a NumPy
+      array holds no more than its size. This differs from v3, where
+      `fixed_length_utf32` refuses a string that is too long.
 - A v2 node with no `.zattrs` equals one with an empty `.zattrs`. The
   [v2 spec](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#attributes)
   says the key "does not have to be present, and if it is absent the
@@ -318,7 +321,7 @@ That text tells `true` from `1`, `1` from `1.0`, and `-0.0` from `0.0`. It
 does not tell `1e2` from `100.0`, or one order of an object's members from
 another. A `NaN` is
 [not JSON](validation-rules.md#non-finite-numbers), but `json.dumps`
-writes it as the bare token `NaN`, so a `NaN` here equals another `NaN`.
+writes it as the bare token `NaN`. So a `NaN` here equals another `NaN`.
 
 Equal models have equal hashes. They may still write different documents,
 because `to_json` writes each document as it was given.
@@ -326,8 +329,8 @@ because `to_json` writes each document as it was given.
 ## Canonical documents
 
 `canonicalize` returns a model with its document in its simplest
-equivalent spelling. The result equals the model it came from. Every model
-equal to that one, read in the same context, gives the same document.
+equivalent spelling. The returned model equals the model it came from.
+Every model equal to that one, read in the same context, gives the same document.
 
 ```python test="true" session="models"
 from zarr_metadata.model import ZarrV3ArrayMetadata
@@ -362,8 +365,8 @@ The canonical document is written from the same parts that `==` compares:
 
 - Each declaration that is not a v3 codec is written as `canonical_of`
   writes it.
-- Each v3 codec is written for the chunk it receives, as `codec_for_chunk`
-  writes it. Above, each `uint8` value takes one byte, so the `endian`
+- Each v3 codec is written as `codec_for_chunk` writes it for the chunk it
+  receives. Above, each `uint8` value takes one byte, so the `endian`
   says nothing.
 - The fill value is written as `canonical_fill_value` writes it for the
   data type.
@@ -371,25 +374,28 @@ The canonical document is written from the same parts that `==` compares:
   `attributes`, empty v3 `storage_transformers`, and a v2
   `dimension_separator` of `"."`. A v3 `dimension_names` of all nulls is
   kept.
-- Everything else is kept as written. This includes the attributes, and
-  the configuration of a declaration that nothing in the context claims,
-  because only its own definition could simplify it. Such a declaration
-  in `data_type`, `chunk_grid`, `chunk_key_encoding`, `codecs` or
-  `storage_transformers` is still written in the shortest form every
-  reader accepts, without an empty `configuration` or a `must_understand`
-  of `true`. An extra field keeps its `must_understand` as written.
+- Everything else is kept as written. This includes the attributes. It
+  also includes the configuration of a declaration that nothing in the
+  context claims, because only its own definition could simplify it. Such
+  a declaration in `data_type`, `chunk_grid`, `chunk_key_encoding`,
+  `codecs` or `storage_transformers` is still written in the shortest
+  form every reader accepts, without an empty `configuration` or a
+  `must_understand` of `true`. An extra field keeps its `must_understand`
+  as written.
 
-A v2 codec is written with each numcodecs default it leaves out, as its
-definition's `canonical` writes it. A v2 float fill value is written as
-the float64 that equals the value the dtype stores, as zarr-python 2
-writes it: for `<f4`, `0.1` becomes `0.10000000149011612`. So a canonical
-v2 document can be longer than the one it came from.
+A canonical v2 document can be longer than the one it came from:
+
+- A v2 codec is written with each numcodecs default it leaves out. Its
+  definition's `canonical` writes it that way.
+- A v2 float fill value is written as the float64 that equals the value
+  the dtype stores. zarr-python 2 writes it the same way. For `<f4`,
+  `0.1` becomes `0.10000000149011612`.
 
 The order of the members of an object is not part of the spelling, because
 JSON gives it no meaning. Two equal models can give canonical documents
 whose members are in different orders. A `JSONWriter` that sorts them
-writes the same bytes for both, so those bytes are a key for what the
-document means:
+writes the same bytes for both. Those bytes identify what the document
+means:
 
 ```python test="true" session="models"
 import hashlib
@@ -398,14 +404,17 @@ stored = canonical.to_key_value({"sort_keys": True})["zarr.json"]
 digest = hashlib.sha256(stored).hexdigest()
 ```
 
-The other models work the same way. A v3 group does not read the documents
-its `consolidated_metadata` lists, so its `canonicalize` keeps them as
-written. `ZarrV3ConsolidatedMetadata.canonicalize` and
-`ZarrV2ConsolidatedMetadata.canonicalize` write each node they list in its
-simplest spelling. A group they list is written as its own `canonicalize`
-writes it, so a listing inside that group is kept as written too.
-zarr-python lists every node of a hierarchy in the root group's listing,
-under its path, so the listing of a group inside it is empty or absent.
+The other models work the same way.
+
+- A v3 group does not read the documents its `consolidated_metadata`
+  lists. Its `canonicalize` keeps them as written.
+- `ZarrV3ConsolidatedMetadata.canonicalize` and
+  `ZarrV2ConsolidatedMetadata.canonicalize` write each node they list in
+  its simplest spelling. A group they list is written as its own
+  `canonicalize` writes it, so a listing inside that group is kept as
+  written too. zarr-python lists every node of a hierarchy in the root
+  group's listing, under its path. The listing of a group inside it is
+  empty or absent.
 
 Writing a canonical listing back into its group, with
 `replace(consolidated_metadata=...)`, gives a group that does not equal
