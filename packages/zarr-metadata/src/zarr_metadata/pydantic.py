@@ -446,7 +446,7 @@ def _context_of(validation_context: object, default: _C, key: str) -> _C | None:
     ]
     if len(unknown) != 0:
         msg = (
-            f"the validation context gives a scope under {CONTEXT_KEY!r} or "
+            f"the validation context gives a context under {CONTEXT_KEY!r} or "
             f"{CONTEXT_KEY_V2!r}, got {', '.join(map(repr, unknown))}"
         )
         raise TypeError(msg)

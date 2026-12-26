@@ -94,7 +94,7 @@ def slot_kinds(
             raise TypeError(msg)
         kind = as_kind(held)
         if not accepts(kind):
-            msg = f"{slots.__name__}.{slot}: {kind.__name__} is not a kind of the scope's format"
+            msg = f"{slots.__name__}.{slot}: {kind.__name__} is not a kind of the context's format"
             raise TypeError(msg)
         kinds[slot] = kind
     return MappingProxyType(kinds)
@@ -144,7 +144,7 @@ def filed(
     """
     unknown = sorted(set(given) - set(kinds))
     if len(unknown) != 0:
-        msg = f"a v{zarr_format} scope has no slot {', '.join(map(repr, unknown))}"
+        msg = f"a v{zarr_format} context has no slot {', '.join(map(repr, unknown))}"
         raise TypeError(msg)
     tables: dict[type[Definition[Any]], Mapping[str, Definition[Any]]] = {}
     conflicts: list[Conflict] = []
@@ -269,7 +269,7 @@ def definitions_in(tables: Tables, kind: type[D]) -> Mapping[str, D]:
     asked = as_kind(kind)
     if asked not in tables:
         msg = (
-            f"a v{format_of(next(iter(tables)))} scope holds the kinds of its format, "
+            f"a v{format_of(next(iter(tables)))} context holds the kinds of its format, "
             f"got {kind_name(asked)} definitions, a kind of v{format_of(asked)}"
         )
         raise TypeError(msg)
@@ -430,8 +430,8 @@ def refuse_others(contexts: Iterable[object], scope: type[ZarrV2Context | ZarrV3
         if not isinstance(context, scope):
             zarr_format = format_of(next(iter(scope.kinds.values())))
             msg = (
-                f"a scope reads documents of one Zarr format; a union of v{zarr_format} scopes "
-                f"takes v{zarr_format} scopes, got {described(context)}"
+                f"a context reads documents of one Zarr format; a union of v{zarr_format} contexts "
+                f"takes v{zarr_format} contexts, got {described(context)}"
             )
             raise TypeError(msg)
 

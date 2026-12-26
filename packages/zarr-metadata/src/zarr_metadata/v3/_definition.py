@@ -1047,7 +1047,9 @@ class Chunk:
             raise TypeError(msg)
         data_type = cast("object", self.data_type)
         if data_type is not None and not _is_data_type_declaration(data_type):
-            msg = f"a chunk's data type is a data type declaration a scope read, got {data_type!r}"
+            msg = (
+                f"a chunk's data type is a data type declaration a context read, got {data_type!r}"
+            )
             raise TypeError(msg)
 
     @property

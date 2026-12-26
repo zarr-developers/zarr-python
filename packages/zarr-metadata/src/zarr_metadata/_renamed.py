@@ -33,7 +33,7 @@ def renamed_scope(module: str, name: str, renames: Mapping[str, tuple[str, objec
         raise AttributeError(f"module {module!r} has no attribute {name!r}")
     new, scope = renames[name]
     warnings.warn(
-        f"`{name}` is deprecated and will be removed; use `{new}`, the same scope",
+        f"`{name}` is deprecated and will be removed; use `{new}`, the same context",
         DeprecationWarning,
         stacklevel=3,
     )

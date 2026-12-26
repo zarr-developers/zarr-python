@@ -117,7 +117,7 @@ def _slot_of(definition: Definition[Any]) -> str:
             return slot
     msg = (
         f"{definition.name!r} is a {type(definition).__name__}, "
-        "which no slot of a Zarr v3 scope holds"
+        "which no slot of a Zarr v3 context holds"
     )
     raise TypeError(msg)
 
@@ -259,7 +259,7 @@ def read(declaration: object, kind: type[D], strategies: Strategies) -> Resolved
     """
     resolved, problems = resolve(declaration, kind, scope_of(strategies))
     if len(problems) != 0:
-        msg = f"{declaration!r}, read in the strategies' scope, is refused: {problems!r}"
+        msg = f"{declaration!r}, read in the strategies' context, is refused: {problems!r}"
         raise ValueError(msg)
     return resolved
 

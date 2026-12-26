@@ -1394,7 +1394,7 @@ def read_openable_node_metadata_v3(
     unclaimed = [
         ValidationProblem(
             loc,
-            f"nothing in scope claims the {kind_name(declaration.read_as)} {declaration.name!r}, "
+            f"nothing in the context claims the {kind_name(declaration.read_as)} {declaration.name!r}, "
             "which a reader must understand to open the node",
             "unclaimed_declaration",
         )
@@ -1781,15 +1781,15 @@ def _conflict_said(conflict: Conflict, written: str | None) -> str:
     name = filed if written is None else written
     claimed = definition_said(conflict.claimed)
     head = (
-        "expected a document read in the scope of the consolidated metadata, got a model that "
+        "expected a document read in the context of the consolidated metadata, got a model that "
         f"reads the {kind_name(kind)} {name!r}"
     )
     if conflict.found is None:
-        return f"{head} by {claimed}, which that scope leaves unclaimed"
+        return f"{head} by {claimed}, which that context leaves unclaimed"
     found = definition_said(conflict.found)
     if claimed == found:
-        return f"{head} by another definition than the one that scope reads it by, {found}"
-    return f"{head} by {claimed}, which that scope reads by {found}"
+        return f"{head} by another definition than the one that context reads it by, {found}"
+    return f"{head} by {claimed}, which that context reads by {found}"
 
 
 def _with_problems(

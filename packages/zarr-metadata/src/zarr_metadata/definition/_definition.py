@@ -2073,7 +2073,7 @@ class UnclaimedDeclaration:
         name = cast("object", self.name)
         if not isinstance(name, str) or not self.read_as._well_named(name):
             msg = (
-                "a declaration nothing in scope claims is named as a document names a "
+                "a declaration nothing in the context claims is named as a document names a "
                 f"{self.read_as.label}, got {name!r}"
             )
             raise TypeError(msg)
@@ -2846,7 +2846,7 @@ def resolve(
         Zarr format than `kind`.
     """
     if not _is_scope(context):
-        msg = f"a declaration is read in a scope, such as CORE_AND_EXTENSIONS_CONTEXT, got {described(context)}"
+        msg = f"a declaration is read in a context, such as CORE_AND_EXTENSIONS_CONTEXT, got {described(context)}"
         raise TypeError(msg)
     asked = as_kind(kind)
     _check_format(asked, context)
@@ -2869,8 +2869,8 @@ def _check_format(kind: type[Definition[Any]], context: Context) -> None:
     scope_format = context.zarr_format
     if scope_format != format_of(kind):
         msg = (
-            f"a {kind.label} is a declaration of a Zarr v{format_of(kind)} document, read in a scope "
-            f"of that format, got a v{scope_format} scope"
+            f"a {kind.label} is a declaration of a Zarr v{format_of(kind)} document, read in a context "
+            f"of that format, got a v{scope_format} context"
         )
         raise TypeError(msg)
 
@@ -2912,7 +2912,7 @@ def described(context: object) -> str:
         except Exception:  # noqa: BLE001 - any value may be given, and the message must still be built
             zarr_format = None
     if type(zarr_format) is int and zarr_format in (2, 3):
-        return f"a {type(context).__name__}, a v{zarr_format} scope"
+        return f"a {type(context).__name__}, a v{zarr_format} context"
     try:
         return repr(context)
     except Exception:  # noqa: BLE001 - as above

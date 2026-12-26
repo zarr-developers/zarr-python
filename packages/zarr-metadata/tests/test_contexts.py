@@ -152,9 +152,9 @@ def test_error_a_scope_has_only_the_slots_it_declares(
     zarr_format: int,
 ) -> None:
     """A slot the scope does not declare raises `TypeError` naming it, in the constructor and in `copy`, as a type checker reports it."""
-    with pytest.raises(TypeError, match=f"a v{zarr_format} scope has no slot 'codec'"):
+    with pytest.raises(TypeError, match=f"a v{zarr_format} context has no slot 'codec'"):
         cls(codec=[gzip])
-    with pytest.raises(TypeError, match=f"a v{zarr_format} scope has no slot 'codec'"):
+    with pytest.raises(TypeError, match=f"a v{zarr_format} context has no slot 'codec'"):
         core.copy(update={"codec": [gzip]})
 
 
@@ -234,7 +234,7 @@ class _BooleanFormat:
     ("given", "named"),
     [
         ("nope", "got 'nope'"),
-        (_LooksLikeAScope(), "got a _LooksLikeAScope, a v3 scope"),
+        (_LooksLikeAScope(), "got a _LooksLikeAScope, a v3 context"),
         (_BrokenScope(), "got <"),
         (_BooleanFormat(), "got <"),
     ],
@@ -275,10 +275,10 @@ def test_error_union_refuses_what_is_not_a_scope_of_its_format(
     given: object,
     zarr_format: int,
 ) -> None:
-    """A scope's `union` takes scopes of its own format only. A scope of the other format, or a value that is not a scope, raises `TypeError` naming what was given, for a v3 and a v2 scope."""
+    """A scope's `union` takes scopes of its own format only. A scope of the other format, or a value that is not a scope, raises `TypeError` naming what was given, for a v3 and a v2 context."""
     with pytest.raises(
         TypeError,
-        match=f"a union of v{zarr_format} scopes takes v{zarr_format} scopes, got",
+        match=f"a union of v{zarr_format} contexts takes v{zarr_format} contexts, got",
     ):
         core.union(given)
 
@@ -318,7 +318,7 @@ def test_error_a_slot_is_declared_as_definitions_of_a_kind_or_a_mapping_of_them(
 
 
 def test_error_a_slot_holds_a_kind_of_its_format() -> None:
-    """`slot_kinds` checks each slot's kind with the format's own check, so a v3 scope that declared a slot of v2 codecs raises `TypeError` when the scope class is defined."""
+    """`slot_kinds` checks each slot's kind with the format's own check, so a v3 context that declared a slot of v2 codecs raises `TypeError` when the scope class is defined."""
 
     class Mixed(TypedDict, total=False):
         codecs: Iterable[ZarrV2CodecDefinition[Any]] | Mapping[str, ZarrV2CodecDefinition[Any]]

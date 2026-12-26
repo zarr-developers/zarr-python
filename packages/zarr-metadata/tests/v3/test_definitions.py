@@ -479,7 +479,7 @@ def test_error_a_declaration_built_by_hand_of_no_kind(build: Callable[[], object
 
 
 def test_error_a_declaration_nothing_claims_built_by_hand_without_a_name() -> None:
-    with pytest.raises(TypeError, match="a declaration nothing in scope claims is named"):
+    with pytest.raises(TypeError, match="a declaration nothing in the context claims is named"):
         UnclaimedDeclaration(json=5, name=None, read_as=CodecDefinition)  # pyright: ignore[reportArgumentType]
 
 
@@ -1159,7 +1159,7 @@ class _HugeFormat(_ClaimsWithNoFormat):
 )
 def test_error_resolve_refuses_what_is_not_a_scope(context: object) -> None:
     """`resolve` reads a declaration in a scope, which it takes with no default. `None`, or any other value that is not a scope raises `TypeError` naming it, rather than failing part way."""
-    with pytest.raises(TypeError, match="a declaration is read in a scope"):
+    with pytest.raises(TypeError, match="a declaration is read in a context"):
         resolve({"name": "bytes"}, CodecDefinition, context)  # pyright: ignore[reportArgumentType]
 
 
@@ -1924,14 +1924,12 @@ def test_error_a_declaration_its_caller_found_not_to_be_json_is_refused_unread()
 
 
 def test_error_a_refined_declaration_is_not_read_in_a_scope_of_the_other_format() -> None:
-    with pytest.raises(TypeError, match="got a v2 scope"):
+    with pytest.raises(TypeError, match="got a v2 context"):
         resolve_refined("gzip", "gzip", (), CodecDefinition, CORE_V2_CONTEXT)
 
 
-V2_IN_A_V3_SCOPE = "a v2 codec is a declaration of a Zarr v2 document, read in a scope of that format, got a v3 scope"
-V3_IN_A_V2_SCOPE = (
-    "a codec is a declaration of a Zarr v3 document, read in a scope of that format, got a v2 scope"
-)
+V2_IN_A_V3_SCOPE = "a v2 codec is a declaration of a Zarr v2 document, read in a context of that format, got a v3 context"
+V3_IN_A_V2_SCOPE = "a codec is a declaration of a Zarr v3 document, read in a context of that format, got a v2 context"
 
 
 @pytest.mark.parametrize(
