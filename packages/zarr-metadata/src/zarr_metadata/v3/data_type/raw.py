@@ -54,7 +54,7 @@ def raw_bytes_dtype_name(value: str) -> RawBytesDataTypeName:
     """
     match = RAW_BYTES_NAME_PATTERN.fullmatch(value)
     if match is None:
-        raise ValueError(f"Expected 'r' followed by a positive integer, got {value!r}")
+        raise ValueError(f"Expected 'r' followed by 1 to 100 ASCII digits, got {value!r}")
     bits = int(match.group(1))
     if bits == 0 or bits % 8 != 0:
         raise ValueError(f"Expected 'r<N>' where N is a positive multiple of 8, got {value!r}")

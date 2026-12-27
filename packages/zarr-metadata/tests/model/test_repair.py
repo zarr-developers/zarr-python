@@ -194,6 +194,7 @@ def test_repair_undoes_each_known_writer_bug(
     document, made = repair_node_metadata_v3(value)
     assert document == repaired
     assert [(repair.loc, repair.kind) for repair in made] == repairs
+    assert all("zarr-python 3." in repair.message for repair in made)
     assert value == before
     if len(repairs) == 0:
         assert document is value
@@ -314,6 +315,7 @@ def test_repair_v2_node_writes_a_bare_non_finite_fill_value_by_name(
     # `==` cannot compare NaN, which is never equal to itself, so compare the JSON text.
     assert json.dumps(document) == json.dumps(repaired)
     assert [(repair.loc, repair.kind) for repair in made] == repairs
+    assert all("zarr-python 3." in repair.message for repair in made)
     assert json.dumps(files) == json.dumps(before)
     if len(repairs) == 0:
         assert document is files
@@ -649,6 +651,7 @@ def test_repair_v2_undoes_the_consolidated_metadata_zarr_3_writes_into_a_zgroup_
     document, made = repair_consolidated_metadata_v2(value)
     assert document == repaired
     assert [(repair.loc, repair.kind) for repair in made] == repairs
+    assert all("zarr-python 3." in repair.message for repair in made)
     assert value == before
     if len(repairs) == 0:
         assert document is value

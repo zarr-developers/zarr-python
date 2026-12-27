@@ -95,7 +95,7 @@ class Repair:
     message: str
     """A description of what was written and what it was changed to.
 
-    The message names the writer for every kind except `non_finite_fill_value`.
+    The message names the writer whose bug the repair undoes.
     """
 
 
@@ -684,7 +684,8 @@ def _written_by_name(before: object, after: object, loc: Loc, found: list[Repair
             Repair(
                 loc,
                 "non_finite_fill_value",
-                f'{json.dumps(before)} as a bare token in a fill value, written as "{after}"',
+                f"{json.dumps(before)} as a bare token in a fill value, as zarr-python 3.0.0 to "
+                f'3.0.6 wrote it, written as "{after}"',
             )
         )
         return after
