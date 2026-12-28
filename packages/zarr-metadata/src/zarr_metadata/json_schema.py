@@ -31,7 +31,8 @@ The schema writes each declaration as `context` reads it:
 
 - For each definition, it accepts the definition's name with its configuration as
   the TypedDict declares it, bounds included. A `must_understand` of `true` is
-  accepted. The bare name is accepted when the definition needs no configuration.
+  accepted. For a codec or a storage transformer, `false` is accepted too. The bare
+  name is accepted when the definition needs no configuration.
 - It accepts a name that nothing in `context` claims, with any configuration.
 - A nested declaration is written in the same context.
 - A member that accepts only codecs of static size accepts only those.

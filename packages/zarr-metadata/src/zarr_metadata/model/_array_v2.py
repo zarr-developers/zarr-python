@@ -966,7 +966,7 @@ class ZarrV2ArrayMetadata(Keyed):
         reader understands. The model only reports these declarations. Refusing to open
         is up to the reader.
         """
-        return unclaimed_declarations_of(self._reading.declarations(), ())
+        return unclaimed_declarations_of(self._reading.declarations())
 
     @property
     def attributes(self) -> Mapping[str, JSONValue]:

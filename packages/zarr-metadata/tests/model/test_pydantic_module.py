@@ -209,16 +209,26 @@ def test_v2_array_schema_allows_empty_filters() -> None:
     assert Draft202012Validator(adapter.json_schema()).is_valid(doc)
 
 
-@pytest.mark.parametrize(
-    "field", ["data_type", "chunk_grid", "chunk_key_encoding", "codecs", "storage_transformers"]
-)
-def test_v3_array_schema_rejects_false_at_every_extension_point(field: str) -> None:
-    """No extension point of an array document can set `must_understand` to false, in the schema or at runtime."""
+@pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
+def test_v3_array_schema_rejects_false_where_the_spec_does_not_support_it(field: str) -> None:
+    """A data type, a chunk grid or a chunk key encoding cannot set `must_understand` to false, in the schema or at runtime."""
     doc = json.loads(json.dumps(V3_ARRAY_DOC))
-    entry = {"name": "example", "must_understand": False}
-    doc[field] = [entry] if field in ("codecs", "storage_transformers") else entry
+    doc[field] = {"name": "example", "must_understand": False}
 
     _assert_runtime_and_schema_reject(zmp.ZarrV3ArrayMetadataField, doc)
+
+
+@pytest.mark.parametrize("field", ["codecs", "storage_transformers"])
+def test_v3_array_schema_accepts_false_on_a_codec_or_a_storage_transformer(field: str) -> None:
+    """A codec or a storage transformer can set `must_understand` to false, in the schema and at runtime, and the field writes it back."""
+    doc = json.loads(json.dumps(V3_ARRAY_DOC))
+    entry = {"name": "example", "must_understand": False}
+    doc[field] = [*doc.get(field, []), entry]
+    adapter = TypeAdapter(zmp.ZarrV3ArrayMetadataField)
+
+    assert Draft202012Validator(adapter.json_schema()).is_valid(doc)
+    model = adapter.validate_python(doc)
+    assert adapter.dump_python(model, mode="json")[field][-1] == entry
 
 
 def test_declaration_schema_rejects_unknown_members() -> None:

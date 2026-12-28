@@ -478,9 +478,9 @@ def codec_for_chunk(stage: Stage) -> JSONValue | None:
     -------
     JSONValue or None
         The spelling, as plain JSON that shares nothing with `stage`. A codec the
-        context left unclaimed is written as it was, in the shortest form every reader
-        accepts. None for a codec the context refused, and for a codec that holds a
-        refused codec.
+        context left unclaimed is written as it was, in the envelope
+        `UnclaimedDeclaration.to_json` writes. None for a codec the context refused, and
+        for a codec that holds a refused codec.
 
     Raises
     ------

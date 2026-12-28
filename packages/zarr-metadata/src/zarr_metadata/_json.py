@@ -43,9 +43,10 @@ ProblemKind = Literal[
   (zarr-developers/zarr-specs#270), and many readers reject such a member. A caller who
   tolerates it can tell it apart from a wrong value. It never hides other problems in
   the same object.
-- `unclaimed_declaration`: a declaration that nothing in the context claims, and that a
-  reader must understand to open the node. Only `read_openable_node_metadata_v3` reports
-  it. The other readers accept an unclaimed declaration.
+- `unclaimed_declaration`: a declaration that nothing in the context claims. A reader
+  must understand it to open the node, or decide whether to omit the optional
+  declaration that holds it. Only `read_openable_node_metadata_v3` reports it. The other
+  readers accept an unclaimed declaration.
 """
 
 
@@ -166,6 +167,8 @@ class ValidationProblem:
       `{"min_length": 1}` for an array document's `codecs`.
     - `expected`: the values of a closed set, in the order the message lists them. For
       example the values of a `Literal`, of `node_type`, or of `zarr_format`.
+    - `optional_at`: the locations of optional declarations, outermost first, that the
+      caller could omit to resolve an `unclaimed_declaration` problem.
     """
 
     def __post_init__(self) -> None:

@@ -71,7 +71,8 @@ message, kind)`. `kind` is one of `invalid_type`, `invalid_value`, `missing_key`
 `read_openable_node_metadata_v3` reports `unclaimed_declaration`. A problem stores
 the content of its message as data. `input` is the value found at `loc`. `ctx` is
 what was expected, when that is more than a type: the bounds `{"ge": 0, "le": 9}`,
-or the values of a closed set.
+or the values of a closed set. For an `unclaimed_declaration` problem it can hold
+`optional_at`, the locations the caller could omit.
 
 A declaration is valid only when it has no problems at all. These problems are
 reported and do not refuse the declaration:
@@ -82,9 +83,9 @@ reported and do not refuse the declaration:
 - An extra envelope member, or a `must_understand` that is not a boolean. The
   declaration's `json` keeps the envelope as written. `to_json()` and `==` leave
   that member out.
-- A `must_understand` of `false` at a v3 extension point. The v3 spec allows it on a
-  codec and on a storage transformer. There the package reports a problem with a
-  document the spec allows.
+- A `must_understand` of `false` on a v3 data type, chunk grid or chunk key encoding.
+  The v3 spec does not support it there. On a codec or a storage transformer it is
+  not a problem, and `to_json()` and `==` keep it.
 
 **Writing an extension.** Write a TypedDict that declares the configuration's JSON,
 a function for the rules a type cannot express, and a definition. Then build a

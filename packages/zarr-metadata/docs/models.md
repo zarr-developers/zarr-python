@@ -272,9 +272,13 @@ A model has two lists of what its context does not recognize:
 - `unclaimed_declarations` lists every declaration that nothing in the
   context claims, by its location. It covers every kind: data type, chunk
   grid, chunk key encoding, codec, storage transformer and extra field. It
-  looks at any depth, such as a codec inside a shard. It leaves out the
-  members that waive `must_understand`. When it is empty, a reader can open
-  the node.
+  looks at any depth, such as a codec inside a shard. It leaves out a
+  codec, a storage transformer or an extra field that says
+  `"must_understand": false`, and every declaration inside it. When it is
+  empty, every unclaimed declaration has `"must_understand": false` or is
+  inside a declaration that has it. To check a document with such a
+  declaration left out, pass the revised document to
+  `read_openable_node_metadata_v3`.
 
 ## Equality
 
@@ -422,8 +426,9 @@ The canonical document is written from the same parts that `==` compares:
   a declaration in `data_type`, `chunk_grid`, `chunk_key_encoding`,
   `codecs` or `storage_transformers` is still written in the shortest
   form every reader accepts, without an empty `configuration` or a
-  `must_understand` of `true`. An extra field keeps its `must_understand`
-  as written.
+  `must_understand` of `true`. A `must_understand` of `false` on a codec
+  or a storage transformer is kept. A Zarr v3.0 reader does not accept
+  that member. An extra field keeps its `must_understand` as written.
 
 A canonical v2 document can be longer than the one it came from:
 

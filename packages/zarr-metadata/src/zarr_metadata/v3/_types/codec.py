@@ -98,7 +98,7 @@ class BloscCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -170,7 +170,7 @@ class BytesCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -299,7 +299,7 @@ class CastValueCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -344,7 +344,7 @@ class Crc32cCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -396,7 +396,7 @@ class GzipCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -460,7 +460,7 @@ class ScaleOffsetCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -536,7 +536,7 @@ class ShardingIndexedCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -589,7 +589,7 @@ class TransposeCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -632,7 +632,7 @@ class VlenBytesCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -672,7 +672,7 @@ class VlenUtf8CodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 
@@ -736,7 +736,7 @@ class ZstdCodecObject(TypedDict, closed=True):
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
-    `resolve` reports a `false` as a problem at every extension point.
+    With `false`, a reader that does not recognize the codec may ignore it.
     """
 
 

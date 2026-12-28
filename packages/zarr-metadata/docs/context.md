@@ -124,10 +124,10 @@ except MetadataValidationError as error:
 # [('codecs', 1, 'configuration', 'level')]
 ```
 
-An unclaimed declaration is not a problem with the document. But a reader that does not understand a codec cannot decode the array's chunks.
+An unclaimed declaration is not a problem with the document. But a reader that does not understand a codec cannot decode the array's chunks, unless the codec says `"must_understand": false`. [Parsing and Validation](parsing-validation.md) covers that case.
 
-- `unclaimed_declarations` lists each declaration that nothing in the context claims. It leaves out an extra field that says `"must_understand": false`. A reader can use it to check that it understands everything it must before it opens the array.
-- `read_openable_node_metadata_v3` reports each of them as a problem.
+- `unclaimed_declarations` lists each declaration that nothing in the context claims and that a reader must understand. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with every declaration inside it. An empty result does not guarantee that a reader can decode the chunks. A reader that ignores a codec decodes with the remaining codecs, and those may not form a valid pipeline.
+- `read_openable_node_metadata_v3` reports each of them as a problem. It also reports each unclaimed declaration at or inside a codec or storage transformer that says `"must_understand": false`. The caller has to supply a definition for it or leave the optional declaration out. Use this function to check a document before opening the array.
 
 With a valid `gzip` level, the document reads in the new context, and only `unknown` is left:
 
