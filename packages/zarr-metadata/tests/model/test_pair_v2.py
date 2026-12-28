@@ -189,9 +189,11 @@ def test_a_model_read_in_two_scopes_that_read_it_alike_is_one_model() -> None:
     assert ZarrV2ArrayMetadata(document) == ZarrV2ArrayMetadata(document, same)
 
 
-@pytest.mark.parametrize("context", [None, SMALL, PRIVATE], ids=["core", "small", "private"])
+@pytest.mark.parametrize(
+    "context", [CORE_V2_CONTEXT, SMALL, PRIVATE], ids=["core", "small", "private"]
+)
 def test_a_model_round_trips_through_its_document_pickle_and_copy(
-    context: ZarrV2Context | None,
+    context: ZarrV2Context,
 ) -> None:
     """`from_json(m.to_json(), context=m.context)`, `from_key_value(m.to_key_value())`, `pickle` and `copy.deepcopy` each give an equal model in the same scope. A pickled reading unpickles as its model's own reading."""
     model = ZarrV2ArrayMetadata(ARRAY, context)

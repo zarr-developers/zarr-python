@@ -1,19 +1,19 @@
-"""The kinds of declaration in a Zarr v2 array document: a dtype, and a codec in `compressor` or `filters`.
+"""The kinds of declaration in a Zarr v2 array document: a dtype and a codec.
 
-A v2 dtype is written as a NumPy typestr, which is a byte order, a type
-code and a size, such as `<f4`
+A v2 dtype is written as a NumPy typestr: a byte order, a type code and a size,
+such as `<f4`
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L127-L150).
 A structured type is written as an array of field records
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L152-L174).
-The definition of a type is filed under its family, such as `float`, and
-the name carries the rest as configuration. For example, `<f4` reads as
-`float` with `{"byteorder": "<", "itemsize": 4}`, in the same way that a
-v3 `r16` reads as `r*` with `{"bits": 16}`. A records array reads as
-`struct`. The records are its configuration, and the type of each record
-is a nested declaration.
+The definition of a type is filed under its family, such as `float`. The typestr
+carries the rest as configuration. For example, `<f4` reads as `float` with
+`{"byteorder": "<", "itemsize": 4}`. An array of field records reads as
+`struct`. The records are its configuration, and the type of each record is a
+nested declaration.
 
-A v2 codec is a numcodecs configuration: an object whose `id` member
-names the codec and whose other members are its parameters
+A v2 codec is a numcodecs configuration, in `compressor` or `filters`. It is an
+object whose `id` member names the codec and whose other members are its
+parameters
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L76-L79).
 """
 
@@ -50,10 +50,16 @@ if TYPE_CHECKING:
 
 
 STRUCT_NAME: Final = "struct"
-"""The name that a records array reads as. No typestr has this spelling."""
+"""The name that an array of field records reads as.
+
+No typestr has this spelling.
+"""
 
 _RECORDS: Final = "fields"
-"""The one member of a struct's configuration: the records, which the document writes as the dtype itself."""
+"""The one member of a struct's configuration, which holds the records.
+
+The document writes the records as the dtype itself.
+"""
 
 FAMILIES: Final[Mapping[str, str]] = {
     "b": "bool",
@@ -68,19 +74,34 @@ FAMILIES: Final[Mapping[str, str]] = {
     "U": "str",
     "V": "void",
 }
-"""Each type code that the v2 spec lists, mapped to the family its definition is filed under."""
+"""The family that the definition of each v2 spec type code is filed under, by code."""
 
 # ASCII digits only: `\d` matches every Unicode digit, but NumPy does not read them.
 TYPESTR_PATTERN: Final = re.compile(r"([<>|])([A-Za-z])([0-9]*)(?:\[([0-9]*)([A-Za-z\u03bc]+)\])?")
-"""A typestr: a byte order, a type code, an optional size in bytes, and an optional bracketed time unit with its multiplier."""
+"""The pattern of a typestr.
+
+Its groups are the byte order, the type code, the size in bytes, and the
+multiplier and unit of a bracketed time unit. The size, the brackets and the
+multiplier are optional.
+"""
 
 
 def parse_typestr(name: str) -> tuple[str, dict[str, JSONValue]] | None:
-    """Split `name` into its type code and the values it carries. Return None if `name` is not a typestr.
+    """Split `name` into its type code and the values it carries.
 
-    The carried values are the byte order, the item size (only `|O`
-    omits it), and, when a unit is in brackets, the unit and its
-    multiplier. The multiplier is 1 when none is written.
+    Parameters
+    ----------
+    name : str
+        A dtype string as a document writes it.
+
+    Returns
+    -------
+    tuple of (str, dict) or None
+        The type code and the carried values. The values are `byteorder`,
+        `itemsize` when a size is written, and `unit` and `scale_factor` when a
+        unit is in brackets. Only the type code `O` may omit the size.
+        `scale_factor` is 1 when the brackets write no number. None if `name` is
+        not a typestr.
     """
     match = TYPESTR_PATTERN.fullmatch(name)
     if match is None:
@@ -99,11 +120,28 @@ def parse_typestr(name: str) -> tuple[str, dict[str, JSONValue]] | None:
 
 
 CODE_POINT_BYTES: Final = 4
-"""The bytes that one code point of a `U` type takes. The size in a `U` typestr counts code points, as NumPy writes it, so `<U3` is 12 bytes. The v2 spec says the size counts bytes for every type code, but zarr-python writes the typestr NumPy gives."""
+"""The number of bytes that one code point of a `U` type takes.
+
+The size in a `U` typestr counts code points. `<U3` is 12 bytes. NumPy writes
+the size that way, and zarr-python writes the typestr NumPy gives. The v2 spec
+says the size counts bytes for every type code.
+"""
 
 
 def item_bytes(name: str) -> int | None:
-    """The number of bytes that one item of the typestr `name` takes: its size, or four bytes per code point for `U`. None when `name` is not a typestr with a size, such as `|O`."""
+    """Return the number of bytes that one item of the typestr `name` takes.
+
+    Parameters
+    ----------
+    name : str
+        A typestr.
+
+    Returns
+    -------
+    int or None
+        The size the typestr writes, or four bytes per code point for `U`. None if
+        `name` is not a typestr with a size, such as `|O`.
+    """
     parsed = parse_typestr(name)
     if parsed is None:
         return None
@@ -120,11 +158,24 @@ _TYPESTR_PARTS: Final[Mapping[str, str]] = {
     "unit": "a unit",
     "scale_factor": "a unit",
 }
-"""How a message names the part of a typestr that each member of its configuration comes from."""
+"""How a message names the part of a typestr behind each configuration member."""
 
 
 def typestr_problem(name: str, at: Loc) -> ValidationProblem | None:
-    """Return the problem at `at` if `name` is not a typestr. Return None if it is a typestr."""
+    """Return the problem with `name` if it is not a typestr.
+
+    Parameters
+    ----------
+    name : str
+        A dtype string as a document writes it.
+    at : Loc
+        The location to give the problem.
+
+    Returns
+    -------
+    ValidationProblem or None
+        The problem, located at `at`. None if `name` is a typestr.
+    """
     if TYPESTR_PATTERN.fullmatch(name) is not None:
         if parse_typestr(name) is not None:
             return None
@@ -144,24 +195,37 @@ def typestr_problem(name: str, at: Loc) -> ValidationProblem | None:
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
 class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
-    """A v2 data type: one family of NumPy types, and the fill value an array of that family takes.
+    """A v2 data type: a family of NumPy types and the fill value an array of it takes.
 
-    The definition is filed under the family, such as `float`, and is
-    read for every typestr of the family. The byte order, size and unit
-    of the typestr are its configuration. The rules state which of those
-    the family accepts. `struct` is read for an array of field records,
-    with the configuration `{"fields": records}`. The document writes the
-    records as the dtype itself, so a problem in a record is located
-    without `fields`, for example at `("dtype", 0, 1)` for the type of the
-    first record. A definition's functions still find the type of that
-    record in `nested` at `("fields", 0, 1)`, its place in the
-    configuration.
+    The definition is filed under the family and is read for every typestr of the
+    family. The families are the values of `FAMILIES`, such as `float`, and
+    `struct`. `name` must be one of them. The set is closed: no definition can claim
+    a typestr whose type code is not a key of `FAMILIES`. The byte order, size, unit
+    and scale factor of the typestr are the configuration. The rules state which of those the
+    family accepts.
+
+    `struct` is read for an array of field records, with the configuration
+    `{"fields": records}`. The document writes the records as the dtype itself. A
+    problem in a record is therefore located without `fields`, for example at
+    `("dtype", 0, 1)` for the type of the first record. A rule receives the nested
+    declarations as its second argument, `nested`. There the type of that record is
+    at `("fields", 0, 1)`, its place in the configuration.
+
+    Raises
+    ------
+    TypeError
+        If `name` is not a family or `struct`. A name that is itself a typestr,
+        such as `<f4`, is refused.
     """
 
     label: ClassVar[str] = "v2 data type"
     """The name of the kind in error messages, "v2 data type"."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV2DataTypeDeclaration,)
-    """The declaration alias that annotates a configuration member holding a v2 dtype, `ZarrV2DataTypeDeclaration`. The type of each struct record is one."""
+    """The alias that annotates a configuration member holding a v2 dtype.
+
+    It is `ZarrV2DataTypeDeclaration`. The type of each struct record is annotated
+    with it.
+    """
 
     def _refusal(self) -> str | None:
         if parse_typestr(self.name) is not None:
@@ -271,11 +335,13 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
 class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
-    """A v2 codec: a numcodecs id, and the TypedDict that describes its parameters.
+    """A v2 codec: a numcodecs id and the TypedDict that describes its parameters.
 
-    A document writes `{"id": name, **parameters}`. The configuration of
-    the definition is the parameters, read at the location of the declaration
-    itself.
+    A document writes `{"id": name, **parameters}`. The id must be a non-empty
+    string. A value that is not an object, or has no string `id`, is not a codec
+    declaration. The parameters are the configuration of the definition. A document
+    writes them beside `id`. A problem in the `clevel` of a compressor is located at
+    `("compressor", "clevel")`.
     """
 
     label: ClassVar[str] = "v2 codec"

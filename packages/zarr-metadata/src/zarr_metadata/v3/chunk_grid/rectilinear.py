@@ -1,5 +1,4 @@
-"""
-Rectilinear chunk grid (zarr-extensions).
+"""The rectilinear chunk grid, from zarr-extensions.
 
 See https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/chunk-grids/rectilinear/README.md
 """
@@ -24,24 +23,28 @@ from zarr_metadata.v3._types.chunk_grid import (
 
 
 def canonical_dim_spec(spec: RectilinearDimSpec) -> RectilinearDimSpec:
-    """Return one dimension's chunk sizes in their simplest equivalent form.
+    """Return one dimension's chunk lengths in canonical form.
 
-    Runs of equal sizes collapse to `[size, count]` pairs, because that is
-    the spelling that does not grow with the number of chunks: a million
-    equal chunks is two numbers, not a million. A run of one stays a bare
-    size, and `[size, 1]` collapses to a bare size, because a pair adds no
-    information there. Adjacent spellings of the same size merge, which makes
-    this idempotent: `[[32, 2], 32]` and `[32, [32, 2]]` both become
-    `[[32, 3]]`.
+    Canonical form is the shortest equivalent spelling. Adjacent equal lengths merge
+    into one `[length, count]` run. A run of one is a bare length, and `[length, 1]`
+    becomes `length`. The function is idempotent. For example, `[[32, 2], 32]` and
+    `[32, [32, 2]]` both become `[[32, 3]]`.
 
-    A dimension-level bare integer is left alone. It is a *step* that
-    repeats until it covers the extent, so it is not equivalent to any
-    fixed list: expanding it would pin a grid that currently adapts, and
-    the two would diverge the moment the array were resized. For the same
-    reason a one-element list is never collapsed to a bare integer:
-    `[32]` declares exactly one chunk and `32` declares as many as it takes.
+    A bare integer for the whole dimension is returned unchanged. It is a step that
+    repeats until it covers the dimension, whatever the dimension's length. A fixed
+    list stops matching it when the array is resized. For the same reason a
+    one-element list is never collapsed to a bare integer: `[32]` declares exactly one
+    chunk, and `32` declares as many as it takes.
 
-    Assumes a spec the rules have accepted.
+    Parameters
+    ----------
+    spec : RectilinearDimSpec
+        One entry of `chunk_shapes`. It must already satisfy the grid's rules.
+
+    Returns
+    -------
+    RectilinearDimSpec
+        The entry in canonical form.
     """
     if not isinstance(spec, tuple):
         return spec
@@ -58,14 +61,26 @@ def canonical_dim_spec(spec: RectilinearDimSpec) -> RectilinearDimSpec:
 def canonical_chunk_shapes(
     chunk_shapes: tuple[RectilinearDimSpec, ...],
 ) -> tuple[RectilinearDimSpec, ...]:
-    """Return every dimension's chunk sizes in their simplest equivalent form."""
+    """Return every dimension's chunk lengths in canonical form.
+
+    Parameters
+    ----------
+    chunk_shapes : tuple of RectilinearDimSpec
+        The `chunk_shapes` of a rectilinear configuration, one entry per dimension.
+        It must already satisfy the grid's rules.
+
+    Returns
+    -------
+    tuple of RectilinearDimSpec
+        Each entry as `canonical_dim_spec` returns it.
+    """
     return tuple(canonical_dim_spec(spec) for spec in chunk_shapes)
 
 
 def _canonical(
     configuration: RectilinearChunkGridConfiguration,
 ) -> RectilinearChunkGridConfiguration:
-    """Run-length encode the chunk sizes, because that spelling does not grow as the array grows."""
+    """Return the configuration with its `chunk_shapes` in canonical form."""
     return RectilinearChunkGridConfiguration(
         kind=configuration["kind"],
         chunk_shapes=canonical_chunk_shapes(configuration["chunk_shapes"]),
@@ -75,13 +90,13 @@ def _canonical(
 def _shape_rules(
     configuration: RectilinearChunkGridConfiguration, nested: Nested, shape: tuple[int, ...]
 ) -> Iterator[ValidationProblem]:
-    """Check that there are chunk lengths for each of the array's dimensions, and that they cover the dimension.
+    """Check that `chunk_shapes` has an entry per dimension and each list covers it.
 
     "The length of `chunk_shapes` MUST match the number of dimensions of
     the array", and "The sum of the edge lengths MUST equal or exceed `L`"
     (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/chunk-grids/rectilinear/README.md?plain=1#L62-L95).
-    A bare integer repeats until it covers the dimension, so it always
-    passes this check.
+    A bare integer repeats until it covers the dimension. It always passes. If the
+    number of entries is wrong, that is the only problem reported.
     """
     chunk_shapes = configuration["chunk_shapes"]
     if len(chunk_shapes) != len(shape):
@@ -109,12 +124,11 @@ def _chunk_lengths(
 ) -> Lengths:
     """Return, for each axis, every chunk length that its entry lists.
 
-    A bare integer is the length of every chunk along its axis. A list
-    gives the length of each chunk, and a `[length, count]` pair gives
-    `count` chunks of that length
+    A bare integer is the length of every chunk along its axis. A list gives the
+    length of each chunk. A `[length, count]` pair gives `count` chunks of that length
     (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/chunk-grids/rectilinear/README.md?plain=1#L62-L95).
-    Every listed length counts, including the length of a chunk past the
-    array's edge, which the array grows into when it is resized.
+    Every listed length counts. That includes the length of a chunk past the array's
+    edge, where the array grows when it is resized.
     """
     return tuple(
         frozenset({spec})
@@ -131,7 +145,15 @@ RECTILINEAR_CHUNK_GRID: Final = ChunkGridDefinition(
     shape_rules=_shape_rules,
     chunk_lengths=_chunk_lengths,
 )
-"""The `rectilinear` chunk grid."""
+"""The definition of the `rectilinear` chunk grid.
+
+Checked against an array's shape, `chunk_shapes` must have one entry per dimension.
+The chunk lengths of an entry written as a list must sum to at least the
+dimension's length. An entry written as a bare integer always covers its dimension.
+
+Canonical form merges adjacent equal chunk lengths into `[length, count]` runs.
+`canonical_dim_spec` describes it.
+"""
 
 
 __all__ = [
