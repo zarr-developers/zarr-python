@@ -653,7 +653,7 @@ def test_error_create_default_names_the_members_it_filled_in() -> None:
             },
         ),
         (ZarrV2ArrayMetadata, {"fill_value": 3, "attributes": {"k": "v"}}),
-        (ZarrV2ArrayMetadata, {"dimension_separator": UNSET}),
+        (ZarrV2ArrayMetadata, {"dimension_separator": "/"}),
         (ZarrV2GroupMetadata, {"attributes": {"k": "v"}}),
         (ZarrV2GroupMetadata, {"attributes": UNSET}),
     ],
@@ -663,7 +663,7 @@ def test_error_create_default_names_the_members_it_filled_in() -> None:
         "v3-group",
         "v3-group-consolidated-model",
         "v2-array",
-        "v2-array-unset",
+        "v2-array-optional-member",
         "v2-group",
         "v2-group-unset",
     ],
@@ -2702,10 +2702,9 @@ def test_v2_absent_dimension_separator_means_dot() -> None:
     like '0.0'. The model reports '.' and compares equal to a document that
     writes '.', but `to_json` and `to_key_value` write the document as it was
     read, without the key. `replace` with `UNSET` removes the key."""
-    explicit = ZarrV2ArrayMetadata.create_default()
-    doc = dict(explicit.to_json())
-    del doc["dimension_separator"]
-    model = ZarrV2ArrayMetadata.from_json(doc)
+    explicit = ZarrV2ArrayMetadata.create_default(dimension_separator=".")
+    assert explicit.to_json().get("dimension_separator") == "."
+    model = ZarrV2ArrayMetadata.create_default()
     assert model.dimension_separator == "."
     assert "dimension_separator" not in model.to_json()
     assert b"dimension_separator" not in model.to_key_value()[".zarray"]
@@ -2719,12 +2718,10 @@ def test_v2_absent_dimension_separator_means_dot() -> None:
 def test_v2_from_key_value_without_separator_means_dot() -> None:
     """The .zarray store-file path applies the same '.' default for an absent
     dimension_separator key."""
-    doc = {
-        k: v
-        for k, v in ZarrV2ArrayMetadata.create_default().to_json().items()
-        if k not in ("dimension_separator", "attributes")
-    }
     import json as _json
+
+    doc = ZarrV2ArrayMetadata.create_default().to_json()
+    assert "dimension_separator" not in doc
 
     model = ZarrV2ArrayMetadata.from_key_value({".zarray": _json.dumps(doc).encode()})
     assert model.dimension_separator == "."

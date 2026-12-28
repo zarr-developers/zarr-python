@@ -1190,9 +1190,8 @@ class ZarrV2ArrayMetadata(Keyed):
         """Return a scalar `|u1` array with `overrides` applied, read in `context`.
 
         The default members are `shape` `()`, `chunks` `()`, `dtype` `"|u1"`,
-        `fill_value` `0`, `order` `"C"`, `compressor` `null`, `filters` `null` and
-        `dimension_separator` `"."`. The default `dimension_separator` is written in the
-        document, not omitted.
+        `fill_value` `0`, `order` `"C"`, `compressor` `null` and `filters` `null`.
+        `dimension_separator` is left out of the document, which means `"."`.
 
         Two members are derived from another member, unless they are given:
 
@@ -1329,7 +1328,6 @@ _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
         "order": "C",
         "compressor": None,
         "filters": None,
-        "dimension_separator": ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR,
     }
 )
 """The document of `ZarrV2ArrayMetadata.create_default` given no overrides.
