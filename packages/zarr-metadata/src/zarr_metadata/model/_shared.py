@@ -265,16 +265,15 @@ class Derived(Generic[X]):
     """
 
 
-def created(
-    model: Callable[..., M],
+def default_document(
     context: X,
     *,
     fixed: Mapping[str, object],
     defaults: Mapping[str, object],
     derived: Sequence[Derived[X]],
     given: Mapping[str, object],
-) -> M:
-    """Return the model of the document that `create_default` builds.
+) -> dict[str, object]:
+    """Return the document that `create_default` reads.
 
     The document holds the `fixed` members, then the `given` members over the
     `defaults`, then each derived member. A member is derived, in the order of
@@ -287,10 +286,8 @@ def created(
 
     Parameters
     ----------
-    model : callable
-        The model class. It is called with the document and `context`.
     context : X
-        The context the model is read in.
+        The context the members are derived in.
     fixed : Mapping of str to object
         The members every document of the model has.
     defaults : Mapping of str to object
@@ -298,6 +295,47 @@ def created(
         problems in any context.
     derived : Sequence of Derived
         The members to derive.
+    given : Mapping of str to object
+        The members the caller gave.
+
+    Returns
+    -------
+    dict of str to object
+        The document. It is not read, so it may have a problem.
+
+    Notes
+    -----
+    Because `defaults` has no problems in any context, a member is derived only
+    from a member given. For example, the default data type's fill value needs no
+    definition of the data type.
+    """
+    document: dict[str, object] = {**defaults, **given}
+    for derivation in derived:
+        if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
+            document[derivation.member] = derivation.derive(document, context)
+    return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
+
+
+def created(
+    model: Callable[..., M],
+    context: object,
+    document: Mapping[str, object],
+    *,
+    fixed: Mapping[str, object],
+    given: Mapping[str, object],
+) -> M:
+    """Return the model of the document that `default_document` returned.
+
+    Parameters
+    ----------
+    model : callable
+        The model class. It is called with the document and `context`.
+    context : object
+        The context the model is read in.
+    document : Mapping of str to object
+        The document to read.
+    fixed : Mapping of str to object
+        The members every document of the model has.
     given : Mapping of str to object
         The members the caller gave.
 
@@ -312,24 +350,13 @@ def created(
         If the document has a problem. A note names each member that was not
         given and its value, since a problem may come from a default that does
         not fit a member given.
-
-    Notes
-    -----
-    Because `defaults` has no problems in any context, a member is derived only
-    from a member given. For example, the default data type's fill value needs no
-    definition of the data type.
     """
-    document: dict[str, object] = {**defaults, **given}
-    for derivation in derived:
-        if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
-            document[derivation.member] = derivation.derive(document, context)
-    written = {key: value for key, value in document.items() if value is not UNSET}
     try:
-        return model({**fixed, **written}, context=context)
+        return model(document, context=context)
     except MetadataValidationError as error:
-        filled = [key for key in written if key not in given]
+        filled = [key for key in document if key not in given and key not in fixed]
         if len(filled) != 0:
-            values = ", ".join(f"{key} = {json.dumps(written[key])}" for key in filled)
+            values = ", ".join(f"{key} = {json.dumps(document[key])}" for key in filled)
             error.add_note(f"create_default filled in the members not given: {values}")
         raise
 

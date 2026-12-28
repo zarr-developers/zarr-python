@@ -72,6 +72,7 @@ from zarr_metadata.model._shared import (
     StoreKey,
     canonical_members,
     check_literal,
+    default_document,
     load_store_json,
     located_conflicts,
     member_changes,
@@ -706,12 +707,7 @@ class ZarrV3GroupMetadata(Keyed):
             If the resulting document has a problem.
         """
         require_context(context, ZarrV3Context)
-        changes = member_changes(
-            overrides, ZarrV3GroupMetadataUpdate, GroupExtraFieldDefinition.spec_members
-        )
-        given = {key: value for key, value in changes.items() if value is not UNSET}
-        document = {"zarr_format": 3, "node_type": "group", **_written(given, context)}
-        return cls(document, context=context)
+        return cls(_default_document(context, overrides), context=context)
 
     @classmethod
     def from_json(
@@ -777,6 +773,21 @@ class ZarrV3GroupMetadata(Keyed):
         """
         require_context(context, ZarrV3Context)
         return cls(load_store_json(mapping, ZARR_V3_GROUP_METADATA_STORE_KEY), context=context)
+
+
+def _default_document(
+    context: ZarrV3Context, members: ZarrV3GroupMetadataUpdate
+) -> dict[str, object]:
+    given = member_changes(
+        members, ZarrV3GroupMetadataUpdate, GroupExtraFieldDefinition.spec_members
+    )
+    return default_document(
+        context,
+        fixed={"zarr_format": 3, "node_type": "group"},
+        defaults={},
+        derived=(),
+        given=_written(given, context),
+    )
 
 
 def _written(members: Mapping[str, object], context: ZarrV3Context) -> dict[str, object]:

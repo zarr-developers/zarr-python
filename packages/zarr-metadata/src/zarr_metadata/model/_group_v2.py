@@ -49,6 +49,7 @@ from zarr_metadata.model._shared import (
     StoreKey,
     canonical_members,
     check_literal,
+    default_document,
     load_store_json,
     located_conflicts,
     member_changes,
@@ -710,9 +711,8 @@ class ZarrV2GroupMetadata(Keyed):
             its value is a declaration instead of JSON, or `context` is not a
             `ZarrV2Context`.
         """
-        changes = member_changes(overrides, ZarrV2GroupMetadataUpdate, frozenset())
-        given = {key: value for key, value in changes.items() if value is not UNSET}
-        return cls({"zarr_format": 2, **given}, context=context)
+        require_context(context, ZarrV2Context)
+        return cls(_default_document(context, overrides), context=context)
 
     @classmethod
     def from_json(
@@ -788,6 +788,18 @@ class ZarrV2GroupMetadata(Keyed):
         if reading.metadata is None:
             raise MetadataValidationError(reading.problems)
         return reading.metadata
+
+
+def _default_document(
+    context: ZarrV2Context, members: ZarrV2GroupMetadataUpdate
+) -> dict[str, object]:
+    return default_document(
+        context,
+        fixed={"zarr_format": 2},
+        defaults={},
+        derived=(),
+        given=member_changes(members, ZarrV2GroupMetadataUpdate, frozenset()),
+    )
 
 
 ZarrV2NodeMetadata = TypeAliasType("ZarrV2NodeMetadata", ZarrV2ArrayMetadata | ZarrV2GroupMetadata)

@@ -45,6 +45,7 @@ from zarr_metadata.model._shared import (
     StoreKey,
     canonical_members,
     created,
+    default_document,
     dimension_lengths,
     load_store_json,
     located_conflicts,
@@ -1112,14 +1113,14 @@ class ZarrV3ArrayMetadata(Keyed):
         given = member_changes(
             overrides, ZarrV3ArrayMetadataUpdate, ArrayExtraFieldDefinition.spec_members
         )
-        return created(
-            cls,
+        document = default_document(
             context,
-            fixed={"zarr_format": 3, "node_type": "array"},
+            fixed=_FIXED_MEMBERS,
             defaults=_DEFAULT_MEMBERS,
             derived=_DERIVED_MEMBERS,
             given=given,
         )
+        return created(cls, context, document, fixed=_FIXED_MEMBERS, given=given)
 
     @classmethod
     def from_json(
@@ -1194,6 +1195,11 @@ class ZarrV3ArrayMetadata(Keyed):
         require_context(context, ZarrV3Context)
         return cls(load_store_json(mapping, ZARR_V3_ARRAY_METADATA_STORE_KEY), context=context)
 
+
+_FIXED_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
+    {"zarr_format": 3, "node_type": "array"}
+)
+"""The members every document of the model has."""
 
 _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
     {
