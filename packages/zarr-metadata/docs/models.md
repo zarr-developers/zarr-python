@@ -144,6 +144,48 @@ To change a model, use one of these methods:
 - `canonicalize` returns the model with its document in its simplest
   equivalent spelling. See [Canonical documents](#canonical-documents).
 
+## Starting from a default document
+
+`create_default` returns the model of a small, valid document: a scalar
+array, or a group with no attributes. It takes the members `replace`
+takes. For an array, it derives the chunks, the `fill_value` and the v3
+`codecs` from the `shape` and data type, unless you give them. A
+`data_type` of `"string"` gets a `fill_value` of `""` and the `vlen-utf8`
+codec.
+
+`default_array_metadata_v3`, `default_group_metadata_v3`,
+`default_array_metadata_v2` and `default_group_metadata_v2` return that
+document as JSON, before it is read. Use one to make several changes that
+are only valid together, or to build a document with a problem on purpose:
+
+```python test="true" session="models"
+from zarr_metadata.model import ZarrV3ArrayMetadata, default_array_metadata_v3
+
+document = default_array_metadata_v3(shape=(4,), data_type="string")
+assert document["fill_value"] == ""
+
+document["shape"] = (8,)  # does not change the chunk grid, which was derived from (4,)
+document["codecs"] = (*document["codecs"], {"name": "gzip", "configuration": {"level": 5}})
+array = ZarrV3ArrayMetadata.from_json(document)
+assert [codec.name for codec in array.codecs] == ["vlen-utf8", "gzip"]
+```
+
+The members of an array are derived once, when the function is called. Changing
+`data_type` in the document afterwards does not change its `fill_value` or
+`codecs`, so give the data type to the function.
+
+For an array, the `context` is used to find the data type's definition, which says what
+its default fill value is and, in v3, its default codec. Some data types
+have no default fill value, and neither does one the context does not
+claim. In v2 the `fill_value` is then `null`, which means none. A v3
+document needs a fill value, so `default_array_metadata_v3` raises
+`MetadataValidationError` unless you give one. The default data type,
+`uint8` in v3 and `|u1` in v2, has a fill value of `0` in every context
+that does not say otherwise.
+
+A v3 group may be given a `ZarrV3ConsolidatedMetadata`. Its models are read
+in the `context`, and the group's document holds their documents.
+
 ## Writing store bytes
 
 `to_key_value` writes a model's document as the JSON bytes a store holds.

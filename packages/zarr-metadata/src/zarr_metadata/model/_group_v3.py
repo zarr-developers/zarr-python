@@ -81,6 +81,7 @@ from zarr_metadata.model._shared import (
     refined_document,
     simplest_members,
     unclaimed_declarations_of,
+    whole_document,
 )
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
@@ -787,6 +788,48 @@ def _default_document(
         defaults={},
         derived={},
         given=_written(given, context),
+    )
+
+
+def default_group_metadata_v3(
+    *,
+    context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
+    **members: Unpack[ZarrV3GroupMetadataUpdate],
+) -> ZarrV3GroupMetadataJSON:
+    """Return the document that `ZarrV3GroupMetadata.create_default` reads.
+
+    The document is not read, so it may have a problem for a reader to report. Each
+    object and array in it is a copy, which the caller may change. A value that is not
+    JSON is held as given.
+
+    Parameters
+    ----------
+    context : ZarrV3Context, optional
+        The context to read a given `ZarrV3ConsolidatedMetadata` in. Defaults to
+        `CORE_AND_EXTENSIONS_CONTEXT`.
+    **members : ZarrV3GroupMetadataUpdate
+        The members to set. They are what `replace` takes, including `UNSET` to drop a
+        member and a `ZarrV3ConsolidatedMetadata` as `consolidated_metadata`, whose
+        document is written.
+
+    Returns
+    -------
+    ZarrV3GroupMetadataJSON
+        The document.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV3Context`, or `members` holds what `replace`
+        refuses with `TypeError`.
+    MetadataValidationError
+        If a given `ZarrV3ConsolidatedMetadata` has a problem in `context`.
+    """
+    require_context(context, ZarrV3Context)
+    document = _default_document(context, members)
+    return cast(
+        "ZarrV3GroupMetadataJSON",
+        whole_document(document, ZarrV3GroupMetadataJSON.__required_keys__),
     )
 
 

@@ -16,6 +16,7 @@ from zarr_metadata.model import (
     ZarrV3ConsolidatedMetadataInput,
     ZarrV3GroupMetadata,
     ZarrV3NodeMetadataInput,
+    default_group_metadata_v3,
     read_consolidated_metadata_v3,
     read_group_metadata_v3,
 )
@@ -196,6 +197,9 @@ def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_sco
     for write in (
         lambda: group.replace(consolidated_metadata=held),
         lambda: ZarrV3GroupMetadata.create_default(
+            context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
+        ),
+        lambda: default_group_metadata_v3(
             context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
         ),
     ):

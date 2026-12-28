@@ -7,6 +7,7 @@ import math
 import pickle
 from collections import UserDict
 from collections.abc import Callable
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypeGuard, cast, get_args, get_origin, get_type_hints
 
 import pytest
@@ -46,6 +47,10 @@ from zarr_metadata.model import (
     ZarrV3ArrayMetadataUpdate,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
+    default_array_metadata_v2,
+    default_array_metadata_v3,
+    default_group_metadata_v2,
+    default_group_metadata_v3,
     is_node_name_v3,
     is_node_path_v3,
     read_array_metadata_v2,
@@ -368,6 +373,19 @@ def _grid(*chunk_shape: int) -> dict[str, Any]:
     return {"name": "regular", "configuration": {"chunk_shape": chunk_shape}}
 
 
+_BUILD_AND_READ: dict[object, tuple[Callable[..., Any], Callable[..., Any]]] = {
+    ZarrV3ArrayMetadata: (default_array_metadata_v3, read_array_metadata_v3),
+    ZarrV3GroupMetadata: (default_group_metadata_v3, read_group_metadata_v3),
+    ZarrV2ArrayMetadata: (default_array_metadata_v2, read_array_metadata_v2),
+    ZarrV2GroupMetadata: (default_group_metadata_v2, read_group_metadata_v2),
+}
+
+
+def _default_document(model: object, arguments: dict[str, Any]) -> dict[str, Any]:
+    build, _ = _BUILD_AND_READ[model]
+    return dict(build(**arguments))
+
+
 def _acme_vlen_text(configuration: EmptyConfiguration, nested: Nested) -> "ZarrV3CodecDeclaration":
     """The `acme.vlen-text` codec, alone."""
     return {"name": "acme.vlen-text"}
@@ -535,6 +553,12 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
         (ZarrV3ArrayMetadata, ZarrV3Context(), {}, {"fill_value": 0, "codecs": (_LITTLE_BYTES,)}),
         (ZarrV3ArrayMetadata, _UINT8_IS_7_CONTEXT, {}, {"fill_value": 7}),
         (ZarrV3ArrayMetadata, _UINT8_WITHOUT_DEFAULT_CONTEXT, {}, {"fill_value": 0}),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"extra_fields": {"acme": {"must_understand": False}}, "attributes": {"a": [1]}},
+            {"acme": {"must_understand": False}, "attributes": {"a": (1,)}},
+        ),
         (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {}, {"chunks": (), "fill_value": 0}),
         (ZarrV2ArrayMetadata, ZarrV2Context(), {}, {"fill_value": 0}),
         (ZarrV2ArrayMetadata, _V2_UINT_IS_7_CONTEXT, {}, {"fill_value": 7}),
@@ -555,14 +579,15 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
         ),
     ],
 )
-def test_create_default_derives_the_members_not_given(
+def test_default_array_metadata_derives_the_members_not_given(
     model: Any,  # noqa: ANN401
     context: Any,  # noqa: ANN401
     overrides: dict[str, Any],
     expected: dict[str, Any],
 ) -> None:
-    """`create_default` derives each member that depends on a member given, when it is not given itself: the chunk grid (v3) or chunks (v2) from `shape`, one chunk covering the array with a length of 1 for a dimension of length 0; the fill value from the data type's default, `null` for a v2 dtype with none; and, in v3, the codecs from the array -> bytes codec the data type declares, such as `vlen-utf8` for `string` or an extension's own codec, and `bytes` for a data type that declares none. A member given is kept. The document writes the members in the order it always has."""
-    document = dict(model.create_default(context=context, **overrides).to_json())
+    """A default document derives each member that depends on another, when it is not given itself: the chunk grid (v3) or chunks (v2) from `shape`, one chunk covering the array with a length of 1 for a dimension of length 0; the fill value from the data type's default, `null` for a v2 dtype with none; and, in v3, the codecs from the array -> bytes codec the data type declares, such as `vlen-utf8` for `string` or an extension's own codec, and `bytes` for a data type that declares none. A member given is kept. The document writes the members in the order it always has."""
+    document = _default_document(model, {"context": context, **overrides})
+    assert model.create_default(context=context, **overrides).to_json() == document
     assert {key: document[key] for key in expected} == expected
     assert [type(document[key]) for key in expected] == [type(expected[key]) for key in expected]
     order = (
@@ -589,15 +614,114 @@ def test_giving_the_default_data_type_changes_nothing(
     context: Any,  # noqa: ANN401
     default: dict[str, Any],
 ) -> None:
-    given = model.create_default(context=context, **default)
-    assert given.to_json() == model.create_default(context=context).to_json()
+    without = {"context": context}
+    assert _default_document(model, {**without, **default}) == _default_document(model, without)
 
 
 def test_the_default_data_type_has_its_fill_value_however_it_is_spelled() -> None:
-    document = ZarrV3ArrayMetadata.create_default(
-        context=ZarrV3Context(), data_type={"name": "uint8"}
-    ).to_json()
+    document = default_array_metadata_v3(context=ZarrV3Context(), data_type={"name": "uint8"})
     assert (document["data_type"], document["fill_value"]) == ({"name": "uint8"}, 0)
+
+
+@pytest.mark.parametrize("model", _BUILD_AND_READ)
+def test_a_default_document_is_the_callers_to_change(model: Any) -> None:  # noqa: ANN401
+    attributes = {"a": {"b": 1}}
+    first = _default_document(model, {"attributes": attributes})
+    pristine = copy.deepcopy(first)
+    mutate_nested_containers(first)
+    assert attributes == {"a": {"b": 1}}
+    assert _default_document(model, {"attributes": attributes}) == pristine
+    shown = model.create_default(attributes=attributes).attributes
+    assert json.dumps(_default_document(model, {"attributes": shown})) == json.dumps(pristine)
+
+
+@pytest.mark.parametrize("not_json", [{1}, {1: "x"}, b"x"])
+@pytest.mark.parametrize("model", _BUILD_AND_READ)
+def test_a_default_document_with_a_value_that_is_not_json_is_the_callers_to_change(
+    model: Any,  # noqa: ANN401
+    not_json: object,
+) -> None:
+    attributes = {"a": not_json, "b": {"c": [1, {"d": 2}]}, "e": MappingProxyType({"f": [3]})}
+    pristine = {"a": copy.deepcopy(not_json), "b": {"c": [1, {"d": 2}]}, "e": {"f": [3]}}
+    document = _default_document(model, {"attributes": attributes})
+    assert document["attributes"] == {"a": not_json, "b": {"c": (1, {"d": 2})}, "e": {"f": (3,)}}
+    mutate_nested_containers(document)
+    assert attributes == pristine
+
+
+def test_a_default_document_copies_the_levels_a_reader_walks() -> None:
+    given: dict[str, Any] = {"a": b"x"}
+    for _ in range(2000):
+        given = {"a": given}
+    held = _default_document(ZarrV3ArrayMetadata, {"attributes": given})["attributes"]
+    copied_levels = 0
+    while held is not given:
+        copied_levels += 1
+        held, given = held["a"], given["a"]
+    assert copied_levels == JSON_DEPTH - 1
+
+
+@pytest.mark.parametrize(
+    ("model", "members", "problems"),
+    [
+        (
+            ZarrV3ArrayMetadata,
+            {"dimension_names": ("x",)},
+            [(("dimension_names",), "invalid_value")],
+        ),
+        (ZarrV3ArrayMetadata, {"shape": (-1,)}, [(("shape", 0), "invalid_value")]),
+        (ZarrV3ArrayMetadata, {"data_type": 1}, [(("data_type",), "invalid_type")]),
+        (ZarrV3ArrayMetadata, {"attributes": {"a": {1}}}, [(("attributes", "a"), "invalid_type")]),
+        (ZarrV3GroupMetadata, {"attributes": {"a": {1}}}, [(("attributes", "a"), "invalid_type")]),
+        (
+            ZarrV3GroupMetadata,
+            {"consolidated_metadata": None},
+            [(("consolidated_metadata",), "invalid_type")],
+        ),
+        (ZarrV2GroupMetadata, {"attributes": {"a": {1}}}, [(("attributes", "a"), "invalid_type")]),
+        (ZarrV2ArrayMetadata, {"chunks": (2,)}, [(("chunks",), "invalid_value")]),
+        (ZarrV2ArrayMetadata, {"shape": (-1,)}, [(("shape",), "invalid_value")]),
+        (ZarrV2ArrayMetadata, {"dtype": 1}, [(("dtype",), "invalid_type")]),
+        (
+            ZarrV2ArrayMetadata,
+            {"dtype": (("a", "foo"),)},
+            [(("dtype", 0, 1), "invalid_value"), (("fill_value",), "invalid_type")],
+        ),
+    ],
+)
+def test_a_default_document_may_have_problems(
+    model: Any,  # noqa: ANN401
+    members: dict[str, Any],
+    problems: list[tuple[tuple[str | int, ...], str]],
+) -> None:
+    document = _default_document(model, members)
+    assert document == {**_default_document(model, {}), **members}
+    _, read = _BUILD_AND_READ[model]
+    assert [(p.loc, p.kind) for p in read(document).problems] == problems
+
+
+@pytest.mark.parametrize(
+    ("model", "members", "missing"),
+    [
+        (ZarrV3ArrayMetadata, {"data_type": "acme.unknown"}, "fill_value"),
+        (ZarrV3ArrayMetadata, {"data_type": UNSET}, "data_type"),
+        (ZarrV2ArrayMetadata, {"dtype": UNSET}, "dtype"),
+    ],
+)
+def test_error_a_default_document_is_never_without_a_required_member(
+    model: Any,  # noqa: ANN401
+    members: dict[str, Any],
+    missing: str,
+) -> None:
+    with pytest.raises(MetadataValidationError) as raised:
+        _default_document(model, members)
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [((missing,), "missing_key")]
+
+
+@pytest.mark.parametrize("model", _BUILD_AND_READ)
+def test_error_a_default_document_takes_no_unknown_member(model: Any) -> None:  # noqa: ANN401
+    with pytest.raises(TypeError, match="unknown member 'shapes'"):
+        _default_document(model, {"shapes": ()})
 
 
 def test_error_create_default_needs_a_fill_value_for_a_data_type_without_a_default() -> None:
@@ -673,7 +797,9 @@ def test_create_default_takes_the_members_replace_takes(
 ) -> None:
     """Every model's `create_default` takes the same keyword members as its `replace`, including `UNSET` to drop a member and, for a v3 group, a `ZarrV3ConsolidatedMetadata` as `consolidated_metadata`. For members that no other member is derived from, applying them at creation gives the same model as applying them afterwards: `replace` derives nothing, so a `shape` or data type given to it keeps the grid and fill value of the model it is called on."""
     kind = cast("Any", model)
-    assert kind.create_default(**members) == kind.create_default().replace(**members)
+    created = kind.create_default(**members)
+    assert created == kind.create_default().replace(**members)
+    assert created.to_json() == _default_document(model, members)
 
 
 def test_v2_create_default_is_valid_empty_array() -> None:

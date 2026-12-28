@@ -57,6 +57,7 @@ from zarr_metadata.model._shared import (
     reading_of,
     unexpected_keys,
     validate_attributes,
+    whole_document,
 )
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2.array import ZARR_V2_ARRAY_METADATA_STORE_KEY
@@ -799,6 +800,42 @@ def _default_document(
         defaults={},
         derived={},
         given=member_changes(members, ZarrV2GroupMetadataUpdate, frozenset()),
+    )
+
+
+def default_group_metadata_v2(
+    *, context: ZarrV2Context = CORE_V2_CONTEXT, **members: Unpack[ZarrV2GroupMetadataUpdate]
+) -> ZarrV2GroupMetadataJSON:
+    """Return the document that `ZarrV2GroupMetadata.create_default` reads.
+
+    The document is not read, so it may have a problem for a reader to report. Each
+    object and array in it is a copy, which the caller may change. A value that is not
+    JSON is held as given.
+
+    Parameters
+    ----------
+    context : ZarrV2Context, optional
+        Does not change the document. It is taken so that every `default_*` function is
+        called the same way. Defaults to `CORE_V2_CONTEXT`.
+    **members : ZarrV2GroupMetadataUpdate
+        The members to set. `UNSET` leaves the member out.
+
+    Returns
+    -------
+    ZarrV2GroupMetadataJSON
+        The document.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV2Context`, or `members` holds what `replace`
+        refuses with `TypeError`.
+    """
+    require_context(context, ZarrV2Context)
+    document = _default_document(context, members)
+    return cast(
+        "ZarrV2GroupMetadataJSON",
+        whole_document(document, ZarrV2GroupMetadataJSON.__required_keys__),
     )
 
 

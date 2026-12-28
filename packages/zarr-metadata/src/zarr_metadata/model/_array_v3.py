@@ -54,6 +54,7 @@ from zarr_metadata.model._shared import (
     simplest,
     simplest_members,
     unclaimed_declarations_of,
+    whole_document,
 )
 from zarr_metadata.v3._common import ZarrV3DeclarationJSON, ZarrV3ExtensionField
 from zarr_metadata.v3._context import ZarrV3Context
@@ -1271,6 +1272,60 @@ _DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV3Conte
     )
 )
 """The members that `ZarrV3ArrayMetadata.create_default` derives from another member."""
+
+
+def default_array_metadata_v3(
+    *,
+    context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
+    **members: Unpack[ZarrV3ArrayMetadataUpdate],
+) -> ZarrV3ArrayMetadataJSON:
+    """Return the document that `ZarrV3ArrayMetadata.create_default` reads.
+
+    The members that are not given are defaults, or are derived from `shape` and
+    `data_type`. They are derived once, when this function is called. Changing `shape` or
+    `data_type` in the document afterwards does not change them.
+
+    The document is not read, so it may have a problem for a reader to report. Each
+    object and array in it is a copy, which the caller may change. A value that is not
+    JSON is held as given.
+
+    Parameters
+    ----------
+    context : ZarrV3Context, optional
+        The context to find the definition of the `data_type` in. Defaults to
+        `CORE_AND_EXTENSIONS_CONTEXT`.
+    **members : ZarrV3ArrayMetadataUpdate
+        The members to set. They are what `replace` takes, including `UNSET` to drop a
+        member.
+
+    Returns
+    -------
+    ZarrV3ArrayMetadataJSON
+        The document.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV3Context`, or `members` holds what `replace`
+        refuses with `TypeError`.
+    MetadataValidationError
+        If the document would have no value for a required member, such as the
+        `fill_value` of a data type that has no default.
+    """
+    require_context(context, ZarrV3Context)
+    document = default_document(
+        context,
+        fixed=_FIXED_MEMBERS,
+        defaults=_DEFAULT_MEMBERS,
+        derived=_DERIVED_MEMBERS,
+        given=member_changes(
+            members, ZarrV3ArrayMetadataUpdate, ArrayExtraFieldDefinition.spec_members
+        ),
+    )
+    return cast(
+        "ZarrV3ArrayMetadataJSON",
+        whole_document(document, ZarrV3ArrayMetadataJSON.__required_keys__),
+    )
 
 
 def array_key_of(

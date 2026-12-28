@@ -59,6 +59,7 @@ from zarr_metadata.model._shared import (
     reading_of,
     simplest,
     unclaimed_declarations_of,
+    whole_document,
 )
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2._declaration_json import ZarrV2DataTypeMetadata
@@ -1375,3 +1376,53 @@ _DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV2Conte
     )
 )
 """The members that `ZarrV2ArrayMetadata.create_default` derives from another member."""
+
+
+def default_array_metadata_v2(
+    *, context: ZarrV2Context = CORE_V2_CONTEXT, **members: Unpack[ZarrV2ArrayMetadataUpdate]
+) -> ZarrV2ArrayMetadataJSON:
+    """Return the document that `ZarrV2ArrayMetadata.create_default` reads.
+
+    The members that are not given are defaults, or are derived from `shape` and
+    `dtype`. They are derived once, when this function is called. Changing `shape` or
+    `dtype` in the document afterwards does not change them.
+
+    The document is not read, so it may have a problem for a reader to report. Each
+    object and array in it is a copy, which the caller may change. A value that is not
+    JSON is held as given.
+
+    Parameters
+    ----------
+    context : ZarrV2Context, optional
+        The context to find the definition of the `dtype` in. Defaults to
+        `CORE_V2_CONTEXT`.
+    **members : ZarrV2ArrayMetadataUpdate
+        The members to set. They are what `replace` takes, including `UNSET` to drop a
+        member.
+
+    Returns
+    -------
+    ZarrV2ArrayMetadataJSON
+        The document.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV2Context`, or `members` holds what `replace`
+        refuses with `TypeError`.
+    MetadataValidationError
+        If the document would have no value for a required member, such as a `dtype`
+        given as `UNSET`.
+    """
+    require_context(context, ZarrV2Context)
+    document = default_document(
+        context,
+        fixed=_FIXED_MEMBERS,
+        defaults=_DEFAULT_MEMBERS,
+        derived=_DERIVED_MEMBERS,
+        given=member_changes(members, ZarrV2ArrayMetadataUpdate, _ARRAY_METADATA_STANDARD_KEYS_V2),
+    )
+    return cast(
+        "ZarrV2ArrayMetadataJSON",
+        whole_document(document, ZarrV2ArrayMetadataJSON.__required_keys__),
+    )
