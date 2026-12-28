@@ -41,7 +41,6 @@ from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
-    Derived,
     StoreKey,
     canonical_members,
     created,
@@ -77,7 +76,7 @@ from zarr_metadata.v3.array import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
@@ -1062,8 +1061,7 @@ class ZarrV3ArrayMetadata(Keyed):
         - `codecs`: the `bytes` codec with little `endian`
         - `chunk_key_encoding`: `default`
 
-        Three members are derived from another member when that other member is given
-        and they are not:
+        Three members are derived from another member, unless they are given:
 
         - `chunk_grid`, from `shape`: one regular chunk covering the array, with a
           length of 1 for a dimension of length 0, since "Chunk sizes must be greater
@@ -1073,15 +1071,15 @@ class ZarrV3ArrayMetadata(Keyed):
           wants smaller chunks.
         - `fill_value`, from `data_type`: the data type's default, from its
           `fill_value_default`, such as `0`, `false` or `""`. A data type that has none,
-          or that nothing in `context` claims, needs a `fill_value`.
+          or that nothing in `context` claims, needs a `fill_value`. The default data
+          type gets `0` in such a context.
         - `codecs`, from `data_type`: the array -> bytes codec its
           `array_bytes_codec_default` gives, such as `vlen-utf8` for `string`. A data
           type that does not declare one, or that nothing in `context` claims, keeps
           `bytes` with little `endian`.
 
         A member given with a problem derives nothing. The members derived from it keep
-        their defaults, and that problem is the only one reported. A member given as
-        `UNSET` derives nothing either.
+        their defaults. A member given as `UNSET` derives nothing either.
 
         Members that depend on each other in other ways must be passed together, such as
         `dimension_names` with the `shape` they name.
@@ -1233,14 +1231,20 @@ def _derived_chunk_grid(document: Mapping[str, object], context: ZarrV3Context) 
 def _derived_fill_value(document: Mapping[str, object], context: ZarrV3Context) -> object:
     """Return the default fill value of the document's `data_type` in `context`.
 
-    `UNSET` when the data type has no default or nothing in `context` claims it. When
-    the data type has a problem, the document's `fill_value` is returned as it is, and
-    the read reports the problem.
+    `UNSET` when the data type has no default or nothing in `context` claims it. The
+    document's `fill_value` is returned as it is in that case for the default data type.
+    It is also returned as it is when the data type has a problem, and the read reports
+    the problem.
     """
     data_type, problems = resolve(document["data_type"], DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
-    return default_fill_value(data_type)
+    found = default_fill_value(data_type)
+    if found is UNSET:
+        default, _ = resolve(_DEFAULT_MEMBERS["data_type"], DataTypeDefinition, context)
+        if data_type == default:
+            return document["fill_value"]
+    return found
 
 
 def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> object:
@@ -1257,12 +1261,16 @@ def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> o
     return document["codecs"] if codec is UNSET else (codec,)
 
 
-_DERIVED_MEMBERS: Final[tuple[Derived[ZarrV3Context], ...]] = (
-    Derived("chunk_grid", "shape", _derived_chunk_grid),
-    Derived("fill_value", "data_type", _derived_fill_value),
-    Derived("codecs", "data_type", _derived_codecs),
+_DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV3Context], object]]] = (
+    MappingProxyType(
+        {
+            "chunk_grid": _derived_chunk_grid,
+            "fill_value": _derived_fill_value,
+            "codecs": _derived_codecs,
+        }
+    )
 )
-"""The members `ZarrV3ArrayMetadata.create_default` derives from a member given."""
+"""The members that `ZarrV3ArrayMetadata.create_default` derives from another member."""
 
 
 def array_key_of(

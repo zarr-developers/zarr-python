@@ -785,7 +785,7 @@ def _default_document(
         context,
         fixed={"zarr_format": 3, "node_type": "group"},
         defaults={},
-        derived=(),
+        derived={},
         given=_written(given, context),
     )
 

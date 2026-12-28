@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeGuard, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
 
 from zarr_metadata._json import (
     MetadataValidationError,
@@ -243,46 +242,20 @@ X = TypeVar("X")
 M = TypeVar("M")
 
 
-@dataclass(frozen=True, slots=True)
-class Derived(Generic[X]):
-    """A member that a model's `create_default` derives from another member.
-
-    The member is derived when the member it depends on is given and it is not. An
-    example is a chunk grid derived from `shape`.
-    """
-
-    member: str
-    """The name of the derived member."""
-    source: str
-    """The name of the member it depends on."""
-    derive: Callable[[Mapping[str, object], X], object]
-    """The function that returns the member's value.
-
-    It takes the document's members and the context the model is read in. A result
-    of `UNSET` leaves the member out, and the read reports it missing. When the
-    source has a problem, the function returns the member as the document holds
-    it. The read then reports only the source's problem.
-    """
-
-
 def default_document(
     context: X,
     *,
     fixed: Mapping[str, object],
     defaults: Mapping[str, object],
-    derived: Sequence[Derived[X]],
+    derived: Mapping[str, Callable[[Mapping[str, object], X], object]],
     given: Mapping[str, object],
 ) -> dict[str, object]:
     """Return the document that `create_default` reads.
 
     The document holds the `fixed` members, then the `given` members over the
     `defaults`, then each derived member. A member is derived, in the order of
-    `derived`, when it is not given and its source is given.
-
-    A member given as `UNSET` is left out of the document and is not derived. A
-    source given as `UNSET` derives nothing, and the derived member keeps its
-    default. A source given with a problem derives nothing either, by the contract
-    of `Derived.derive`.
+    `derived`, when it is not given. A member given as `UNSET` is left out of the
+    document and is not derived.
 
     Parameters
     ----------
@@ -293,8 +266,9 @@ def default_document(
     defaults : Mapping of str to object
         The value of each member that is not given. It is a document without
         problems in any context.
-    derived : Sequence of Derived
-        The members to derive.
+    derived : Mapping of str to callable
+        The function that derives each member from the document's members and
+        `context`. A result of `UNSET` leaves the member out.
     given : Mapping of str to object
         The members the caller gave.
 
@@ -302,17 +276,11 @@ def default_document(
     -------
     dict of str to object
         The document. It is not read, so it may have a problem.
-
-    Notes
-    -----
-    Because `defaults` has no problems in any context, a member is derived only
-    from a member given. For example, the default data type's fill value needs no
-    definition of the data type.
     """
     document: dict[str, object] = {**defaults, **given}
-    for derivation in derived:
-        if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
-            document[derivation.member] = derivation.derive(document, context)
+    for member, derive in derived.items():
+        if member not in given:
+            document[member] = derive(document, context)
     return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
 
 

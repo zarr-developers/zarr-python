@@ -44,7 +44,6 @@ from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
-    Derived,
     StoreKey,
     attributes_of,
     canonical_members,
@@ -84,7 +83,7 @@ from zarr_metadata.v2.definition import (
 from zarr_metadata.v2.group import ZARR_V2_GROUP_METADATA_STORE_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
@@ -1195,8 +1194,7 @@ class ZarrV2ArrayMetadata(Keyed):
         `dimension_separator` `"."`. The default `dimension_separator` is written in the
         document, not omitted.
 
-        A member that depends on another is derived from it when that member is given
-        and it is not:
+        Two members are derived from another member, unless they are given:
 
         - `chunks`, from `shape`: one chunk covering the array, with a length of 1 for a
           dimension of length 0. One chunk is the simplest that fits, not a
@@ -1204,10 +1202,10 @@ class ZarrV2ArrayMetadata(Keyed):
         - `fill_value`, from `dtype`: the dtype's default, from its
           `fill_value_default`, such as `0`, `false` or `""`. It is `null`, meaning no
           fill value, for a dtype that has no default (such as `|O`) or that nothing in
-          `context` claims.
+          `context` claims. The default dtype gets `0` in such a context.
 
         A member given with a problem derives nothing. The members derived from it keep
-        their defaults, and the problem is the only one reported.
+        their defaults.
 
         Parameters
         ----------
@@ -1356,18 +1354,26 @@ def _derived_fill_value(document: Mapping[str, object], context: ZarrV2Context) 
     """Return the default fill value of the document's `dtype` in `context`.
 
     None, the document's `null` (no fill value), when the dtype has no default or
-    nothing in `context` claims it. When `dtype` has a problem, the document's
-    `fill_value` is returned unchanged, and the read reports the problem.
+    nothing in `context` claims it. The document's `fill_value` is returned unchanged
+    in that case for the default dtype. It is also returned unchanged when `dtype` has
+    a problem, and the read reports the problem.
     """
     dtype, problems = resolve(document["dtype"], ZarrV2DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
     found = default_fill_value(dtype)
-    return None if found is UNSET else found
+    if found is UNSET:
+        default, _ = resolve(_DEFAULT_MEMBERS["dtype"], ZarrV2DataTypeDefinition, context)
+        return document["fill_value"] if dtype == default else None
+    return found
 
 
-_DERIVED_MEMBERS: Final[tuple[Derived[ZarrV2Context], ...]] = (
-    Derived("chunks", "shape", _derived_chunks),
-    Derived("fill_value", "dtype", _derived_fill_value),
+_DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV2Context], object]]] = (
+    MappingProxyType(
+        {
+            "chunks": _derived_chunks,
+            "fill_value": _derived_fill_value,
+        }
+    )
 )
-"""The members that `ZarrV2ArrayMetadata.create_default` derives from a member given."""
+"""The members that `ZarrV2ArrayMetadata.create_default` derives from another member."""

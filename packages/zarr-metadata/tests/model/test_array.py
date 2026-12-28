@@ -55,7 +55,7 @@ from zarr_metadata.model import (
     read_group_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError, ValidationProblem
-from zarr_metadata.v2.definition import CORE_V2_CONTEXT
+from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context
 from zarr_metadata.v3._definition import variable_length
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC
@@ -402,6 +402,34 @@ _ACME_TEXT_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
 """A scope with an extension's data types whose values vary in size: `acme.text`, which declares its array -> bytes codec `acme.vlen-text`, and `acme.bare-text`, which declares none."""
 
 
+_UINT8_IS_7_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.copy(
+    update={
+        "data_types": {
+            **CORE_AND_EXTENSIONS_CONTEXT.data_types,
+            "uint8": dataclasses.replace(
+                CORE_AND_EXTENSIONS_CONTEXT.data_types["uint8"],
+                fill_value_default=ConstantFillValue(7),
+            ),
+        }
+    }
+)
+
+_V2_UINT_IS_7_CONTEXT = CORE_V2_CONTEXT.copy(
+    update={
+        "data_types": {
+            **CORE_V2_CONTEXT.data_types,
+            "uint": dataclasses.replace(
+                CORE_V2_CONTEXT.data_types["uint"], fill_value_default=ConstantFillValue(7)
+            ),
+        }
+    }
+)
+
+_UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
+    data_types=[DataTypeDefinition(name="uint8", configuration=EmptyConfiguration)]
+)
+
+
 @pytest.mark.parametrize(
     ("model", "context", "overrides", "expected"),
     [
@@ -504,7 +532,13 @@ _ACME_TEXT_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
             {"shape": (4,), "chunk_grid": _grid(2), "data_type": "bool", "fill_value": True},
             {"chunk_grid": _grid(2), "fill_value": True},
         ),
+        (ZarrV3ArrayMetadata, ZarrV3Context(), {}, {"fill_value": 0, "codecs": (_LITTLE_BYTES,)}),
+        (ZarrV3ArrayMetadata, _UINT8_IS_7_CONTEXT, {}, {"fill_value": 7}),
+        (ZarrV3ArrayMetadata, _UINT8_WITHOUT_DEFAULT_CONTEXT, {}, {"fill_value": 0}),
         (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {}, {"chunks": (), "fill_value": 0}),
+        (ZarrV2ArrayMetadata, ZarrV2Context(), {}, {"fill_value": 0}),
+        (ZarrV2ArrayMetadata, _V2_UINT_IS_7_CONTEXT, {}, {"fill_value": 7}),
+        (ZarrV2ArrayMetadata, ZarrV2Context(), {"dtype": "|b1"}, {"fill_value": None}),
         (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"shape": (0, 3)}, {"chunks": (1, 3)}),
         (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"shape": (4,), "chunks": (2,)}, {"chunks": (2,)}),
         (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|b1"}, {"fill_value": False}),
@@ -537,6 +571,33 @@ def test_create_default_derives_the_members_not_given(
         else ["zarr_format", "shape", "chunks", "dtype", "fill_value", "order"]
     )
     assert [key for key in document if key in order] == order
+
+
+@pytest.mark.parametrize(
+    ("model", "context", "default"),
+    [
+        (ZarrV3ArrayMetadata, CORE_AND_EXTENSIONS_CONTEXT, {"data_type": "uint8"}),
+        (ZarrV3ArrayMetadata, ZarrV3Context(), {"data_type": "uint8"}),
+        (ZarrV3ArrayMetadata, _UINT8_IS_7_CONTEXT, {"data_type": "uint8"}),
+        (ZarrV3ArrayMetadata, _UINT8_WITHOUT_DEFAULT_CONTEXT, {"data_type": "uint8"}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|u1"}),
+        (ZarrV2ArrayMetadata, ZarrV2Context(), {"dtype": "|u1"}),
+    ],
+)
+def test_giving_the_default_data_type_changes_nothing(
+    model: Any,  # noqa: ANN401
+    context: Any,  # noqa: ANN401
+    default: dict[str, Any],
+) -> None:
+    given = model.create_default(context=context, **default)
+    assert given.to_json() == model.create_default(context=context).to_json()
+
+
+def test_the_default_data_type_has_its_fill_value_however_it_is_spelled() -> None:
+    document = ZarrV3ArrayMetadata.create_default(
+        context=ZarrV3Context(), data_type={"name": "uint8"}
+    ).to_json()
+    assert (document["data_type"], document["fill_value"]) == ({"name": "uint8"}, 0)
 
 
 def test_error_create_default_needs_a_fill_value_for_a_data_type_without_a_default() -> None:
