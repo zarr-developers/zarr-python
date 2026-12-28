@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeGuard, TypeVar, cast
+from itertools import repeat
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
 
 from zarr_metadata._json import (
+    JSON_DEPTH,
     MetadataValidationError,
     ValidationProblem,
     is_array,
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 
 
 def missing_keys(
-    required: frozenset[str], doc: Mapping[object, object]
+    required: frozenset[str], doc: Mapping[object, object] | Mapping[str, object]
 ) -> tuple[ValidationProblem, ...]:
     """Return one `missing_key` problem for each required member absent from `doc`.
 
@@ -243,61 +244,95 @@ X = TypeVar("X")
 M = TypeVar("M")
 
 
-@dataclass(frozen=True, slots=True)
-class Derived(Generic[X]):
-    """A member that a model's `create_default` derives from another member.
-
-    The member is derived when the member it depends on is given and it is not. An
-    example is a chunk grid derived from `shape`.
-    """
-
-    member: str
-    """The name of the derived member."""
-    source: str
-    """The name of the member it depends on."""
-    derive: Callable[[Mapping[str, object], X], object]
-    """The function that returns the member's value.
-
-    It takes the document's members and the context the model is read in. A result
-    of `UNSET` leaves the member out, and the read reports it missing. When the
-    source has a problem, the function returns the member as the document holds
-    it. The read then reports only the source's problem.
-    """
-
-
-def created(
-    model: Callable[..., M],
+def default_document(
     context: X,
     *,
     fixed: Mapping[str, object],
     defaults: Mapping[str, object],
-    derived: Sequence[Derived[X]],
+    derived: Mapping[str, Callable[[Mapping[str, object], X], object]],
     given: Mapping[str, object],
-) -> M:
-    """Return the model of the document that `create_default` builds.
+) -> dict[str, object]:
+    """Return the document that `create_default` reads.
 
     The document holds the `fixed` members, then the `given` members over the
     `defaults`, then each derived member. A member is derived, in the order of
-    `derived`, when it is not given and its source is given.
-
-    A member given as `UNSET` is left out of the document and is not derived. A
-    source given as `UNSET` derives nothing, and the derived member keeps its
-    default. A source given with a problem derives nothing either, by the contract
-    of `Derived.derive`.
+    `derived`, when it is not given. A member given as `UNSET` is left out of the
+    document and is not derived.
 
     Parameters
     ----------
-    model : callable
-        The model class. It is called with the document and `context`.
     context : X
-        The context the model is read in.
+        The context the members are derived in.
     fixed : Mapping of str to object
         The members every document of the model has.
     defaults : Mapping of str to object
         The value of each member that is not given. It is a document without
         problems in any context.
-    derived : Sequence of Derived
-        The members to derive.
+    derived : Mapping of str to callable
+        The function that derives each member from the document's members and
+        `context`. A result of `UNSET` leaves the member out.
+    given : Mapping of str to object
+        The members the caller gave.
+
+    Returns
+    -------
+    dict of str to object
+        The document. It is not read, so it may have a problem.
+    """
+    document: dict[str, object] = {**defaults, **given}
+    for member, derive in derived.items():
+        if member not in given:
+            document[member] = derive(document, context)
+    return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
+
+
+def whole_document(document: Mapping[str, object], required: frozenset[str]) -> dict[str, object]:
+    missing = missing_keys(required, document)
+    if len(missing) != 0:
+        raise MetadataValidationError(missing)
+    whole: dict[str, object] = {}
+    for key, value in document.items():
+        refined, found = refine_json(value, (key,))
+        whole[key] = refined if len(found) == 0 else _rebuilt(value, 1)
+    return whole
+
+
+def _rebuilt(value: object, depth: int) -> object:
+    # A copy of `value` that keeps each value that is not JSON as given, and any
+    # container past the levels a reader walks. A loop and `map`, not
+    # comprehensions, so that each level costs one frame.
+    if depth >= JSON_DEPTH:
+        return value
+    if is_object(value):
+        members: dict[object, object] = {}
+        for key, item in value.items():
+            members[key] = _rebuilt(item, depth + 1)
+        return members
+    if is_array(value):
+        return tuple(map(_rebuilt, value, repeat(depth + 1)))
+    return value
+
+
+def created(
+    model: Callable[..., M],
+    context: object,
+    document: Mapping[str, object],
+    *,
+    fixed: Mapping[str, object],
+    given: Mapping[str, object],
+) -> M:
+    """Return the model of the document that `default_document` returned.
+
+    Parameters
+    ----------
+    model : callable
+        The model class. It is called with the document and `context`.
+    context : object
+        The context the model is read in.
+    document : Mapping of str to object
+        The document to read.
+    fixed : Mapping of str to object
+        The members every document of the model has.
     given : Mapping of str to object
         The members the caller gave.
 
@@ -312,24 +347,13 @@ def created(
         If the document has a problem. A note names each member that was not
         given and its value, since a problem may come from a default that does
         not fit a member given.
-
-    Notes
-    -----
-    Because `defaults` has no problems in any context, a member is derived only
-    from a member given. For example, the default data type's fill value needs no
-    definition of the data type.
     """
-    document: dict[str, object] = {**defaults, **given}
-    for derivation in derived:
-        if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
-            document[derivation.member] = derivation.derive(document, context)
-    written = {key: value for key, value in document.items() if value is not UNSET}
     try:
-        return model({**fixed, **written}, context=context)
+        return model(document, context=context)
     except MetadataValidationError as error:
-        filled = [key for key in written if key not in given]
+        filled = [key for key in document if key not in given and key not in fixed]
         if len(filled) != 0:
-            values = ", ".join(f"{key} = {json.dumps(written[key])}" for key in filled)
+            values = ", ".join(f"{key} = {json.dumps(document[key])}" for key in filled)
             error.add_note(f"create_default filled in the members not given: {values}")
         raise
 

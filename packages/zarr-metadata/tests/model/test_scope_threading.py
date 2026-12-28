@@ -83,6 +83,12 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "read_repaired_node_metadata_v3": lambda context: zm.read_repaired_node_metadata_v3(
         BAD, context=context
     ),
+    "default_group_metadata_v3": lambda context: zm.default_group_metadata_v3(
+        consolidated_metadata=zm.ZarrV3ConsolidatedMetadata(
+            GROUP["consolidated_metadata"], context=EMPTY
+        ),
+        context=context,
+    ),
 }
 """Each entry point that reads `BAD`, as a document or as an entry of consolidated metadata."""
 

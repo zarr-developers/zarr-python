@@ -41,10 +41,10 @@ from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
-    Derived,
     StoreKey,
     canonical_members,
     created,
+    default_document,
     dimension_lengths,
     load_store_json,
     located_conflicts,
@@ -54,6 +54,7 @@ from zarr_metadata.model._shared import (
     simplest,
     simplest_members,
     unclaimed_declarations_of,
+    whole_document,
 )
 from zarr_metadata.v3._common import ZarrV3DeclarationJSON, ZarrV3ExtensionField
 from zarr_metadata.v3._context import ZarrV3Context
@@ -76,7 +77,7 @@ from zarr_metadata.v3.array import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
@@ -1061,8 +1062,7 @@ class ZarrV3ArrayMetadata(Keyed):
         - `codecs`: the `bytes` codec with little `endian`
         - `chunk_key_encoding`: `default`
 
-        Three members are derived from another member when that other member is given
-        and they are not:
+        Three members are derived from another member, unless they are given:
 
         - `chunk_grid`, from `shape`: one regular chunk covering the array, with a
           length of 1 for a dimension of length 0, since "Chunk sizes must be greater
@@ -1072,15 +1072,15 @@ class ZarrV3ArrayMetadata(Keyed):
           wants smaller chunks.
         - `fill_value`, from `data_type`: the data type's default, from its
           `fill_value_default`, such as `0`, `false` or `""`. A data type that has none,
-          or that nothing in `context` claims, needs a `fill_value`.
+          or that nothing in `context` claims, needs a `fill_value`. The default data
+          type gets `0` in such a context.
         - `codecs`, from `data_type`: the array -> bytes codec its
           `array_bytes_codec_default` gives, such as `vlen-utf8` for `string`. A data
           type that does not declare one, or that nothing in `context` claims, keeps
           `bytes` with little `endian`.
 
         A member given with a problem derives nothing. The members derived from it keep
-        their defaults, and that problem is the only one reported. A member given as
-        `UNSET` derives nothing either.
+        their defaults. A member given as `UNSET` derives nothing either.
 
         Members that depend on each other in other ways must be passed together, such as
         `dimension_names` with the `shape` they name.
@@ -1112,14 +1112,14 @@ class ZarrV3ArrayMetadata(Keyed):
         given = member_changes(
             overrides, ZarrV3ArrayMetadataUpdate, ArrayExtraFieldDefinition.spec_members
         )
-        return created(
-            cls,
+        document = default_document(
             context,
-            fixed={"zarr_format": 3, "node_type": "array"},
+            fixed=_FIXED_MEMBERS,
             defaults=_DEFAULT_MEMBERS,
             derived=_DERIVED_MEMBERS,
             given=given,
         )
+        return created(cls, context, document, fixed=_FIXED_MEMBERS, given=given)
 
     @classmethod
     def from_json(
@@ -1195,6 +1195,11 @@ class ZarrV3ArrayMetadata(Keyed):
         return cls(load_store_json(mapping, ZARR_V3_ARRAY_METADATA_STORE_KEY), context=context)
 
 
+_FIXED_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
+    {"zarr_format": 3, "node_type": "array"}
+)
+"""The members every document of the model has."""
+
 _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
     {
         "shape": (),
@@ -1227,14 +1232,20 @@ def _derived_chunk_grid(document: Mapping[str, object], context: ZarrV3Context) 
 def _derived_fill_value(document: Mapping[str, object], context: ZarrV3Context) -> object:
     """Return the default fill value of the document's `data_type` in `context`.
 
-    `UNSET` when the data type has no default or nothing in `context` claims it. When
-    the data type has a problem, the document's `fill_value` is returned as it is, and
-    the read reports the problem.
+    `UNSET` when the data type has no default or nothing in `context` claims it. The
+    document's `fill_value` is returned as it is in that case for the default data type.
+    It is also returned as it is when the data type has a problem, and the read reports
+    the problem.
     """
     data_type, problems = resolve(document["data_type"], DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
-    return default_fill_value(data_type)
+    found = default_fill_value(data_type)
+    if found is UNSET:
+        default, _ = resolve(_DEFAULT_MEMBERS["data_type"], DataTypeDefinition, context)
+        if data_type == default:
+            return document["fill_value"]
+    return found
 
 
 def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> object:
@@ -1251,12 +1262,70 @@ def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> o
     return document["codecs"] if codec is UNSET else (codec,)
 
 
-_DERIVED_MEMBERS: Final[tuple[Derived[ZarrV3Context], ...]] = (
-    Derived("chunk_grid", "shape", _derived_chunk_grid),
-    Derived("fill_value", "data_type", _derived_fill_value),
-    Derived("codecs", "data_type", _derived_codecs),
+_DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV3Context], object]]] = (
+    MappingProxyType(
+        {
+            "chunk_grid": _derived_chunk_grid,
+            "fill_value": _derived_fill_value,
+            "codecs": _derived_codecs,
+        }
+    )
 )
-"""The members `ZarrV3ArrayMetadata.create_default` derives from a member given."""
+"""The members that `ZarrV3ArrayMetadata.create_default` derives from another member."""
+
+
+def default_array_metadata_v3(
+    *,
+    context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
+    **members: Unpack[ZarrV3ArrayMetadataUpdate],
+) -> ZarrV3ArrayMetadataJSON:
+    """Return the document that `ZarrV3ArrayMetadata.create_default` reads.
+
+    The members that are not given are defaults, or are derived from `shape` and
+    `data_type`. They are derived once, when this function is called. Changing `shape` or
+    `data_type` in the document afterwards does not change them.
+
+    The document is not read, so it may have a problem for a reader to report. Each
+    object and array in it is a copy, which the caller may change. A value that is not
+    JSON is held as given.
+
+    Parameters
+    ----------
+    context : ZarrV3Context, optional
+        The context to find the definition of the `data_type` in. Defaults to
+        `CORE_AND_EXTENSIONS_CONTEXT`.
+    **members : ZarrV3ArrayMetadataUpdate
+        The members to set. They are what `replace` takes, including `UNSET` to drop a
+        member.
+
+    Returns
+    -------
+    ZarrV3ArrayMetadataJSON
+        The document.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV3Context`, or `members` holds what `replace`
+        refuses with `TypeError`.
+    MetadataValidationError
+        If the document would have no value for a required member, such as the
+        `fill_value` of a data type that has no default.
+    """
+    require_context(context, ZarrV3Context)
+    document = default_document(
+        context,
+        fixed=_FIXED_MEMBERS,
+        defaults=_DEFAULT_MEMBERS,
+        derived=_DERIVED_MEMBERS,
+        given=member_changes(
+            members, ZarrV3ArrayMetadataUpdate, ArrayExtraFieldDefinition.spec_members
+        ),
+    )
+    return cast(
+        "ZarrV3ArrayMetadataJSON",
+        whole_document(document, ZarrV3ArrayMetadataJSON.__required_keys__),
+    )
 
 
 def array_key_of(

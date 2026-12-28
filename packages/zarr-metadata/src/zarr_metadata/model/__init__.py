@@ -56,6 +56,9 @@ with every problem.
 - `from_key_value` builds a model from a store's keys and bytes. It also raises
   `MetadataValidationError` for a missing store key and for bytes that are not JSON.
 - `create_default` builds a node model from default members and overrides.
+- `default_array_metadata_v3`, `default_group_metadata_v3`,
+  `default_array_metadata_v2` and `default_group_metadata_v2` return the JSON document
+  that `create_default` reads. The caller can change it before reading it.
 - `node_metadata_from_json_v3`, `node_metadata_from_key_value_v3` and
   `node_metadata_from_key_value_v2` return the array or group model of a node. There
   is no `from_json` form for v2: a v2 document does not name its node type.
@@ -113,12 +116,14 @@ from zarr_metadata.model._array_v2 import (
     ZarrV2ArrayMetadata,
     ZarrV2ArrayMetadataReading,
     ZarrV2ArrayMetadataUpdate,
+    default_array_metadata_v2,
     read_array_metadata_v2,
 )
 from zarr_metadata.model._array_v3 import (
     ZarrV3ArrayMetadata,
     ZarrV3ArrayMetadataReading,
     ZarrV3ArrayMetadataUpdate,
+    default_array_metadata_v3,
     read_array_metadata_v3,
 )
 from zarr_metadata.model._group_v2 import (
@@ -130,6 +135,7 @@ from zarr_metadata.model._group_v2 import (
     ZarrV2NodeMetadata,
     ZarrV2NodeMetadataReading,
     ZarrV2UnknownNodeMetadataReading,
+    default_group_metadata_v2,
     node_metadata_from_key_value_v2,
     read_consolidated_metadata_v2,
     read_group_metadata_v2,
@@ -146,6 +152,7 @@ from zarr_metadata.model._group_v3 import (
     ZarrV3NodeMetadataInput,
     ZarrV3NodeMetadataReading,
     ZarrV3UnknownNodeMetadataReading,
+    default_group_metadata_v3,
     node_metadata_from_json_v3,
     node_metadata_from_key_value_v3,
     read_consolidated_metadata_v3,
@@ -210,6 +217,10 @@ __all__ = [
     "ZarrV3NodeMetadataReading",
     "ZarrV3RepairedNodeMetadataReading",
     "ZarrV3UnknownNodeMetadataReading",
+    "default_array_metadata_v2",
+    "default_array_metadata_v3",
+    "default_group_metadata_v2",
+    "default_group_metadata_v3",
     "is_node_name_v3",
     "is_node_path_v3",
     "node_metadata_from_json_v3",
