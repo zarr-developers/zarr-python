@@ -1,9 +1,12 @@
-"""The data types that zarr-python 2.x writes, with one definition per NumPy family.
+"""The definitions of the data types that zarr-python 2.x writes.
 
-Each family's definition is in its submodule (`fixed_width`, `object`,
-`scalar`, `struct`, `time`). This module holds the dtype's JSON shape,
-`ZarrV2DataTypeMetadata`, and `DATA_TYPES_V2`, the tuple of every
-definition.
+There is one definition per family. A family is every typestr with one type code,
+such as `int` for every `i` typestr. `struct` is the family of a dtype written as an
+array of field records.
+
+Each family's definition is in a submodule (`fixed_width`, `object`, `scalar`,
+`struct`, `time`). This module holds `ZarrV2DataTypeMetadata`, the JSON type of a
+dtype, and `DATA_TYPES_V2`, the tuple of every definition.
 """
 
 from typing import Any, Final
@@ -40,7 +43,10 @@ DATA_TYPES_V2: Final[tuple[ZarrV2DataTypeDefinition[Any], ...]] = (
     OBJECT_DATA_TYPE_V2,
     STRUCT_DATA_TYPE_V2,
 )
-"""Every v2 data type, by family."""
+"""The definitions of the v2 data type families that this package provides.
+
+`CORE_V2_CONTEXT` is built from this tuple.
+"""
 
 __all__ = [
     "DATA_TYPES_V2",

@@ -1,76 +1,72 @@
-"""Optional pydantic (v2) integration: field types over the core models.
+"""Optional pydantic v2 field types for the core model classes.
 
-Importing this module requires pydantic; the core package deliberately does
-not depend on it, so this module is never imported by `zarr_metadata` itself.
+Importing this module requires pydantic. The core package does not depend on pydantic,
+and `zarr_metadata` never imports this module.
 
-Each exported name that ends in `Field` is an `Annotated` field type over the
-corresponding core model class — the instances ARE the core classes, so values interoperate
-freely with non-pydantic code (equality, isinstance, nesting). Validation
-delegates to the library: a raw document routes through `from_json` (the
-single source of truth for validation and normalization, so pydantic's
-field-level coercion can never bypass it). A field type reads the declarations
-of its document in the scope given by pydantic's validation context
-(pydantic passes this context to every validator). The scope is chosen
-as follows:
+Each exported name that ends in `Field` is an `Annotated` field type for one core model
+class. A validated value is an instance of that core class. It works with code that does
+not use pydantic (equality, `isinstance`, nesting). Static type checkers see each field
+type as its core model class. Annotate a field with one of these types, or with a core
+class and `InScope`. Pydantic cannot build a schema for a bare core class.
 
-- If the context is a `Context`, every field type of that format reads
-  in it. A field type of the other format raises `TypeError`.
-- If the context is a mapping, the v3 field types read in its
-  `"zarr_metadata_context"` item and the v2 field types read in its
-  `"zarr_metadata_context_v2"` item. This lets a model with fields of
-  both formats give a scope for each format.
-- If no scope is given for a format, its field types read in the default
-  scope for that format, `CORE_AND_EXTENSIONS_CONTEXT` or `CORE_V2_CONTEXT`.
+A raw document is read with the model's `from_json`, before any coercion by pydantic.
+Serialization writes the document as it was written, with `to_json`.
 
-A mapping key that starts like these keys but is not one of them raises
-`TypeError`, so a misspelled key is not read as no scope. To fix a field's
-scope whatever the validation context holds, annotate the model class
-with `InScope`: `Annotated[ZarrV3ArrayMetadata, InScope(CONTEXT)]`.
+A field type reads the declarations of its document in a context, an instance of
+`Context`. Pydantic passes its validation context to every validator. The context is
+chosen from the validation context:
 
-For example:
+- If the validation context is a `Context`, every field type of that format reads in it.
+  A field type of the other format raises `TypeError`.
+- If the validation context is a mapping, the v3 field types read in the value under
+  `"zarr_metadata_context"` (`CONTEXT_KEY`). The v2 field types read in the value under
+  `"zarr_metadata_context_v2"` (`CONTEXT_KEY_V2`). A model with fields of both formats
+  gives a context for each format this way. A value that is not a context of the key's
+  format raises `TypeError`. Any other key that starts with `zarr_metadata` raises
+  `TypeError`, to catch a misspelled key.
+- If no context is given for a format, its field types read in the default context of
+  that format. The default is `CORE_AND_EXTENSIONS_CONTEXT` for v3 and `CORE_V2_CONTEXT`
+  for v2.
 
-```python
-TypeAdapter(zmp.ZarrV3ArrayMetadataField).validate_python(document, context=CONTEXT)
-ArrayManifest.model_validate(data, context={"zarr_metadata_context": CONTEXT})
-Mixed.model_validate(data, context={"zarr_metadata_context": V3, "zarr_metadata_context_v2": V2})
-```
+`InScope` fixes the context of one field and ignores the validation context.
 
-An existing model instance passes through unchanged when no scope is
-given. When one is, the instance is read again in it with `refined_in`.
-The instance is refused when that scope reads a name with another
-definition, or with none, where the instance's own scope read it with
-one. A scope that claims more names is accepted, unless a definition it
-adds finds a problem in the document. Serialization emits
-the document as it was written, via `to_json`. A failed parse
-raises a pydantic `ValidationError` with one line error per problem, in
-the same format pydantic uses for its own errors. Each line error has the
-problem's `kind` as its `type`, the problem's `loc` under the field's
-`loc`, the `input` found there, and the problem's `ctx`. If the message
-contains a ctx placeholder, the message is passed in the ctx as
-`message`. Annotate a field with these types, or with a core class and
-`InScope`, not with a bare core class, because pydantic cannot build a
-schema for the core classes.
+A model instance passes through unchanged when the validation context gives no context
+for its format. When it gives one, the instance is read again in that context with
+`refined_in`. The instance is refused when its own context read a name with a definition
+and the new context reads that name with a different definition, or with none. A new
+context that claims more names is accepted, unless a definition it adds finds a problem
+in the document.
 
-The models do not check that a number is finite: they accept a float
-that is NaN or an infinity, for example in `attributes`, and write it as
-the bare token `NaN`, `Infinity` or `-Infinity`, as Python's `json`
-module does by default, unless the `JSONWriter` is told to refuse it.
-(A float fill value that is NaN or an infinity is written as a string,
-such as `"NaN"`, and is not affected.) Pydantic writes JSON by its own
-rules, and by default writes such a number as `null`, which changes the
-document, and which a member typed as a number refuses when it is read
-back. To keep these numbers, a `BaseModel` with one of these fields needs
-`ser_json_inf_nan="constants"` in its `model_config`. A `TypeAdapter`
-over a field type takes the same setting in its `config`.
+A document with problems raises a pydantic `ValidationError` with one line error per
+problem. Each line error has the problem's `kind` as its `type`, the problem's `loc`
+under the field's `loc`, the `input` found there, and the problem's `ctx`. If the
+message contains a ctx placeholder, the message is passed in the ctx as `message`. A
+refused instance raises a `ValidationError` with one `scope_conflict` line error per
+conflict.
 
-Pydantic's own JSON code paths limit nesting to less than the 256 levels
-the readers support: `validate_json` rejects a document nested about 200
-levels deep, and `dump_json` rejects one nested about 255 levels deep,
-each with its own error. For a document that deep, call
-`validate_python` on the parsed JSON, and write it with the model's
+Notes
+-----
+The models do not check that a number is finite. They accept a float that is NaN or an
+infinity, for example in `attributes`. They write it as the bare token `NaN`, `Infinity`
+or `-Infinity`, unless the `JSONWriter` is told to refuse it. A float fill value that is
+NaN or an infinity is written as a string, such as `"NaN"`, and is not affected.
+
+Pydantic writes JSON by its own rules. By default it writes such a number as `null`.
+That changes the document, and a member typed as a number refuses `null` when the
+document is read back. To keep these numbers, set `ser_json_inf_nan="constants"` in the
+`model_config` of a `BaseModel` with one of these fields. A `TypeAdapter` over a field
+type takes the same setting in its `config`.
+
+Pydantic's JSON code paths limit nesting to less than the 256 levels the readers
+support. `validate_json` rejects a document nested about 200 levels deep. `dump_json`
+rejects one nested about 255 levels deep. Each raises its own error. For a document that
+deep, call `validate_python` on the parsed JSON, and write it with the model's
 `to_key_value`.
 
-Usage:
+Examples
+--------
+Annotate a field of a pydantic model with a field type. A type checker sees
+`manifest.metadata` as a `zarr_metadata.model.ZarrV3ArrayMetadata`.
 
 ```python
 import zarr_metadata.pydantic as zmp
@@ -80,8 +76,13 @@ class ArrayManifest(BaseModel):
     metadata: zmp.ZarrV3ArrayMetadataField
 ```
 
-Static type checkers see each field type as its core model class, so
-`manifest.metadata` is a `zarr_metadata.model.ZarrV3ArrayMetadata`.
+Give a context as the validation context, or under its key in a mapping:
+
+```python
+TypeAdapter(zmp.ZarrV3ArrayMetadataField).validate_python(document, context=CONTEXT)
+ArrayManifest.model_validate(data, context={"zarr_metadata_context": CONTEXT})
+Mixed.model_validate(data, context={"zarr_metadata_context": V3, "zarr_metadata_context_v2": V2})
+```
 """
 
 from __future__ import annotations
@@ -147,7 +148,7 @@ if TYPE_CHECKING:
 
 
 class _Written(Protocol):
-    """A model, which writes its document."""
+    """A model that writes its document with `to_json`."""
 
     def to_json(self) -> object: ...
 
@@ -156,12 +157,28 @@ _M = TypeVar("_M", bound=_Written)
 
 
 def _as_pydantic_raises(cls: type[_M], value: object, read: Callable[[], _M]) -> _M:
-    """Return the result of `read` for `value`, or convert the `MetadataValidationError` it raises into a `pydantic_core.ValidationError`: one line error per problem, with the problem's kind as its type, at the problem's loc, with its input and ctx.
+    """Return what `read` returns, raising its problems as a pydantic `ValidationError`.
 
-    For a missing key, the line error reports the object that lacks the
-    key, as pydantic's own `missing` error does. For a problem with no
-    `input` (because the value found was not JSON a reader can walk), the
-    line error reports the value at the problem's loc.
+    Parameters
+    ----------
+    cls : type
+        The model class that `read` reads. The error carries its name.
+    value : object
+        The value that `read` reads. Line errors take their input from it. See
+        `_input_of`.
+    read : callable
+        A function of no arguments that reads `value` as `cls`.
+
+    Returns
+    -------
+    _M
+        The model that `read` returns.
+
+    Raises
+    ------
+    pydantic_core.ValidationError
+        If `read` raises `MetadataValidationError`. It has one line error per problem,
+        built by `_line_error`.
     """
     try:
         return read()
@@ -172,23 +189,29 @@ def _as_pydantic_raises(cls: type[_M], value: object, read: Callable[[], _M]) ->
 def _validation_error(
     cls: type[object], error: MetadataValidationError, value: object
 ) -> ValidationError:
-    """The `pydantic_core.ValidationError` for `error`, raised while reading `value` as `cls`: one line error per problem, located in `value`."""
+    """Return the pydantic `ValidationError` for the problems of `error`.
+
+    `error` was raised while reading `value` as `cls`. The `ValidationError` has one
+    line error per problem, built by `_line_error` and located in `value`.
+    """
     line_errors = [_line_error(problem, value) for problem in error.problems]
     return ValidationError.from_exception_data(cls.__name__, line_errors)
 
 
 def _line_error(problem: ValidationProblem, value: object) -> InitErrorDetails:
-    """Convert `problem` to a `ValidationError` line error: the problem's kind as its type, at its loc, with its input and ctx, and its message as `msg`.
+    """Convert `problem` to a line error of a pydantic `ValidationError`.
 
-    pydantic treats a message as a template over its ctx. It replaces each
-    `{key}` that the ctx holds, one key at a time in ctx order, and has no
-    way to escape a placeholder. A problem message can contain such a
-    placeholder, for example when it shows a document value written as
-    `{expected}`. In that case the whole message is put in the ctx as
-    `message`, as the last item, so no later key is substituted into it,
-    and the template becomes `{message}`. This way `msg` is always the
-    problem's message, whatever it contains. An existing ctx item named
-    `message` is replaced.
+    The line error has the problem's kind as its type, the problem's loc and ctx, and
+    the input that `_input_of` finds in `value`. Its `msg` is always the problem's
+    message.
+
+    Pydantic treats a message as a template over its ctx. It replaces each `{key}` that
+    the ctx holds, one key at a time in ctx order, and has no way to escape a
+    placeholder. A problem message can contain such a placeholder, for example when it
+    shows a document value written as `{expected}`. In that case the template becomes
+    `{message}`, and the whole message is put in the ctx under `message` as the last
+    key. No later key is then substituted into it. An existing `message` key of the ctx
+    is replaced.
     """
     template, ctx = problem.message, dict(problem.ctx)
     if any(f"{{{key}}}" in template for key in ctx):
@@ -202,7 +225,28 @@ def _line_error(problem: ValidationProblem, value: object) -> InitErrorDetails:
 
 
 def _input_of(problem: ValidationProblem, value: object) -> object:
-    """The input a line error reports. This is the problem's `input` if it has one. For a missing key, it is the value in `value` at the parent loc, as pydantic's own `missing` error reports the object. For a problem whose value was not JSON a reader can walk (so the problem could not hold it), it is the value at the problem's loc. If nothing is found there either, it is `value` itself."""
+    """Return the input that a line error reports for `problem`.
+
+    Parameters
+    ----------
+    problem : ValidationProblem
+        The problem.
+    value : object
+        The value that was read.
+
+    Returns
+    -------
+    object
+        The first of these that applies:
+
+        - The problem's `input`, when it is set.
+        - For a `missing_key` problem, the value in `value` at the parent of the
+          problem's loc. Pydantic's own `missing` error also reports the containing
+          object.
+        - The value in `value` at the problem's loc. This is the case when the value was
+          not JSON a reader can walk, and the problem could not hold it.
+        - `value` itself, when nothing is found at that location.
+    """
     if problem.input is not UNSET:
         return problem.input
     if problem.kind == "missing_key":
@@ -213,9 +257,15 @@ def _input_of(problem: ValidationProblem, value: object) -> object:
 
 
 CONTEXT_KEY: Final = "zarr_metadata_context"
-"""The key in a mapping validation context that holds the scope for the v3 field types."""
+"""The key of a mapping validation context that gives the v3 field types their context.
+
+The value under it is a `ZarrV3Context`. Any other value raises `TypeError`.
+"""
 CONTEXT_KEY_V2: Final = "zarr_metadata_context_v2"
-"""The key in a mapping validation context that holds the scope for the v2 field types."""
+"""The key of a mapping validation context that gives the v2 field types their context.
+
+The value under it is a `ZarrV2Context`. Any other value raises `TypeError`.
+"""
 
 
 _Read_co = TypeVar("_Read_co", covariant=True)
@@ -232,7 +282,29 @@ class _Reads(Protocol[_Read_co, _Context_contra]):
 def _read_in_context(
     cls: type[_M], read: _Reads[_M, _C], refine: Callable[[_M, _C], _M], default: _C, key: str
 ) -> Callable[[object, ValidationInfo], _M]:
-    """A validator that reads a value in the `Context` stored in the validation context under `key`, or in `default` if there is none. An instance of `cls` is read again in a scope the validation context gives, with `refine` (its `refined_in`), and passes through unchanged when none is given."""
+    """Return a validator that reads in the context the validation context gives.
+
+    Parameters
+    ----------
+    cls : type
+        The model class.
+    read : callable
+        The `from_json` of `cls`.
+    refine : callable
+        The `refined_in` of `cls`.
+    default : Context
+        The context to read a document in when the validation context gives none.
+    key : str
+        The key under which a mapping validation context gives the context.
+
+    Returns
+    -------
+    callable
+        A validator that takes a value and pydantic's `ValidationInfo`. It reads a
+        document with `read`. An instance of `cls` passes through unchanged when the
+        validation context gives no context. Otherwise the instance is read again in the
+        given context with `refine`.
+    """
 
     def coerce(value: object, info: ValidationInfo) -> _M:
         given = _context_of(info.context, default, key)
@@ -247,7 +319,25 @@ def _read_in_context(
 def _read_in(
     cls: type[_M], read: _Reads[_M, _C], refine: Callable[[_M, _C], _M], context: _C
 ) -> Callable[[object], _M]:
-    """A validator that reads a value in `context`, and an instance of `cls` again in `context`, with `refine` (its `refined_in`)."""
+    """Return a validator that reads a value in `context`.
+
+    Parameters
+    ----------
+    cls : type
+        The model class.
+    read : callable
+        The `from_json` of `cls`.
+    refine : callable
+        The `refined_in` of `cls`.
+    context : Context
+        The context to read in.
+
+    Returns
+    -------
+    callable
+        A validator that takes a value. It reads a document with `read`. An instance of
+        `cls` is read again in `context` with `refine`.
+    """
 
     def coerce(value: object) -> _M:
         if isinstance(value, cls):
@@ -258,7 +348,32 @@ def _read_in(
 
 
 def _refined(cls: type[_M], value: _M, refine: Callable[[_M, _C], _M], context: _C) -> _M:
-    """`value`, an instance of `cls`, read again in `context` with `refine` (its `refined_in`), or a `pydantic_core.ValidationError` with one line error for each problem the scope finds, as for a document, and one `scope_conflict` line error for each conflict or lost meaning, at the declaration it is in."""
+    """Read `value`, an instance of `cls`, again in `context` with `refine`.
+
+    Parameters
+    ----------
+    cls : type
+        The model class.
+    value : _M
+        The instance to read again.
+    refine : callable
+        The `refined_in` of `cls`.
+    context : Context
+        The context to read in.
+
+    Returns
+    -------
+    _M
+        The model that `refine` returns.
+
+    Raises
+    ------
+    pydantic_core.ValidationError
+        If `refine` raises. A `MetadataValidationError` gives one line error for each
+        problem, the same as for a document. A `ScopeConflictError` gives one
+        `scope_conflict` line error for each conflict. It is located at the declaration
+        the conflict is in, or at the root when the conflict has no loc.
+    """
     try:
         return refine(value, context)
     except MetadataValidationError as error:
@@ -278,24 +393,45 @@ def _refined(cls: type[_M], value: _M, refine: Callable[[_M, _C], _M], context: 
 
 
 def _found_at(document: object, loc: tuple[str | int, ...]) -> object:
-    """The value at `loc` in `document`, or `document` itself when nothing is there."""
+    """Return the value at `loc` in `document`, or `document` when nothing is there."""
     found = value_at(document, loc)
     return document if found is UNSET else found
 
 
 def _is_context(value: object) -> TypeGuard[ZarrV3Context | ZarrV2Context]:
-    """Whether `value` is a scope of either format."""
+    """Return whether `value` is a context of either format."""
     return isinstance(value, (ZarrV3Context, ZarrV2Context))
 
 
 def _context_of(validation_context: object, default: _C, key: str) -> _C | None:
-    """The `Context` a pydantic validation context gives for one format, of `default`'s class. If the validation context is a `Context`, it is the context for every field type of its format. If it is a mapping with a `key` item, that item is the context for this format. Otherwise it gives none.
+    """Return the context that a pydantic validation context gives for one format.
 
-    A bare `Context` of the other format raises `TypeError`, as it does in
-    every reader. A model with fields of both formats must give each
-    format's context under its own key. A mapping key that starts like
-    this module's keys but is not one of them raises `TypeError` too, so a
-    misspelled key is not read as no scope at all.
+    Parameters
+    ----------
+    validation_context : object
+        Pydantic's validation context.
+    default : Context
+        The default context of the format. Only its class is used.
+    key : str
+        The key under which a mapping gives the context for this format.
+
+    Returns
+    -------
+    Context or None
+        The validation context itself, when it is a context. The value under `key`, when
+        the validation context is a mapping that has `key`. Otherwise None.
+
+    Raises
+    ------
+    TypeError
+        In any of these cases:
+
+        - The validation context is a context of the other format. A model with fields
+          of both formats must give each format's context under its own key.
+        - A mapping has a key that starts with `zarr_metadata` and is neither
+          `CONTEXT_KEY` nor `CONTEXT_KEY_V2`. A misspelled key is then not read as no
+          context.
+        - The value under `key` is not a context of this format.
     """
     if _is_context(validation_context):
         return require_context(validation_context, type(default))
@@ -310,7 +446,7 @@ def _context_of(validation_context: object, default: _C, key: str) -> _C | None:
     ]
     if len(unknown) != 0:
         msg = (
-            f"the validation context gives a scope under {CONTEXT_KEY!r} or "
+            f"the validation context gives a context under {CONTEXT_KEY!r} or "
             f"{CONTEXT_KEY_V2!r}, got {', '.join(map(repr, unknown))}"
         )
         raise TypeError(msg)
@@ -339,7 +475,7 @@ ZarrV3ArrayMetadataField = Annotated[
     ),
     PlainSerializer(_model.ZarrV3ArrayMetadata.to_json, return_type=_ZarrV3ArrayMetadataSchema),
 ]
-"""Field type for a v3 array metadata document (`zarr.json` content)."""
+"""The field type for a Zarr v3 array document (`zarr.json` content)."""
 
 ZarrV2ArrayMetadataField = Annotated[
     InstanceOf[_model.ZarrV2ArrayMetadata],
@@ -355,7 +491,7 @@ ZarrV2ArrayMetadataField = Annotated[
     ),
     PlainSerializer(_model.ZarrV2ArrayMetadata.to_json, return_type=_ZarrV2ArrayMetadataSchema),
 ]
-"""Field type for a v2 array metadata document (merged `.zarray` + `.zattrs` form)."""
+"""The field type for a Zarr v2 array document (`.zarray` merged with `.zattrs`)."""
 
 ZarrV3GroupMetadataField = Annotated[
     InstanceOf[_model.ZarrV3GroupMetadata],
@@ -371,7 +507,7 @@ ZarrV3GroupMetadataField = Annotated[
     ),
     PlainSerializer(_model.ZarrV3GroupMetadata.to_json, return_type=_ZarrV3GroupMetadataSchema),
 ]
-"""Field type for a v3 group metadata document (`zarr.json` content)."""
+"""The field type for a Zarr v3 group document (`zarr.json` content)."""
 
 ZarrV2GroupMetadataField = Annotated[
     InstanceOf[_model.ZarrV2GroupMetadata],
@@ -387,7 +523,7 @@ ZarrV2GroupMetadataField = Annotated[
     ),
     PlainSerializer(_model.ZarrV2GroupMetadata.to_json, return_type=_ZarrV2GroupMetadataSchema),
 ]
-"""Field type for a v2 group metadata document (merged `.zgroup` + `.zattrs` form)."""
+"""The field type for a Zarr v2 group document (`.zgroup` merged with `.zattrs`)."""
 
 ZarrV3ConsolidatedMetadataField = Annotated[
     InstanceOf[_model.ZarrV3ConsolidatedMetadata],
@@ -406,7 +542,7 @@ ZarrV3ConsolidatedMetadataField = Annotated[
         return_type=_ZarrV3ConsolidatedMetadataSchema,
     ),
 ]
-"""Field type for v3 inline consolidated metadata."""
+"""The field type for Zarr v3 inline consolidated metadata."""
 
 ZarrV2ConsolidatedMetadataField = Annotated[
     InstanceOf[_model.ZarrV2ConsolidatedMetadata],
@@ -425,7 +561,7 @@ ZarrV2ConsolidatedMetadataField = Annotated[
         return_type=_ZarrV2ConsolidatedMetadataSchema,
     ),
 ]
-"""Field type for a v2 `.zmetadata` document."""
+"""The field type for a Zarr v2 `.zmetadata` document."""
 
 _FIELD_PARTS: Final[Mapping[type[Any], tuple[ZarrV3Context | ZarrV2Context, object]]] = (
     MappingProxyType(
@@ -442,26 +578,38 @@ _FIELD_PARTS: Final[Mapping[type[Any], tuple[ZarrV3Context | ZarrV2Context, obje
         }
     )
 )
-"""For each model class, the default scope of its format and the pydantic schema of its document."""
+"""The default context and the document's pydantic schema, for each model class."""
 
 
 @dataclass(frozen=True, slots=True)
 class InScope:
-    """A field type's scope, fixed: `Annotated[ZarrV3ArrayMetadata, InScope(CONTEXT)]` is a field of that model class read in `CONTEXT`, whatever the validation context holds.
+    """An annotation that fixes the context a field is read in.
 
-    A document is read in `context`, and a model instance is read again
-    in it with `refined_in`, so an instance is refused, rather than passed
-    through in its own scope, when `context` reads a name with another
-    definition, or with none, where the instance's scope read it with one.
-    The field writes the document as written, and a type checker sees the
-    model class. A scope of the other format raises `TypeError` when
-    pydantic builds the schema. `InScope` builds the field's whole schema,
-    as pydantic's `PlainValidator` does, so `Annotated` metadata before it
-    is not applied: put a validator of your own after it.
+    `Annotated[ZarrV3ArrayMetadata, InScope(CONTEXT)]` is a field of that model class
+    read in `CONTEXT`. The validation context is ignored. A document is read in
+    `context`. A model instance is always read again in `context` with `refined_in`.
+    The instance is refused when its own context read a name with a definition and
+    `context` reads that name with a different definition, or with none. The field
+    writes the document as it was written. A type checker sees the model class.
+
+    `InScope` builds the whole schema of the field. `Annotated` metadata before it is
+    not applied. Put a validator of your own after it.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV3Context` or a `ZarrV2Context`. Also, when pydantic
+        builds the schema, if the annotated type is not one of the six model classes of
+        `zarr_metadata.model`, or if `context` is of the other format than the model
+        class.
     """
 
     context: ZarrV3Context | ZarrV2Context
-    """The scope the field is read in, in place of any scope the validation context holds."""
+    """The context the field is read in.
+
+    It replaces any context that the validation context gives. Its format must match
+    the model class.
+    """
 
     def __post_init__(self) -> None:
         if not _is_context(self.context):

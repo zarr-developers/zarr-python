@@ -1,8 +1,7 @@
-"""
-Default chunk key encoding (Zarr v3 core spec).
+"""The default chunk key encoding, from the Zarr v3 core spec.
 
-The chunk key for a chunk with grid index `(k, j, i, ...)` is formed
-by appending `c<sep>k<sep>j<sep>i...` (where `<sep>` is `separator`).
+The chunk key for a chunk with grid index `(k, j, i, ...)` is formed by appending
+`c<sep>k<sep>j<sep>i...`, where `<sep>` is `separator`.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#chunk-key-encoding
 """
@@ -27,10 +26,13 @@ DEFAULT_CHUNK_KEY_ENCODING: Final = ChunkKeyEncodingDefinition(
     configuration=DefaultChunkKeyEncodingConfiguration,
     canonical=without_defaults(separator=DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR),
 )
-"""The `default` chunk key encoding. The type of `separator` already restricts its values, so the encoding has no rules of its own.
+"""The definition of the `default` chunk key encoding.
 
-A `separator` of `/` and an absent `separator` describe the same encoding:
-"If not specified, `separator` defaults to `/`"
+The type of `separator` restricts its values. The definition has no rules of its
+own.
+
+Canonical form omits a `separator` of `/`. An absent `separator` describes the same
+encoding: "If not specified, `separator` defaults to `/`"
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/default/index.rst#L27-L29).
 """
 

@@ -1,10 +1,8 @@
-"""
-CRC32C codec types.
+"""Types and definition of the `crc32c` codec.
+
+The codec has no configuration members. The `configuration` member is optional.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/codecs/crc32c/index.html
-
-The CRC32C codec has no configuration fields, so the `configuration`
-key is absent from the metadata.
 """
 
 from typing import Final
@@ -21,7 +19,10 @@ from zarr_metadata.v3._types.codec import (
 CRC32C_CODEC: Final = BytesBytesCodecDefinition(
     name=CRC32C_CODEC_NAME, configuration=EmptyConfiguration, size="static"
 )
-"""The `crc32c` codec. A checksum has no configuration."""
+"""The definition of the `crc32c` codec, a bytes -> bytes codec of static size.
+
+A checksum has no configuration.
+"""
 
 __all__ = [
     "CRC32C_CODEC",

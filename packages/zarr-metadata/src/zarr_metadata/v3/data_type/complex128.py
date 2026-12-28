@@ -1,5 +1,4 @@
-"""
-Zarr v3 `complex128` data type.
+"""Zarr v3 `complex128` data type.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 """
@@ -36,7 +35,11 @@ COMPLEX128_DATA_TYPE: Final = DataTypeDefinition(
     storage=multi_byte,
     number_class="complex",
 )
-"""The `complex128` data type. It is written as a bare name and has no configuration. Its fill value is a pair of `float64` components."""
+"""The `complex128` data type.
+
+It has no configuration. Its fill value is a pair of `float64` fill values: the real
+part, then the imaginary part. It defaults to `[0.0, 0.0]`.
+"""
 
 
 __all__ = [

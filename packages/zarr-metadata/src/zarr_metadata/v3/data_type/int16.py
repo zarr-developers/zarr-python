@@ -1,5 +1,4 @@
-"""
-Zarr v3 `int16` data type.
+"""Zarr v3 `int16` data type.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 """
@@ -26,7 +25,11 @@ INT16_DATA_TYPE: Final = DataTypeDefinition(
     storage=multi_byte,
     number_class="integral",
 )
-"""The `int16` data type. It is written as a bare name and has no configuration. Its fill value is an integer in its range."""
+"""The `int16` data type, a signed 16-bit integer.
+
+It has no configuration. Its fill value is an integer from -2**15 to 2**15 - 1 and
+defaults to 0.
+"""
 
 
 __all__ = [
