@@ -1,0 +1,32 @@
+{
+  "zarr_format": 3,
+  "node_type": "array",
+  "shape": [10],
+  "data_type": "float64",
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {"chunk_shape": [10]}
+  },
+  "chunk_key_encoding": {
+    "name": "default"
+  },
+  "fill_value": 0,
+  "codecs": [
+    {
+      "name": "cast_value",
+      "configuration": {
+        "data_type": "uint8",
+        "rounding": "towards-zero",
+        "out_of_range": "wrap",
+        "scalar_map": {
+          "encode": [
+            ["NaN", 0],
+            ["Infinity", 0],
+            ["-Infinity", 0]
+          ]
+        }
+      }
+    },
+    "bytes"
+  ]
+}

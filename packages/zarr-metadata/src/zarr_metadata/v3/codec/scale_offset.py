@@ -1,5 +1,4 @@
-"""
-Scale-offset codec types.
+"""Types and definition of the `scale_offset` codec.
 
 See https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/scale_offset/README.md
 """
@@ -32,10 +31,10 @@ def _rules(
 ) -> Iterator[ValidationProblem]:
     """Check that neither scalar is null.
 
-    The registry says each scalar is "JSON-encoded per the input array's
-    fill-value rules", and no data type accepts `null` as a fill value.
-    Checking which scalars are valid requires the input data type of the
-    codec, so a chunk rule does that.
+    The spec says each scalar is "JSON-encoded per the input array's
+    fill-value rules". No data type accepts `null` as a fill value. Checking which
+    scalars are valid requires the input data type of the codec. The chunk rules do
+    that.
     """
     if "offset" in configuration and configuration["offset"] is None:
         yield ValidationProblem(("offset",), "expected a scalar, got null", "invalid_value")
@@ -46,18 +45,19 @@ def _rules(
 def _chunk_rules(
     configuration: ScaleOffsetCodecConfiguration, nested: Nested, chunk: Chunk
 ) -> Iterator[ValidationProblem]:
-    """Check that the input data type is an integer or floating-point type, and that `offset` and `scale` are values of that type.
+    """Check the input data type, and that `offset` and `scale` are values of that type.
 
     The codec "is only defined for data types where multiplication,
-    division, addition, and subtraction are well-defined", and of the data
-    types its repository defines it supports the integer, unsigned integer
-    and floating-point types
-    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/scale_offset/README.md?plain=1#L5-L9),
-    so a data type that declares complex or non-numeric values is refused.
-    Each of `offset` and `scale` "MUST be encoded to JSON using the
+    division, addition, and subtraction are well-defined". Of the data types its
+    repository defines, it supports the integer, unsigned integer and floating-point
+    types
+    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/scale_offset/README.md?plain=1#L5-L9).
+    A data type that declares complex or non-numeric values is a problem, and then the
+    only one reported. Each of `offset` and `scale` "MUST be encoded to JSON using the
     Zarr V3 fill value encoding for the input array's data type"
     (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/scale_offset/README.md?plain=1#L39-L43).
-    The rules, not the chunk rules, reject a null.
+    The rules, not the chunk rules, report a null. Nothing is checked when the context
+    did not read the input data type.
     """
     source = chunk.data_type
     if not isinstance(source, AcceptedDeclaration):
@@ -78,12 +78,13 @@ def _chunk_rules(
 def _transition(
     configuration: ScaleOffsetCodecConfiguration, nested: Nested, chunk: Chunk
 ) -> Chunk:
-    """Return the input chunk unchanged: the values change, but their shape and data type do not.
+    """Return the input chunk unchanged.
 
-    Its arithmetic is "performed using the arithmetic semantics of the
+    The values change, but their shape and data type do not. The codec's arithmetic is
+    "performed using the arithmetic semantics of the
     input array's data type"
-    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/scale_offset/README.md?plain=1#L47),
-    and a later codec must produce any narrower data type
+    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/scale_offset/README.md?plain=1#L47).
+    A later codec must produce any narrower data type
     (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/scale_offset/README.md?plain=1#L153).
     """
     return chunk
@@ -97,7 +98,14 @@ SCALE_OFFSET_CODEC: Final = ArrayArrayCodecDefinition(
     chunk_rules=_chunk_rules,
     transition=_transition,
 )
-"""The `scale_offset` codec."""
+"""The definition of the `scale_offset` codec, an array -> array codec of static size.
+
+`offset` and `scale` may each be absent, but neither may be null. The chunk the
+codec encodes must be of an integer or floating-point data type. Each of `offset`
+and `scale` must be a valid fill value of that data type. A data type that the
+context did not read, or that does not declare its number class, is accepted.
+The output chunk has the shape and data type of the input chunk.
+"""
 
 
 __all__ = [

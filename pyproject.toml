@@ -47,8 +47,8 @@ requires-python = ">=3.12"
 dependencies = [
     'packaging>=24.0',
     'numpy>=2',
-    # 0.16.6 and 0.17.1 refuse to unpickle untrusted data (GHSA-jqc8-qjfv-5m6r); 0.17.0 does not.
-    'numcodecs>=0.16.6,!=0.17.0',
+    # 0.18.0 fixes memory-safety bugs in decoding that Zarr cannot guard against from outside.
+    'numcodecs>=0.18.0',
     'google-crc32c>=1.5',
     'typing_extensions>=4.14',
     'donfig>=0.8',
@@ -259,7 +259,7 @@ dependency-groups = ["remote-tests"]
 extra-dependencies = [
     'packaging==24.*',
     'numpy==2.0.*',
-    'numcodecs==0.16.*',
+    'numcodecs==0.18.*',
     'fsspec==2023.10.0',
     's3fs==2023.10.0',
     'universal_pathlib==0.2.0',
@@ -427,6 +427,9 @@ filterwarnings = [
     "error",
     "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
     "ignore:Numcodecs codecs are not in the Zarr version 3 specification.*:UserWarning",
+    # CuPy imports numpy.typing.NBitBase, which emits this warning from NumPy 2.6. Zarr imports CuPy
+    # when pytest loads the zarr.testing plugin, so the warning stops the GPU tests before collection.
+    "ignore:`NBitBase` is deprecated:DeprecationWarning",
     # "(in|while)" and "(in|on|while)" below: an error in a finalizer is reported as
     # "Exception ignored in: ..." up to Python 3.13, and as "Exception ignored while ..." from 3.14.
     # Weakref callbacks, which s3fs uses, can also say "Exception ignored on calling ..." from 3.14.

@@ -1,6 +1,6 @@
 {
-  "empty": "",
-  "ascii": "hello",
-  "unicode": "héllo 世界",
-  "with_escapes": "line1\nline2\t\"quoted\""
+  "empty": {"data_type": "string", "fill_value": ""},
+  "ascii": {"data_type": "string", "fill_value": "hello"},
+  "unicode": {"data_type": "string", "fill_value": "héllo 世界"},
+  "with_escapes": {"data_type": "string", "fill_value": "line1\nline2\t\"quoted\""}
 }

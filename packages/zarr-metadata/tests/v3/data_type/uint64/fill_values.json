@@ -1,4 +1,4 @@
 {
-  "zero": 0,
-  "max": 18446744073709551615
+  "min": {"data_type": "uint64", "fill_value": 0},
+  "max": {"data_type": "uint64", "fill_value": 18446744073709551615}
 }

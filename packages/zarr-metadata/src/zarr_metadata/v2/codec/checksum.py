@@ -1,4 +1,7 @@
-"""The v2 checksums that numcodecs 0.16 configures: `crc32`, `crc32c`, `adler32` and `fletcher32`."""
+"""The v2 checksum codec definitions for numcodecs 0.16.
+
+The codecs are `crc32`, `crc32c`, `adler32` and `fletcher32`.
+"""
 
 from __future__ import annotations
 
@@ -12,37 +15,55 @@ from zarr_metadata.v2._types.codec import ZarrV2Checksum32Parameters
 def _fill_location(
     configuration: ZarrV2Checksum32Parameters, default: Literal["start", "end"]
 ) -> ZarrV2Checksum32Parameters:
-    """Fill in a `location` that is omitted or null with `default`."""
+    """Return the parameters with an omitted or null `location` set to `default`."""
     location = configuration.get("location")
     return {"location": default if location is None else location}
 
 
 def _checksum_canonical(configuration: ZarrV2Checksum32Parameters) -> ZarrV2Checksum32Parameters:
-    """Fill in a `location` that is omitted or null with `"start"`, the default of `numcodecs.CRC32` and `numcodecs.Adler32`."""
+    """Return the parameters with an omitted or null `location` set to `"start"`.
+
+    `"start"` is the default of `numcodecs.CRC32` and `numcodecs.Adler32`.
+    """
     return _fill_location(configuration, "start")
 
 
 def _crc32c_canonical(configuration: ZarrV2Checksum32Parameters) -> ZarrV2Checksum32Parameters:
-    """Fill in a `location` that is omitted or null with `"end"`, the default of `numcodecs.CRC32C`."""
+    """Return the parameters with an omitted or null `location` set to `"end"`.
+
+    `"end"` is the default of `numcodecs.CRC32C`.
+    """
     return _fill_location(configuration, "end")
 
 
 CRC32_CODEC_V2: Final = ZarrV2CodecDefinition(
     name="crc32", configuration=ZarrV2Checksum32Parameters, canonical=_checksum_canonical
 )
-"""`numcodecs.CRC32`."""
+"""The definition of the `crc32` codec, `numcodecs.CRC32`.
+
+An omitted or null `location` defaults to `"start"`. The canonical form writes it.
+"""
 CRC32C_CODEC_V2: Final = ZarrV2CodecDefinition(
     name="crc32c", configuration=ZarrV2Checksum32Parameters, canonical=_crc32c_canonical
 )
-"""`numcodecs.CRC32C`. Its `location` defaults to the end."""
+"""The definition of the `crc32c` codec, `numcodecs.CRC32C`.
+
+An omitted or null `location` defaults to `"end"`. The canonical form writes it.
+"""
 ADLER32_CODEC_V2: Final = ZarrV2CodecDefinition(
     name="adler32", configuration=ZarrV2Checksum32Parameters, canonical=_checksum_canonical
 )
-"""`numcodecs.Adler32`."""
+"""The definition of the `adler32` codec, `numcodecs.Adler32`.
+
+An omitted or null `location` defaults to `"start"`. The canonical form writes it.
+"""
 FLETCHER32_CODEC_V2: Final = ZarrV2CodecDefinition(
     name="fletcher32", configuration=EmptyConfiguration
 )
-"""`numcodecs.Fletcher32`. It has no configuration."""
+"""The definition of the `fletcher32` codec, `numcodecs.Fletcher32`.
+
+It has no parameters.
+"""
 
 __all__ = [
     "ADLER32_CODEC_V2",

@@ -1,9 +1,9 @@
 {
-  "zero": 0.0,
-  "nan": "NaN",
-  "infinity": "Infinity",
-  "neg_infinity": "-Infinity",
-  "hex_zero": "0x00000000",
-  "hex_canonical_nan": "0x7fc00000",
-  "hex_signaling_nan": "0x7fa00000"
+  "zero": {"data_type": "float32", "fill_value": 0.0},
+  "nan": {"data_type": "float32", "fill_value": "NaN"},
+  "infinity": {"data_type": "float32", "fill_value": "Infinity"},
+  "neg_infinity": {"data_type": "float32", "fill_value": "-Infinity"},
+  "hex_zero": {"data_type": "float32", "fill_value": "0x00000000"},
+  "hex_canonical_nan": {"data_type": "float32", "fill_value": "0x7fc00000"},
+  "hex_signaling_nan": {"data_type": "float32", "fill_value": "0x7fa00000"}
 }

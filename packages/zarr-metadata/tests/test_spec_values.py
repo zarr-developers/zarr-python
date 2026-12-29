@@ -8,7 +8,6 @@ from zarr_metadata import (
     DEFAULT_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR,
     DEFAULT_CHUNK_KEY_ENCODING_NAME,
     DEFAULT_CHUNK_KEY_ENCODING_SEPARATOR,
-    UNSET,
     V2_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR,
     V2_CHUNK_KEY_ENCODING_NAME,
     V2_CHUNK_KEY_ENCODING_SEPARATOR,
@@ -49,7 +48,7 @@ def test_narrowing_helpers(helper: Callable[[object], bool], value: object, expe
 def test_v2_array_default_dimension_separator() -> None:
     """An array document without a `dimension_separator` means the default one, which is a permitted separator."""
     assert ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR in ZARR_V2_ARRAY_DIMENSION_SEPARATOR
-    metadata = ZarrV2ArrayMetadata.create_default(dimension_separator=UNSET)
+    metadata = ZarrV2ArrayMetadata.create_default()
     assert "dimension_separator" not in metadata.to_json()
     assert metadata.dimension_separator == ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR
 
