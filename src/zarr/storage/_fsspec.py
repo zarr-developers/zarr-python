@@ -3,6 +3,7 @@ from __future__ import annotations
 import posixpath
 import warnings
 from contextlib import suppress
+from glob import has_magic
 from typing import TYPE_CHECKING, Any
 
 from packaging.version import parse as parse_version
@@ -15,6 +16,8 @@ from zarr.abc.store import (
     SuffixByteRequest,
 )
 from zarr.core.buffer import Buffer
+from zarr.core.common import concurrent_map
+from zarr.core.config import config
 from zarr.errors import ZarrUserWarning
 from zarr.storage._utils import _dereference_path
 
@@ -374,7 +377,8 @@ class FsspecStore(Store):
         self._check_writable()
         path = _dereference_path(self.path, key)
         try:
-            await self.fs._rm(path)
+            # `_rm` would expand "*", "?" and "[" in the path as a glob pattern
+            await self.fs._rm_file(path)
         except FileNotFoundError:
             pass
         except self.allowed_exceptions:
@@ -391,7 +395,21 @@ class FsspecStore(Store):
         path_to_delete = _dereference_path(self.path, prefix)
 
         with suppress(*self.allowed_exceptions):
-            await self.fs._rm(path_to_delete, recursive=True)
+            if has_magic(path_to_delete):
+                await self._delete_dir_by_name(path_to_delete)
+            else:
+                await self.fs._rm(path_to_delete, recursive=True)
+
+    async def _delete_dir_by_name(self, path: str) -> None:
+        """Delete the directory `path`, whose name `_rm` would expand as a glob pattern."""
+        entries = await self.fs._find(path, withdirs=True, detail=True)
+        dirs = {name for name, info in entries.items() if info["type"] == "directory"}
+        files = [(name,) for name in entries if name not in dirs]
+        await concurrent_map(files, self.fs._rm_file, limit=config.get("async.concurrency"))
+        # Object stores have no directories to remove
+        with suppress(OSError):
+            for name in sorted(dirs, reverse=True):
+                await self.fs._rmdir(name)
 
     async def exists(self, key: str) -> bool:
         # docstring inherited

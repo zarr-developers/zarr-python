@@ -315,6 +315,16 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
         store = await self.store_cls.open(**store_kwargs)
         assert await store.is_empty("")
 
+    @pytest.mark.parametrize("name", ["a[1]", "a?", "*"])
+    async def test_delete_glob_characters(self, store: FsspecStore, name: str) -> None:
+        """Keys are deleted by name, not as a glob pattern that also matches "a1"."""
+        value = self.buffer_cls.from_bytes(b"x")
+        for key in ("a1", name, "b/a1/c/0", f"b/{name}/c/0", f"b/{name}/zarr.json"):
+            await store.set(key, value)
+        await store.delete(name)
+        await store.delete_dir(f"b/{name}")
+        assert sorted(await _collect_aiterator(store.list())) == ["a1", "b/a1/c/0"]
+
     async def test_delete_dir_unsupported_deletes(self, store: FsspecStore) -> None:
         store.supports_deletes = False
         with pytest.raises(
@@ -760,6 +770,23 @@ async def test_delete_dir_wrapped_filesystem(tmp_path: Path) -> None:
     assert await store.exists("foo-bar/zarr.json")
     assert not await store.exists("foo/zarr.json")
     assert not await store.exists("foo/c/0")
+
+
+@pytest.mark.skipif(
+    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
+    reason="No AsyncFileSystemWrapper",
+)
+async def test_delete_dir_glob_characters_wrapped_filesystem(tmp_path: Path) -> None:
+    """The directories themselves are removed from a filesystem that has directories."""
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+    from fsspec.implementations.local import LocalFileSystem
+
+    wrapped_fs = AsyncFileSystemWrapper(LocalFileSystem(auto_mkdir=True))
+    store = FsspecStore(wrapped_fs, path=str(tmp_path))
+    for key in ("a1/c/0", "a[1]/c/0"):
+        await store.set(key, cpu.Buffer.from_bytes(b"x"))
+    await store.delete_dir("a[1]")
+    assert await _collect_aiterator(store.list_dir("")) == ("a1",)
 
 
 @pytest.mark.skipif(

@@ -1,0 +1,1 @@
+`FsspecStore.delete` and `FsspecStore.delete_dir` now delete a key whose name contains `*`, `?` or `[` by that name. Before, fsspec expanded the name as a glob pattern, so on a remote store deleting the array `run[1]` deleted `run1` instead, and deleting `*` deleted every array in the group.
