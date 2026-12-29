@@ -56,7 +56,8 @@ from zarr.core.dtype.npy.int import UInt64
 from zarr.core.indexing import (
     BasicIndexer,
     ChunkProjection,
-    CoordinateIndexer,
+    Indexer,
+    OrthogonalIndexer,
     SelectorTuple,
     SliceDimIndexer,
     _lexicographic_order,
@@ -419,6 +420,36 @@ def _drops_only_unit_axes(shape: tuple[int, ...], full: tuple[int, ...]) -> bool
         else:
             return False
     return all(full_size == 1 for full_size in remaining)
+
+
+def _get_shard_indexer(
+    selection: SelectorTuple, shard_shape: tuple[int, ...], chunk_shape: tuple[int, ...]
+) -> Indexer:
+    """Index a selection within a shard over the shard's grid of inner chunks.
+
+    An orthogonal selection with an integer or several arrays reaches the shard as an
+    `np.ix_` tuple. `get_indexer` would read that as a coordinate selection and list the
+    coordinates of every selected element, which takes several times the memory of the data
+    itself. Turn it back into one selector per axis instead.
+    """
+    chunk_grid = ChunkGrid.from_sizes(shard_shape, chunk_shape)
+    ndim = len(shard_shape)
+    if ndim > 1 and isinstance(selection, tuple):
+        per_axis = tuple(
+            _as_slice_if_contiguous(sel.reshape(-1))
+            for axis, sel in enumerate(selection)
+            if isinstance(sel, np.ndarray) and sel.ndim == ndim and sel.size == sel.shape[axis]
+        )
+        if len(per_axis) == ndim:
+            return OrthogonalIndexer(per_axis, shard_shape, chunk_grid)
+    return get_indexer(selection, shape=shard_shape, chunk_grid=chunk_grid)
+
+
+def _as_slice_if_contiguous(indices: npt.NDArray[Any]) -> slice | npt.NDArray[Any]:
+    """Return `indices` as a slice if they count up one by one, and unchanged otherwise."""
+    if indices.size > 0 and np.all(np.diff(indices) == 1):
+        return slice(int(indices[0]), int(indices[-1]) + 1)
+    return indices
 
 
 def _check_index_codecs_fixed_size(index_codecs: tuple[Codec, ...]) -> None:
@@ -1092,11 +1123,7 @@ class ShardingCodec(
         chunks_per_shard = self._get_chunks_per_shard(shard_spec)
         chunk_spec = self._get_chunk_spec(shard_spec)
 
-        indexer = get_indexer(
-            selection,
-            shape=shard_shape,
-            chunk_grid=ChunkGrid.from_sizes(shard_shape, chunk_shape),
-        )
+        indexer = _get_shard_indexer(selection, shard_shape, chunk_shape)
 
         # setup output array
         out = shard_spec.prototype.nd_buffer.empty(
@@ -1300,11 +1327,7 @@ class ShardingCodec(
         chunk_spec = self._get_chunk_spec(shard_spec)
         inner_transform = self._get_inner_chunk_transform(shard_spec)
 
-        indexer = get_indexer(
-            selection,
-            shape=shard_shape,
-            chunk_grid=ChunkGrid.from_sizes(shard_shape, chunk_shape),
-        )
+        indexer = _get_shard_indexer(selection, shard_shape, chunk_shape)
 
         out = shard_spec.prototype.nd_buffer.empty(
             shape=indexer.shape,
@@ -1472,40 +1495,24 @@ class ShardingCodec(
     def _get_shard_indexer_and_value(
         self, selection: SelectorTuple, shard_spec: ArraySpec, value: NDBuffer
     ) -> tuple[list[ChunkProjection], NDBuffer]:
-        """Index ``selection`` over the inner chunk grid, flattening ``value`` to match.
+        """Index ``selection`` over the inner chunk grid, shaping ``value`` to match.
 
-        ``get_indexer`` classifies a tuple of integer arrays as a coordinate
-        selection, and a ``CoordinateIndexer`` addresses the value buffer as
-        1-D. An ``OrthogonalIndexer`` with two or more array-indexed axes hands
-        down an ``np.ix_`` tuple, so ``sel_shape`` is N-D, while the caller
-        shaped ``value`` like the orthogonal result: the broadcast shape minus
-        the integer-indexed axes, which ``np.ix_`` keeps as length-1 axes. That
-        value has the element count and C order of the flattened projections,
-        so ravel it.
+        An orthogonal selection with integer-indexed axes reaches the shard as an ``np.ix_``
+        tuple that keeps those axes with length 1, while the caller shaped ``value`` like the
+        orthogonal result, without them. Put them back.
 
-        Only that value shape is ravelled. A mask or coordinate selection
-        arrives with a 1-D ``sel_shape`` and a value that must already be flat,
-        and an orthogonal value with an axis the selection does not have is
-        invalid. Both are left alone so the write fails the same way it does
-        on an unsharded array; the shard-level selection alone cannot tell
-        orthogonal from mask indexing, the value shape can. Scalars pass
-        through and are broadcast downstream.
-
-        The partial-decode paths apply the inverse reshape, to
-        ``indexer.sel_shape``, on the way out.
+        A value of any other shape does not match the selection. It is left alone and indexed
+        by coordinates, which handles such a value as it always has. Scalars pass through and
+        are broadcast downstream.
         """
         shard_shape = shard_spec.shape
-        indexer = get_indexer(
-            selection,
-            shape=shard_shape,
-            chunk_grid=ChunkGrid.from_sizes(shard_shape, self.chunk_shape),
-        )
-        if (
-            isinstance(indexer, CoordinateIndexer)
-            and len(value.shape) > 1
-            and _drops_only_unit_axes(value.shape, indexer.sel_shape)
-        ):
-            value = value.reshape(indexer.shape)
+        indexer = _get_shard_indexer(selection, shard_shape, self.chunk_shape)
+        if value.shape not in ((), indexer.shape):
+            if _drops_only_unit_axes(value.shape, indexer.shape):
+                value = value.reshape(indexer.shape)
+            else:
+                chunk_grid = ChunkGrid.from_sizes(shard_shape, self.chunk_shape)
+                indexer = get_indexer(selection, shape=shard_shape, chunk_grid=chunk_grid)
         return list(indexer), value
 
     def _is_total_shard(

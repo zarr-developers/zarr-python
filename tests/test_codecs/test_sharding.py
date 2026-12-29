@@ -1,6 +1,7 @@
 import enum
 import math
 import pickle
+import tracemalloc
 import warnings
 from typing import TYPE_CHECKING, Any, cast, get_args
 from unittest.mock import AsyncMock
@@ -924,6 +925,52 @@ def test_sharding_mixed_integer_list_indexing(store: Store) -> None:
     s3 = sharded[0:5, 1, 0:3]
     assert c3.shape == s3.shape == (5, 3)  # type: ignore[union-attr]
     np.testing.assert_array_equal(c3, s3)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        (0, [0, 1, 2], slice(100, 900), slice(100, 900)),
+        (0, [2, 0], slice(None), slice(100, 900, 2)),
+        (slice(None), [0, 2], slice(100, 900), np.arange(100, 900)),
+        (0, np.array([True, False, True]), slice(100, 900), slice(100, 900)),
+    ],
+    ids=["integer-and-list", "unsorted-and-step", "two-arrays", "integer-and-mask"],
+)
+def test_sharding_orthogonal_selection_memory(selection: Any) -> None:
+    """
+    Reading or writing an orthogonal selection of a sharded array needs memory in proportion to
+    the selected data. Listing the coordinates of every selected element would take 8 bytes per
+    axis for each 1-byte element.
+    """
+    data = np.random.default_rng(0).integers(1, 255, (1, 3, 1024, 1024), dtype="uint8")
+    chunks, shards = (1, 1, 256, 256), (1, 3, 1024, 1024)
+    source = zarr.create_array(MemoryStore(), data=data, chunks=chunks, shards=shards)
+    target = zarr.create_array(
+        MemoryStore(), shape=data.shape, dtype=data.dtype, chunks=chunks, shards=shards
+    )
+    target_unsharded = zarr.create_array(
+        MemoryStore(), shape=data.shape, dtype=data.dtype, chunks=shards
+    )
+    unsharded = zarr.create_array(MemoryStore(), data=data, chunks=shards)
+    # leaves room for the shard that is read or rewritten, but not for the coordinates
+    limit = 6 * data.nbytes
+
+    tracemalloc.start()
+    try:
+        result = source.oindex[selection]
+        read_peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.reset_peak()
+        target.oindex[selection] = result
+        write_peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    np.testing.assert_array_equal(result, unsharded.oindex[selection])
+    target_unsharded.oindex[selection] = result
+    np.testing.assert_array_equal(target[:], target_unsharded[:])
+    assert read_peak < limit
+    assert write_peak < limit
 
 
 async def stored_data_and_get_order(
