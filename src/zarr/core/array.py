@@ -889,7 +889,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         When sharding is used, returns the inner chunk sizes.
         Otherwise, returns the outer chunk sizes (same as `write_chunk_sizes`).
@@ -928,7 +930,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Always returns the outer chunk sizes, regardless of sharding.
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         Returns
         -------
@@ -2126,7 +2130,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         When sharding is used, returns the inner chunk sizes.
         Otherwise, returns the outer chunk sizes (same as `write_chunk_sizes`).
@@ -2164,7 +2170,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         Always returns the outer chunk sizes, regardless of sharding.
         Boundary chunks that extend past the array shape are clipped, so
         the last size along a dimension may be smaller than the declared
-        chunk size.  This matches the dask `Array.chunks` convention.
+        chunk size.  This matches the dask `Array.chunks` convention, except
+        on a zero-length dimension: that dimension has zero chunks, so its
+        tuple is empty (`()`), where dask uses `(0,)`.
 
         Returns
         -------
@@ -4145,9 +4153,54 @@ async def _shards_initialized(
         # it is not an initialized shard and must be excluded before relativizing.
         if array.store_path.path == "" or key != array.store_path.path
     ]
-    return tuple(
-        chunk_key for chunk_key in array._iter_shard_keys() if chunk_key in store_contents_relative
-    )
+    return _stored_shard_keys(array, store_contents_relative)
+
+
+def _stored_shard_keys(array: AnyAsyncArray, stored_keys: Sequence[str]) -> tuple[str, ...]:
+    """
+    Select the keys in `stored_keys` that are shard keys of `array` (chunk keys if the array
+    is not sharded), in the order in which the shard grid is iterated.
+
+    The stored keys are decoded instead of generating every key of the shard grid, so the
+    cost depends on the number of stored keys and not on the size of the grid.
+    """
+    metadata = array.metadata
+    grid_shape = array._shard_grid_shape
+    coords: set[tuple[int, ...]] = set()
+    try:
+        for key in stored_keys:
+            try:
+                coord = _decode_chunk_key(metadata, key)
+            except ValueError:
+                # not a chunk key, e.g. a metadata document
+                continue
+            if (
+                len(coord) == len(grid_shape)
+                and all(0 <= c < g for c, g in zip(coord, grid_shape, strict=True))
+                # `int` accepts more than one spelling of a number, e.g. "01" and "1_0"
+                and metadata.encode_chunk_key(coord) == key
+            ):
+                coords.add(coord)
+    except NotImplementedError:
+        # A chunk key encoding is not required to implement decoding.
+        stored = frozenset(stored_keys)
+        return tuple(key for key in array._iter_shard_keys() if key in stored)
+    return tuple(metadata.encode_chunk_key(coord) for coord in sorted(coords))
+
+
+def _decode_chunk_key(metadata: ArrayMetadata, key: str) -> tuple[int, ...]:
+    """
+    Decode a chunk key into chunk coordinates. Raises `ValueError` if `key` is not a chunk key.
+    """
+    if metadata.ndim == 0:
+        # The key of the only chunk of a 0-d array is a placeholder that a chunk key encoding
+        # does not have to decode to `()`, e.g. "0" for the v2 encoding.
+        if key == metadata.encode_chunk_key(()):
+            return ()
+        raise ValueError(f"Invalid chunk key: {key!r}")
+    if isinstance(metadata, ArrayV3Metadata):
+        return metadata.chunk_key_encoding.decode_chunk_key(key)
+    return tuple(map(int, key.split(metadata.dimension_separator)))
 
 
 type FiltersLike = (

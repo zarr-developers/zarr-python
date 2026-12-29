@@ -11,7 +11,7 @@ first says what is settled, then describes the API.
 
 **Zarr v2.** The v2 spec has no consolidated metadata.
 
-- The `.zmetadata` file was designed in zarr-python
+- The `.zmetadata` document was designed in zarr-python
   [PR 268](https://github.com/zarr-developers/zarr-python/pull/268). It
   merged in November 2018 and shipped in zarr-python 2.3.0.
 - The
@@ -20,8 +20,8 @@ first says what is settled, then describes the API.
 - zarr-specs [issue 113](https://github.com/zarr-developers/zarr-specs/issues/113),
   on standardizing the format, is open.
 
-**Zarr v3.** The core spec names the member but does not define its
-entries.
+**Zarr v3.** The core spec names the member but does not define the
+documents it lists.
 
 - zarr-specs [PR 309](https://github.com/zarr-developers/zarr-specs/pull/309)
   proposes the `consolidated_metadata` member, with the `kind: "inline"`
@@ -38,19 +38,19 @@ entries.
     - a `metadata` object.
 - PR 373 closed
   [issue 371](https://github.com/zarr-developers/zarr-specs/issues/371).
-  That issue found a problem with the v3.1.0 extension rules. Read
-  strictly, they put every consolidated group zarr-python 3 had written out
-  of spec, because the envelope has no `name`.
+  That issue found a flaw in the v3.1.0 extension rules. Read strictly,
+  they put every consolidated group zarr-python 3 had written out of spec,
+  because the envelope has no `name`.
 
-This package reads the envelope the spec fixes. It reads the entries as
-zarr-python writes them.
+This package reads the envelope the spec fixes. It reads the listed
+documents as zarr-python writes them.
 
 ## Zarr v3
 
 Consolidated metadata holds the hierarchy below its group, with the group
 as the root.
 
-- The document of the node at `/a/b` is stored under the key `a/b`. The
+- The document of the node at `/a/b` is the member named `a/b`. The
   [stored representation](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#stored-representation)
   strips the leading `/` of a path.
 - The documents and the group must form a tree. Only groups have child
@@ -59,9 +59,10 @@ as the root.
 
 `NodeName` and `NodePath`, in `zarr_metadata.v3`, are string types. They
 satisfy the spec's rules for
-[node names](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-names)
-and paths. They are modeled on the zarrs types with the same names. These
-functions check a string against those rules:
+[node names](https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L818-L837)
+and paths. That includes the rule that a name is not `zarr.json`, which
+the spec added after v3.1.0. They are modeled on the zarrs types with the
+same names. These functions check a string against those rules:
 
 - `validate_node_name_v3`, `is_node_name_v3` and `parse_node_name_v3`,
 - the matching `node_path` functions.
@@ -70,7 +71,7 @@ functions check a string against those rules:
 
 A group does not read the documents its `consolidated_metadata` lists.
 Consolidated metadata is a convention of the reference implementation, not
-core metadata. So the group checks the
+core metadata. The group checks the
 [envelope that the core spec fixes](https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816),
 then holds the member as written. `CORE_CONTEXT` holds
 `CONSOLIDATED_METADATA_EXTRA_FIELD`, the definition that reads this
@@ -106,10 +107,11 @@ The group reads the listed models in its own context. It refuses a model
 that its context reads differently. Then it writes the document.
 
 `ZarrV3ConsolidatedMetadata` reads every document strictly. It also
-accepts node models as entries. It accepts such an entry when the entry's
-claims refine into the model's context. Otherwise it refuses the entry at
-its path. To consolidate children read in several contexts, consolidate
-them in the `union` of those contexts.
+accepts a node model in place of a document, when the node model's claims
+refine into the context of the `ZarrV3ConsolidatedMetadata`. Otherwise it
+refuses the node model at its path.
+To consolidate children read in several contexts, consolidate them in the
+`union` of those contexts.
 
 ## Zarr v2
 
@@ -118,8 +120,9 @@ root of the store. zarr-python 2.3 and later write it. It is an object
 with:
 
 - `zarr_consolidated_format: 1`,
-- a `metadata` object. This maps each metadata file's path to that file's
-  contents, under keys such as `a/.zarray`, `a/.zattrs` and `a/b/.zgroup`.
+- a `metadata` object. Each member holds one metadata document, named by
+  the document's store key, such as `a/.zarray`, `a/.zattrs` and
+  `a/b/.zgroup`.
 
 The format comes from zarr-python
 [PR 268](https://github.com/zarr-developers/zarr-python/pull/268). No
@@ -129,14 +132,14 @@ specification defines it.
 `read_consolidated_metadata_v2` does the same, but returns problems instead
 of raising them. Both take a `context`. The default is `CORE_V2_CONTEXT`.
 
-How the entries are read:
+How the members of `metadata` are read:
 
-- Each `.zarray` or `.zgroup` entry is read as a node, merged with its
+- Each `.zarray` or `.zgroup` document is read as a node, merged with its
   sibling `.zattrs`.
 - A `.zattrs` with no sibling is kept, but forms no node.
-- Any other entry must be JSON, and is kept.
+- Any other member must be JSON, and is kept.
 
-`to_json` returns the entries keyed by file, as written.
+`to_json` returns the documents as written, each under its store key.
 
 The `.zmetadata` that zarr-python 3 writes for a v2 hierarchy has a known
 bug. `read_repaired_consolidated_metadata_v2` undoes it. See

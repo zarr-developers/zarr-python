@@ -66,20 +66,20 @@ SPELLED_OUT: dict[str, Any] = {
 
 
 @pytest.mark.parametrize(
-    ("document", "context", "expected_context"),
+    ("document", "context"),
     [
-        (ARRAY, None, CORE_AND_EXTENSIONS_CONTEXT),
-        (ARRAY, CORE_CONTEXT, CORE_CONTEXT),
-        (SPELLED_OUT, ZarrV3Context(), ZarrV3Context()),
+        (ARRAY, CORE_AND_EXTENSIONS_CONTEXT),
+        (ARRAY, CORE_CONTEXT),
+        (SPELLED_OUT, ZarrV3Context()),
     ],
     ids=["default-scope", "core", "empty-scope"],
 )
 def test_a_model_is_its_document_read_in_its_scope(
-    document: dict[str, Any], context: ZarrV3Context | None, expected_context: ZarrV3Context
+    document: dict[str, Any], context: ZarrV3Context
 ) -> None:
-    """A model built from a document holds that document, as written and refined, and the scope it was read in. The scope is `CORE_AND_EXTENSIONS_CONTEXT` when none is given."""
+    """A model built from a document holds that document, as written and refined, and the scope it was read in."""
     model = ZarrV3ArrayMetadata(document, context=context)
-    assert model.context == expected_context
+    assert model.context == context
     assert model.to_json() == refine_json(document)[0]
 
 
@@ -131,10 +131,10 @@ def test_a_reading_without_problems_builds_the_model_without_reading_again() -> 
 def test_error_a_document_with_a_problem_is_refused_at_construction() -> None:
     """The constructor raises `MetadataValidationError` with every problem, as `from_json` does."""
     with pytest.raises(MetadataValidationError) as raised:
-        ZarrV3ArrayMetadata({**ARRAY, "fill_value": 300, "shape": [-1]})
+        ZarrV3ArrayMetadata({**ARRAY, "dimension_names": 5, "shape": [-1]})
     assert sorted(problem.loc for problem in raised.value.problems) == [
-        ("fill_value",),
-        ("shape",),
+        ("dimension_names",),
+        ("shape", 0),
     ]
 
 
@@ -160,11 +160,11 @@ def test_models_are_equal_by_what_their_documents_mean(
 
 @pytest.mark.parametrize(
     "context",
-    [None, CORE_CONTEXT, PRIVATE, ZarrV3Context()],
+    [CORE_AND_EXTENSIONS_CONTEXT, CORE_CONTEXT, PRIVATE, ZarrV3Context()],
     ids=["default", "core", "private", "empty"],
 )
 def test_a_model_round_trips_through_its_document_in_its_scope(
-    context: ZarrV3Context | None,
+    context: ZarrV3Context,
 ) -> None:
     """`from_json(m.to_json(), context=m.context) == m`. The document and the scope determine the model, and pickle preserves both."""
     model = ZarrV3ArrayMetadata(ARRAY, context=context)
@@ -265,6 +265,40 @@ def test_error_replace_refuses_a_document_with_a_problem() -> None:
         ZarrV3ArrayMetadata(ARRAY).replace(dimension_names=("x", "y"))
 
 
+def _core_without_codecs(*names: str) -> ZarrV3Context:
+    """`CORE_CONTEXT` without the codecs it files under `names`."""
+    kept = {name: codec for name, codec in CORE_CONTEXT.codecs.items() if name not in names}
+    return CORE_CONTEXT.copy(update={"codecs": kept})
+
+
+def _core_without_data_types(*names: str) -> ZarrV3Context:
+    """`CORE_CONTEXT` without the data types it files under `names`."""
+    kept = {name: each for name, each in CORE_CONTEXT.data_types.items() if name not in names}
+    return CORE_CONTEXT.copy(update={"data_types": kept})
+
+
+LITTLE: dict[str, Any] = {"name": "bytes", "configuration": {"endian": "little"}}
+ENDIAN: dict[str, Any] = {**ARRAY, "codecs": [LITTLE]}
+"""A `uint8` array whose `bytes` codec writes an `endian`, which means nothing for values of one byte. A scope that reads both the codec and the data type compares the codec without it."""
+TRANSPOSED: dict[str, Any] = {
+    **ARRAY,
+    "codecs": [{"name": "transpose", "configuration": {"order": [0]}}, LITTLE],
+}
+SHARDED_ENDIAN: dict[str, Any] = {
+    **ARRAY,
+    "codecs": [
+        {
+            "name": "sharding_indexed",
+            "configuration": {
+                "chunk_shape": [1],
+                "codecs": [LITTLE],
+                "index_codecs": [LITTLE, "crc32c"],
+            },
+        }
+    ],
+}
+
+
 @pytest.mark.parametrize(
     ("model", "context", "gained"),
     [
@@ -272,8 +306,48 @@ def test_error_replace_refuses_a_document_with_a_problem() -> None:
         (ZarrV3ArrayMetadata(ARRAY, context=CORE_CONTEXT), CORE_AND_EXTENSIONS_CONTEXT, False),
         (ZarrV3ArrayMetadata(FLOAT, context=ZarrV3Context()), CORE_CONTEXT, True),
         (ZarrV3ArrayMetadata(SHARDED, context=ZarrV3Context()), CORE_CONTEXT, True),
+        # What the new scope claims tells it more of the chunk a codec
+        # receives, so it compares that codec in a simpler spelling than
+        # the one the document writes.
+        (ZarrV3ArrayMetadata(ENDIAN, context=ZarrV3Context()), CORE_CONTEXT, True),
+        (
+            ZarrV3ArrayMetadata(ENDIAN, context=_core_without_codecs("bytes")),
+            CORE_CONTEXT,
+            True,
+        ),
+        (
+            ZarrV3ArrayMetadata(ENDIAN, context=_core_without_data_types("uint8")),
+            CORE_CONTEXT,
+            True,
+        ),
+        (
+            ZarrV3ArrayMetadata(TRANSPOSED, context=_core_without_codecs("transpose")),
+            CORE_CONTEXT,
+            True,
+        ),
+        (
+            ZarrV3ArrayMetadata(SHARDED_ENDIAN, context=_core_without_codecs("sharding_indexed")),
+            CORE_CONTEXT,
+            True,
+        ),
+        (
+            ZarrV3ArrayMetadata(SHARDED_ENDIAN, context=_core_without_codecs("bytes")),
+            CORE_CONTEXT,
+            True,
+        ),
     ],
-    ids=["gain", "nothing-to-gain", "gain-data-type-with-fill-value", "gain-of-a-shard"],
+    ids=[
+        "gain",
+        "nothing-to-gain",
+        "gain-data-type-with-fill-value",
+        "gain-of-a-shard",
+        "gain-of-everything-with-an-endian-that-means-nothing",
+        "gain-of-a-codec-simplified-for-its-chunk",
+        "gain-of-the-data-type-a-codec-is-simplified-by",
+        "gain-of-a-codec-before-one-simplified-for-its-chunk",
+        "gain-of-a-shard-whose-codecs-are-simplified",
+        "gain-of-a-codec-in-a-shard",
+    ],
 )
 def test_refined_in_moves_a_model_up_the_order(
     model: ZarrV3ArrayMetadata, context: ZarrV3Context, gained: bool
@@ -313,7 +387,7 @@ def test_with_context_reads_the_document_in_any_scope() -> None:
     assert private.context == PRIVATE
     assert private.codecs[0].definition == MY_BYTES
     assert isinstance(model.with_context(ZarrV3Context()).codecs[0], UnclaimedDeclaration)
-    assert model.with_context(None).context == CORE_AND_EXTENSIONS_CONTEXT
+    assert private.with_context().context == CORE_AND_EXTENSIONS_CONTEXT
 
 
 def test_error_with_context_refuses_a_document_the_scope_reads_with_a_problem() -> None:
@@ -565,7 +639,7 @@ def test_error_consolidated_metadata_with_a_problem_is_refused_at_the_documents_
     member = {**MEMBER, "metadata": {"a": {**ARRAY, "shape": [-1]}}}
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV3ConsolidatedMetadata(member)
-    assert [problem.loc for problem in raised.value.problems] == [("metadata", "a", "shape")]
+    assert [problem.loc for problem in raised.value.problems] == [("metadata", "a", "shape", 0)]
     reading = read_consolidated_metadata_v3(member)
     assert reading.problems == raised.value.problems
     assert reading.metadata is None
@@ -634,6 +708,20 @@ def test_with_context_moves_every_listed_model_without_reading_again(
     for node in moved.metadata.values():
         assert node.context is context
         assert node.reading.metadata is node
+    # What the model and each listed model computed moves with it, and is
+    # what a read in the new scope computes.
+    hash(held)
+    for node in held.metadata.values():
+        hash(node)
+    moved = held.with_context(context)
+    fresh = ZarrV3ConsolidatedMetadata(held.to_json(), context=context)
+    assert moved == fresh
+    assert hash(moved) == hash(fresh)
+    assert moved.canonicalize().to_json() == fresh.canonicalize().to_json()
+    for path, node in moved.metadata.items():
+        assert node == fresh.metadata[path]
+        assert hash(node) == hash(fresh.metadata[path])
+        assert node.canonicalize().to_json() == fresh.metadata[path].canonicalize().to_json()
 
 
 def test_consolidated_metadata_refines_nothing_of_another_type() -> None:

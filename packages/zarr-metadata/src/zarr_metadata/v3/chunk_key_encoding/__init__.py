@@ -1,19 +1,29 @@
 """Zarr v3 chunk key encoding metadata types.
 
-Each chunk key encoding lives in its own submodule:
+Each chunk key encoding has its own submodule:
 
-- `default` -- v3 default encoding (`/`-separated)
-- `v2`      -- v2-compatibility encoding (`.`-separated by default)
+- `default` is the v3 default encoding. Its default separator is `/`.
+- `v2` is the v2-compatibility encoding. Its default separator is `.`.
 
-Both are defined by the v3 core spec:
-  https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/default/index.rst
-  https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/v2/index.rst
+The v3 core spec defines both:
 
-Import an encoding's types and its definition from its submodule, or from
-this package, which re-exports every name its submodules export:
-`<X>ChunkKeyEncodingMetadata`, the canonical type for the encoding's
-permitted JSON shapes, `<X>ChunkKeyEncodingObject`,
-`<X>ChunkKeyEncodingConfiguration`, and `<X>_CHUNK_KEY_ENCODING`.
+- https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/default/index.rst
+- https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-key-encodings/v2/index.rst
+
+Import an encoding's names from its submodule or from this package. For an
+encoding `<X>` they are:
+
+- `<X>_CHUNK_KEY_ENCODING` is the definition.
+- `<X>_CHUNK_KEY_ENCODING_NAME` and `<X>ChunkKeyEncodingName` are the encoding's
+  name and its literal type.
+- `<X>ChunkKeyEncodingConfiguration` is the type of the `configuration` member.
+- `<X>ChunkKeyEncodingObject` is the type of the object form, with a `name` member
+  and an optional `configuration` member.
+- `<X>ChunkKeyEncodingMetadata` is the type of every JSON form the spec permits.
+  That is the object form or the bare name.
+- `<X>ChunkKeyEncodingSeparator` is the literal type of `separator`.
+  `<X>_CHUNK_KEY_ENCODING_SEPARATOR` holds its permitted values, and
+  `<X>_CHUNK_KEY_ENCODING_DEFAULT_SEPARATOR` is its default.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#chunk-key-encoding
 """

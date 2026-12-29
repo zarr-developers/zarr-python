@@ -49,7 +49,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - name: Install just
@@ -76,7 +76,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install just
         uses: extractions/setup-crate@7577c1bdf2d95e6d65d532788f35ed79d4b1dda2 # v2.0.1
         with:
@@ -97,7 +97,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - name: Install just
@@ -121,7 +121,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - name: Install just
@@ -132,9 +132,44 @@ jobs:
       - name: Build docs
         run: just docs-check
 
+  api-breaks:
+    name: api breaks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/zarr-metadata
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The check compares against the newest `zarr_metadata-v*` tag.
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - name: Install just
+        uses: extractions/setup-crate@7577c1bdf2d95e6d65d532788f35ed79d4b1dda2 # v2.0.1
+        with:
+          repo: casey/just
+          version: 1.58.0
+      - name: Fetch the release tags from upstream
+        # A fork does not have them, or has stale ones, and the check would
+        # then fail or compare against an old release.
+        run: >
+          git fetch --no-tags https://github.com/zarr-developers/zarr-python
+          'refs/tags/zarr_metadata-v*:refs/tags/zarr_metadata-v*'
+      - name: Summarize API breaks since the last release
+        # Exits 1 when there are breaks, which is allowed; the next step judges.
+        run: just api-breaks -f markdown >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Check that a fragment notes the breaks
+        run: just api-breaks-noted
+
   zarr-metadata-complete:
     name: zarr-metadata complete
-    needs: [test, ruff, pyright, docs]
+    needs: [test, ruff, pyright, docs, api-breaks]
     if: always()
     runs-on: ubuntu-latest
     steps:

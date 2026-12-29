@@ -4,7 +4,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Literal, Self, TypeGuard, cast, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, TypeGuard, cast, overload
 
 import numpy as np
 from numpy.lib.recfunctions import repack_fields
@@ -36,6 +36,38 @@ StructuredScalarLike = list[object] | tuple[object, ...] | bytes | int
 
 # The root of the zarr package, used to attribute layout warnings to the caller outside zarr.
 _ZARR_PACKAGE_ROOT = str(Path(__file__).parents[3])
+
+
+# NumPy < 2.6 stores the item size and the field offsets of a structured data type as 32-bit
+# integers, and lets them wrap. It refuses larger sizes for every other data type.
+_MAX_ITEM_SIZE: Final = 2**31 - 1
+
+
+def check_native_dtype_layout(dtype: np.dtype[Any]) -> None:
+    """
+    Check that the item size and the field offsets of a NumPy data type did not wrap.
+
+    Use this for a NumPy data type that was created from untrusted input without a `ZDType`, such
+    as one named in the configuration of a codec. Padding and overlapping fields are allowed.
+
+    Raises
+    ------
+    ValueError
+        If the data type, or a data type nested in it, takes more than `_MAX_ITEM_SIZE` bytes, or
+        has a field that is not inside the item.
+    """
+    if dtype.subdtype is not None:
+        check_native_dtype_layout(dtype.subdtype[0])
+    is_valid = 0 <= dtype.itemsize <= _MAX_ITEM_SIZE
+    for field_dtype, offset, *_ in (dtype.fields or {}).values():
+        check_native_dtype_layout(field_dtype)
+        # A wrapped offset is negative, and a wrapped item size is less than the end of a field.
+        is_valid = is_valid and 0 <= offset <= dtype.itemsize - field_dtype.itemsize
+    if not is_valid:
+        raise ValueError(
+            f"A data type must take at most {_MAX_ITEM_SIZE} bytes in total, and its fields must "
+            f"be inside the item. Got {dtype!r}."
+        )
 
 
 def _unsupported_field_feature(dtype: np.dtype[np.void]) -> str | None:
@@ -190,7 +222,8 @@ class Structured(ZDType[np.dtypes.VoidDType[int], np.void], HasItemSize):
     Attributes
     ----------
     fields : Sequence[tuple[str, ZDType]]
-        The fields of the structured dtype.
+        The fields of the structured dtype. Together they can take at most 2147483647 bytes.
+        Creating a data type with larger fields raises a ``ValueError``.
 
     References
     ----------
@@ -204,6 +237,15 @@ class Structured(ZDType[np.dtypes.VoidDType[int], np.void], HasItemSize):
     def __post_init__(self) -> None:
         if len(self.fields) < 1:
             raise ValueError(f"must have at least one field. Got {self.fields!r}")
+
+        # Add up the sizes here, because the item size of the NumPy data type can have wrapped.
+        # A nested structured data type made this check when it was created.
+        item_size = sum(field.to_native_dtype().itemsize for _, field in self.fields)
+        if item_size > _MAX_ITEM_SIZE:
+            raise ValueError(
+                f"The fields of a structured data type must take at most {_MAX_ITEM_SIZE} bytes "
+                f"in total. Got {item_size} bytes."
+            )
 
     @classmethod
     def _check_native_dtype(cls, dtype: TBaseDType) -> TypeGuard[np.dtypes.VoidDType[int]]:
@@ -689,7 +731,8 @@ class Struct(Structured):
     Attributes
     ----------
     fields : Sequence[tuple[str, ZDType]]
-        The fields of the structured dtype.
+        The fields of the structured dtype. Together they can take at most 2147483647 bytes.
+        Creating a data type with larger fields raises a ``ValueError``.
 
     References
     ----------

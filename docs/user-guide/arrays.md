@@ -318,6 +318,53 @@ z = zarr.create_array(store='data/example-7.zarr', shape=data.shape, dtype=data.
 print(f"Compressors: {z.compressors}")
 ```
 
+### Limit on the decompressed size
+
+A few bytes of compressed data can decompress to gigabytes. To keep a damaged or crafted chunk from
+exhausting memory, Zarr works out from the metadata of the array how large a chunk may be, and raises
+an error instead of decompressing a chunk to more than that.
+
+!!! warning
+    This is a mitigation, and does not make it safe to read data that you don't trust. It does not
+    cover all arrays, and the metadata that the limit is based on comes from the same store as the
+    chunks: whoever can write the metadata can also declare very large chunks, or a filter that
+    converts to a very large data type.
+
+The limit applies to the Blosc, gzip, LZ4, Zstandard, zlib, bz2 and LZMA codecs that come with Zarr
+and NumCodecs, in both Zarr formats. This includes the chunks inside a shard, and several compressors
+one after the other.
+
+By default there is no limit for:
+
+- data types with a variable length, such as variable-length strings,
+- Zarr format 2 arrays with a filter whose encoded size is not known. It is known for the numeric
+  filters of NumCodecs (`AsType`, `BitRound`, `Categorize`, `Delta`, `FixedScaleOffset`, `PackBits`,
+  `Quantize` and `Shuffle`), its checksums and `Base64`, unless they convert to or from a data type
+  with a variable length. The compressors above may also be used as filters. It is not known for
+  `JSON`, `MsgPack`, `Pickle`, the `VLen` filters, `PCodec`, `ZFPY` and filters from third-party
+  packages,
+- a compressor that is applied to a whole shard, rather than to the chunks inside it,
+- any other codec, including the other codecs of NumCodecs and codecs from third-party packages.
+
+To limit these too, except for other codecs, set `codec_pipeline.max_decompressed_nbytes` in the
+[runtime configuration](config.md) to the largest number of bytes that a compressor may decompress a
+chunk to:
+
+```python exec="true" session="arrays" source="above"
+with zarr.config.set({'codec_pipeline.max_decompressed_nbytes': 64 * 2**20}):
+    z[:1000, :1000]
+```
+
+This is a limit on the result of each compressor, and not on the memory of the process: Zarr may
+decompress several chunks at the same time, and also needs memory for the filters, for variable-length
+data and for the array that it returns, none of which this limits. It also applies where the limit from the metadata is larger, so it has to be at least as large
+as the largest chunk that you want to read, or the largest shard if there is a compressor around whole
+shards. It has no effect on codecs other than the ones listed above, nor on subclasses of the gzip,
+Zstandard, zlib, bz2 and LZMA codecs of NumCodecs that an application registers.
+
+If you have to read untrusted data, also check the shape, chunk shape, data type and codecs of an array
+before you read from it, and limit the memory of the process that reads it.
+
 ## Filters
 
 In some cases, compression can be improved by transforming the data in some
@@ -727,6 +774,28 @@ z_regular = zarr.create_array(
     dtype='int32',
 )
 print(z_regular.write_chunk_sizes)
+```
+
+A zero-length dimension has zero chunks, so its tuple is empty (`()`), as
+`cdata_shape` reports. A regular grid has ceil(0 / chunk length) = 0 chunks
+along such a dimension. For a rectilinear grid, the
+[rectilinear chunk grid spec](https://github.com/zarr-developers/zarr-extensions/tree/main/chunk-grids/rectilinear)
+says an integer chunk edge length on an axis of length 0 declares zero chunks,
+and for listed edge lengths zarr-python counts only the chunks that overlap the
+array extent. dask writes such a dimension as
+`(0,)` and rejects `()`, so replace `()` with `(0,)` before passing these sizes
+to dask:
+
+```python exec="true" session="arrays" source="above" result="ansi"
+z_empty = zarr.create_array(
+    store=zarr.storage.MemoryStore(),
+    shape=(0, 80),
+    chunks=(30, 40),
+    dtype='int32',
+)
+print(z_empty.write_chunk_sizes)
+dask_chunks = tuple((0,) if sizes == () else sizes for sizes in z_empty.write_chunk_sizes)
+print(dask_chunks)
 ```
 
 Note that the `.chunks` property is not available for non-sharded rectilinear

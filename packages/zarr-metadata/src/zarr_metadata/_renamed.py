@@ -1,22 +1,39 @@
-"""Scopes this package renamed, which keep their old names for now with a `DeprecationWarning`."""
+"""Access to renamed contexts by their old names, with a `DeprecationWarning`."""
 
 import warnings
 from collections.abc import Mapping
 
 
 def renamed_scope(module: str, name: str, renames: Mapping[str, tuple[str, object]]) -> object:
-    """The scope that `name`, an old name in `renames`, refers to, with a `DeprecationWarning`.
+    """Return the context an old name refers to and emit a `DeprecationWarning`.
 
-    `renames` maps each old name to the scope's name now and the scope. A
-    module that exported the old names calls this from its `__getattr__`,
-    so an import of an old name keeps working. Raises `AttributeError`, as
-    attribute lookup does, when `name` is not an old name.
+    A module that exported the old names calls this from its `__getattr__`. An import of
+    an old name then keeps working.
+
+    Parameters
+    ----------
+    module : str
+        The name of the calling module, used in the `AttributeError` message.
+    name : str
+        The attribute name looked up on the module.
+    renames : Mapping of str to tuple of (str, object)
+        Each old name, mapped to the current name of the context and the context.
+
+    Returns
+    -------
+    object
+        The context that `name` refers to.
+
+    Raises
+    ------
+    AttributeError
+        If `name` is not an old name in `renames`.
     """
     if name not in renames:
         raise AttributeError(f"module {module!r} has no attribute {name!r}")
     new, scope = renames[name]
     warnings.warn(
-        f"`{name}` is deprecated and will be removed; use `{new}`, the same scope",
+        f"`{name}` is deprecated and will be removed; use `{new}`, the same context",
         DeprecationWarning,
         stacklevel=3,
     )
