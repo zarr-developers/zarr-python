@@ -403,15 +403,32 @@ def test_init_extra_fields_collision() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_eq_nan_fill_value() -> None:
-    """Two metadata objects with an identical NaN fill_value compare equal.
-
-    NaN is not equal to itself under IEEE 754, so the default dataclass __eq__
-    reports two otherwise-identical metadata objects as unequal. Metadata
-    equality must treat matching NaN fill values as equal (see issue #2929).
-    """
-    a = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value="NaN"))  # type: ignore[arg-type]
-    b = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value="NaN"))  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    ("overrides_a", "overrides_b"),
+    [
+        # NaN is not equal to itself under IEEE 754, so the default dataclass __eq__ reports two
+        # otherwise-identical metadata objects as unequal (see issue #2929).
+        pytest.param(
+            {"data_type": "float64", "fill_value": "NaN"},
+            {"data_type": "float64", "fill_value": "NaN"},
+            id="nan-fill-value",
+        ),
+        pytest.param(
+            {"data_type": "float64", "fill_value": "Infinity"},
+            {"data_type": "float64", "fill_value": "Infinity"},
+            id="inf-fill-value",
+        ),
+        pytest.param(
+            {"data_type": "float64", "fill_value": "-Infinity"},
+            {"data_type": "float64", "fill_value": "-Infinity"},
+            id="negative-inf-fill-value",
+        ),
+    ],
+)
+def test_eq(overrides_a: dict[str, Any], overrides_b: dict[str, Any]) -> None:
+    """Metadata objects that describe the same array compare equal."""
+    a = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(**overrides_a))  # type: ignore[arg-type]
+    b = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(**overrides_b))  # type: ignore[arg-type]
     assert a == b
 
 
@@ -420,18 +437,6 @@ def test_eq_distinct_fill_value() -> None:
     a = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value=0.0))  # type: ignore[arg-type]
     b = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value=1.0))  # type: ignore[arg-type]
     assert a != b
-
-
-@pytest.mark.parametrize("fill_value", ["Infinity", "-Infinity"])
-def test_eq_inf_fill_value(fill_value: str) -> None:
-    """Two metadata objects with an identical infinite fill_value compare equal."""
-    a = ArrayV3Metadata.from_dict(
-        minimal_metadata_dict_v3(data_type="float64", fill_value=fill_value)  # type: ignore[arg-type]
-    )
-    b = ArrayV3Metadata.from_dict(
-        minimal_metadata_dict_v3(data_type="float64", fill_value=fill_value)  # type: ignore[arg-type]
-    )
-    assert a == b
 
 
 def test_hash_consistent_with_eq_nan_fill_value() -> None:
