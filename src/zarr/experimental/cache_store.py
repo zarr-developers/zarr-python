@@ -22,7 +22,14 @@ _CacheEntryKey = str | tuple[str, ByteRequest]
 
 
 @dataclass(slots=True)
-class _CacheState:
+class CacheState:
+    """Mutable cache accounting shared by CacheStore instances.
+
+    Use ``await CacheState.from_store(cache_store, max_size=...)`` to
+    explicitly recover entries already present in a persistent cache backend.
+    State sharing is in-process only; it does not synchronize separate writers.
+    """
+
     cache_order: OrderedDict[_CacheEntryKey, None] = field(default_factory=OrderedDict)
     current_size: int = 0
     key_sizes: dict[_CacheEntryKey, int] = field(default_factory=dict)
@@ -32,6 +39,44 @@ class _CacheState:
     evictions: int = 0
     key_insert_times: dict[_CacheEntryKey, float] = field(default_factory=dict)
     range_cache: dict[str, dict[ByteRequest, Buffer]] = field(default_factory=dict)
+
+    @classmethod
+    async def from_store(cls, cache_store: Store, *, max_size: int | None = None) -> Self:
+        """Rebuild cache accounting by listing and sizing existing entries.
+
+        This explicit operation can incur storage I/O. Recovered entries use
+        backend listing order for eviction because Store has no portable access
+        timestamps. For finite age limits, their timestamps are unknown, so
+        the next read revalidates each entry against the source store.
+
+        The scan and any required eviction must not race independent writers.
+        """
+        if not cache_store.supports_listing:
+            raise ValueError("Cache state restoration requires a cache store supporting listing")
+
+        state = cls()
+        async for key in cache_store.list():
+            try:
+                size = await cache_store.getsize(key)
+            except FileNotFoundError:
+                # The key may have disappeared after it was listed.
+                continue
+
+            state.cache_order[key] = None
+            state.key_sizes[key] = size
+            state.key_insert_times[key] = float("-inf")
+            state.current_size += size
+
+        if max_size is not None:
+            while state.current_size > max_size and state.cache_order:
+                key = next(iter(state.cache_order))
+                await cache_store.delete(key)
+                state.cache_order.pop(key)
+                state.key_insert_times.pop(key)
+                state.current_size -= state.key_sizes.pop(key)
+                state.evictions += 1
+
+        return state
 
 
 class CacheStore(WrapperStore[Store]):
@@ -63,6 +108,11 @@ class CacheStore(WrapperStore[Store]):
         Note: Individual values larger than max_size will not be cached.
     cache_set_data : bool, optional
         Whether to cache data when it's written to the store. Default is True.
+    cache_state : CacheState, optional
+        State shared with the cache backend. For a persistent cache, explicitly
+        recover existing entries with ``await CacheState.from_store(cache_store,
+        max_size=...)`` before constructing the wrapper. Default is a fresh
+        empty state; no implicit storage listing is performed.
 
     Examples
     --------
@@ -92,7 +142,7 @@ class CacheStore(WrapperStore[Store]):
     max_age_seconds: int | Literal["infinity"]
     max_size: int | None
     cache_set_data: bool
-    _state: _CacheState
+    _state: CacheState
 
     def __init__(
         self,
@@ -102,6 +152,7 @@ class CacheStore(WrapperStore[Store]):
         max_age_seconds: int | str = "infinity",
         max_size: int | None = None,
         cache_set_data: bool = True,
+        cache_state: CacheState | None = None,
     ) -> None:
         super().__init__(store)
 
@@ -122,7 +173,7 @@ class CacheStore(WrapperStore[Store]):
             self.max_age_seconds = max_age_seconds
         self.max_size = max_size
         self.cache_set_data = cache_set_data
-        self._state = _CacheState()
+        self._state = cache_state if cache_state is not None else CacheState()
 
     def _with_store(self, store: Store) -> Self:
         # Cannot support this operation because it would share a cache, but have a new store
@@ -131,15 +182,14 @@ class CacheStore(WrapperStore[Store]):
 
     def with_read_only(self, read_only: bool = False) -> Self:
         # Create a new cache store that shares the same cache and mutable state
-        store = type(self)(
+        return type(self)(
             store=self._store.with_read_only(read_only),
             cache_store=self._cache,
             max_age_seconds=self.max_age_seconds,
             max_size=self.max_size,
             cache_set_data=self.cache_set_data,
+            cache_state=self._state,
         )
-        store._state = self._state
-        return store
 
     def _is_key_fresh(self, entry_key: _CacheEntryKey) -> bool:
         """Check if a cached entry is still fresh based on max_age_seconds.
@@ -209,10 +259,10 @@ class CacheStore(WrapperStore[Store]):
             return False
 
         async with self._state.lock:
-            # If key already exists, subtract old size first
+            # The new data is already stored; remove old accounting before
+            # eviction so the same key cannot evict its own replacement.
             if entry_key in self._state.key_sizes:
-                old_size = self._state.key_sizes[entry_key]
-                self._state.current_size -= old_size
+                self._remove_from_tracking(entry_key)
 
             # Make room for the new value
             await self._accommodate_value(value_size)
@@ -227,8 +277,8 @@ class CacheStore(WrapperStore[Store]):
 
     async def _update_access_order(self, entry_key: _CacheEntryKey) -> None:
         """Update the access order for LRU tracking."""
-        if entry_key in self._state.cache_order:
-            async with self._state.lock:
+        async with self._state.lock:
+            if entry_key in self._state.cache_order:
                 self._state.cache_order.move_to_end(entry_key)
 
     def _remove_from_tracking(self, entry_key: _CacheEntryKey) -> None:
@@ -238,7 +288,8 @@ class CacheStore(WrapperStore[Store]):
         """
         self._state.cache_order.pop(entry_key, None)
         self._state.key_insert_times.pop(entry_key, None)
-        self._state.key_sizes.pop(entry_key, None)
+        old_size = self._state.key_sizes.pop(entry_key, 0)
+        self._state.current_size = max(0, self._state.current_size - old_size)
 
     def _invalidate_range_entries(self, key: str) -> None:
         """Remove all byte-range entries for *key* from the range cache and tracking.
@@ -278,8 +329,14 @@ class CacheStore(WrapperStore[Store]):
                     self._remove_from_tracking(entry_key)
         else:
             if byte_range is None:
-                await self._cache.set(key, result)
-                await self._track_entry(key, result)
+                if self.max_size is not None and len(result) > self.max_size:
+                    # Never leave oversized objects on disk unaccounted for.
+                    await self._cache.delete(key)
+                    async with self._state.lock:
+                        self._remove_from_tracking(key)
+                else:
+                    await self._cache.set(key, result)
+                    await self._track_entry(key, result)
             else:
                 entry_key = (key, byte_range)
                 self._state.range_cache.setdefault(key, {})[byte_range] = result
@@ -383,7 +440,7 @@ class CacheStore(WrapperStore[Store]):
         # Invalidate all cached byte-range entries (source data changed)
         async with self._state.lock:
             self._invalidate_range_entries(key)
-        if self.cache_set_data:
+        if self.cache_set_data and (self.max_size is None or len(value) <= self.max_size):
             await self._cache.set(key, value)
             await self._track_entry(key, value)
         else:
@@ -425,7 +482,6 @@ class CacheStore(WrapperStore[Store]):
                     self._invalidate_range_entries(key)
             for entry_key in list(self._state.key_sizes):
                 if isinstance(entry_key, str) and entry_key.startswith(prefix):
-                    self._state.current_size -= self._state.key_sizes[entry_key]
                     self._remove_from_tracking(entry_key)
 
     def cache_info(self) -> dict[str, Any]:

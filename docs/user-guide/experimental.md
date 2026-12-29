@@ -141,6 +141,41 @@ zarr_array[:] = np.random.random((100, 100))
 The dual-store architecture allows you to use different store types for source and cache,
 such as a remote store for source data and a local store for persistent caching.
 
+### Reopening a persistent cache with size accounting
+
+A persistent cache backend may contain entries written by earlier processes.
+A new `CacheStore` normally starts with an empty in-memory accounting state,
+even when its cache backend already contains bytes. To count inherited entries
+toward a size limit, explicitly restore `CacheState` before constructing the
+wrapper:
+
+```python
+from zarr.experimental.cache_store import CacheState, CacheStore
+from zarr.storage import LocalStore
+
+# Use the same source store as in the original cache instance.
+backend = LocalStore("persistent-cache")
+limit = 64 * 1024 * 1024
+state = await CacheState.from_store(backend, max_size=limit)
+cached = CacheStore(source_store, cache_store=backend, max_size=limit, cache_state=state)
+```
+
+The example runs inside an async function. `CacheState.from_store` lists
+and sizes entries in the backend. If `max_size` is supplied, it removes
+entries until their combined size is within the budget. This is an explicit
+I/O operation rather than an implicit scan during object construction.
+
+The generic Store interface cannot recover historical access times, so restored
+entries are ordered by backend listing order, not their original LRU order.
+For a finite `max_age_seconds`, restored entries are treated as stale on
+first access and refreshed from the source to avoid serving data with unknown
+age. Without recovery, the default fresh state does not account for existing
+persistent entries.
+
+**Concurrency:** Restoration is not safe against other independent processes
+writing to the same cache backend concurrently. This method does not provide
+cross-process locking or an atomic disk-usage guarantee during concurrent writes.
+
 ### Performance Benefits
 
 The CacheStore provides significant performance improvements for repeated data access:
