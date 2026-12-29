@@ -170,6 +170,46 @@ def test_create_array_defaults(store: Store) -> None:
         )
 
 
+def _encode_uncompressed(data: Any, order: Literal["C", "F"]) -> zarr.core.buffer.Buffer:
+    prototype = default_buffer_prototype()
+    spec = ArraySpec(
+        shape=data.shape,
+        dtype=get_data_type_from_native_dtype(data.dtype),
+        fill_value=None,
+        config=ArrayConfig(order=order, write_empty_chunks=True),
+        prototype=prototype,
+    )
+    codec = V2Codec(filters=None, compressor=None)
+    encoded = codec._encode_sync(prototype.nd_buffer.from_ndarray_like(data), spec)
+    assert encoded is not None
+    return encoded
+
+
+@pytest.mark.parametrize("numpy_order", ["C", "F"])
+@pytest.mark.parametrize("zarr_order", ["C", "F"])
+@pytest.mark.parametrize("dtype", ["int16", ">f8", "datetime64[ns]", [("a", "i2"), ("b", "f8")]])
+def test_uncompressed_encode_without_copy(
+    numpy_order: Literal["C", "F"], zarr_order: Literal["C", "F"], dtype: Any
+) -> None:
+    """
+    An uncompressed chunk already in the memory order of the zarr array is not copied. One in the
+    other order is copied once, to reorder it. The bytes to store are the same either way.
+    """
+    raw = np.arange(6 * np.dtype(dtype).itemsize, dtype="uint8")
+    data = np.asarray(raw.view(dtype).reshape(2, 3), order=numpy_order)
+
+    encoded = _encode_uncompressed(data, zarr_order)
+
+    assert encoded.to_bytes() == data.tobytes(order=zarr_order)
+    assert np.shares_memory(encoded.as_numpy_array(), data) == (numpy_order == zarr_order)
+
+
+def test_uncompressed_encode_fills_masked_array() -> None:
+    """The masked elements of a masked array are stored as its own fill value."""
+    data = np.ma.masked_array([1, 2, 3], mask=[False, True, False], fill_value=9, dtype="int16")
+    assert _encode_uncompressed(data, "C").to_bytes() == np.array([1, 9, 3], "int16").tobytes()
+
+
 @pytest.mark.parametrize("numpy_order", ["C", "F"])
 @pytest.mark.parametrize("zarr_order", ["C", "F"])
 def test_v2_non_contiguous(numpy_order: Literal["C", "F"], zarr_order: Literal["C", "F"]) -> None:
