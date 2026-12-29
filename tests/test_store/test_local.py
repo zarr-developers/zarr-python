@@ -6,9 +6,11 @@ import io
 import os
 import pathlib
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -16,6 +18,7 @@ import pytest
 import zarr
 import zarr.storage._local
 from zarr import create_array
+from zarr.abc.store import RangeByteRequest
 from zarr.core.buffer import Buffer, cpu
 from zarr.storage import LocalStore
 from zarr.storage._local import _RETRY_DELAYS, _atomic_write, _move_with_retry
@@ -24,6 +27,9 @@ from zarr.testing.utils import assert_bytes_equal
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from typing import Self
+
+    from zarr.core.common import BytesLike
 
 _LOCAL_STORE_FILE = zarr.storage._local.__file__
 _ASYNC_CODE_FLAGS = inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
@@ -198,6 +204,137 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
         }
         await ops[method]()
         assert helper in {function for function, _ in filesystem_calls.off_loop}
+
+    async def test_get_partial_values_with_missing_key(self, store: LocalStore) -> None:
+        await store.set("chunk", self.buffer_cls.from_bytes(b"NAME"))
+        values = await store.get_partial_values(
+            cpu.buffer_prototype,
+            [
+                ("chunk", RangeByteRequest(0, 2)),
+                ("missing", None),
+                ("chunk", RangeByteRequest(2, 4)),
+            ],
+        )
+        assert [v.to_bytes() if v is not None else None for v in values] == [b"NA", None, b"ME"]
+
+    @pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 7)])
+    async def test_get_partial_values_propagates_buffer_error(
+        self, store: LocalStore, byte_range: RangeByteRequest | None
+    ) -> None:
+        class FileBackedBuffer(cpu.Buffer):
+            @classmethod
+            def from_bytes(cls, bytes_like: BytesLike) -> Self:
+                path = store.root / bytes(bytes_like).decode("ascii")
+                return super().from_bytes(path.read_bytes())
+
+        await store.set("chunk", self.buffer_cls.from_bytes(b"backing"))
+        prototype = cpu.buffer_prototype._replace(buffer=FileBackedBuffer)
+        with pytest.raises(FileNotFoundError) as exc:
+            await store.get_partial_values(prototype, [("chunk", byte_range)])
+        assert exc.value.filename == str(store.root / "backing")
+
+    async def test_get_partial_values_leaves_missing_root_absent(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "store"
+        store = LocalStore(root)
+        assert await store.get_partial_values(cpu.buffer_prototype, [("missing", None)]) == [None]
+        assert not root.exists()
+
+    async def test_get_partial_values_missing_read_only_root(self, tmp_path: pathlib.Path) -> None:
+        root = tmp_path / "store"
+        store = LocalStore(root, read_only=True)
+        with pytest.raises(FileNotFoundError) as exc:
+            await store.get_partial_values(cpu.buffer_prototype, [("chunk", None)])
+        assert exc.value.filename == str(root)
+        assert not root.exists()
+
+    @pytest.mark.parametrize("read_only", [False, True], ids=["writable", "read-only"])
+    async def test_get_partial_values_renamed_open_root(
+        self, tmp_path: pathlib.Path, read_only: bool
+    ) -> None:
+        root = tmp_path / "store"
+        root.mkdir()
+        (root / "chunk").write_bytes(b"data")
+        store = await LocalStore.open(root, read_only=read_only)
+        keys = [("chunk", None), ("missing", None)]
+        chunk, missing = await store.get_partial_values(cpu.buffer_prototype, keys)
+        assert chunk is not None
+        assert chunk.to_bytes() == b"data"
+        assert missing is None
+
+        root.rename(tmp_path / "moved")
+        with pytest.raises(FileNotFoundError) as exc:
+            await store.get_partial_values(cpu.buffer_prototype, keys)
+        assert exc.value.filename == str(root)
+
+    async def test_get_partial_values_replaced_root(self, tmp_path: pathlib.Path) -> None:
+        root = tmp_path / "store"
+        store = await LocalStore.open(root)
+        root.rename(tmp_path / "original")
+        root.write_bytes(b"not a directory")
+
+        with pytest.raises(NotADirectoryError):
+            await store.get_partial_values(
+                cpu.buffer_prototype, [("first", None), ("second", None)]
+            )
+
+    async def test_get_partial_values_file_as_key_prefix(self, store: LocalStore) -> None:
+        await store.set("prefix", self.buffer_cls.from_bytes(b"data"))
+        child, value = await store.get_partial_values(
+            cpu.buffer_prototype, [("prefix/child", None), ("prefix", None)]
+        )
+        assert child is None
+        assert value is not None
+        assert value.to_bytes() == b"data"
+
+    async def test_get_partial_values_propagates_permission_error(
+        self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await store.set("key", self.buffer_cls.from_bytes(b"private"))
+
+        def deny_read(path: pathlib.Path) -> bytes:
+            raise PermissionError(path)
+
+        monkeypatch.setattr(pathlib.Path, "read_bytes", deny_read)
+        with pytest.raises(PermissionError):
+            await store.get_partial_values(cpu.buffer_prototype, [("key", None)])
+
+    async def test_get_partial_values_directory_and_child(
+        self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await store.set("group/chunk", self.buffer_cls.from_bytes(b"data"))
+        if sys.platform != "win32":
+            # Windows denies opening directories for reading. Exercise that error on POSIX too.
+            read_bytes = pathlib.Path.read_bytes
+
+            def windows_read_bytes(path: pathlib.Path) -> bytes:
+                if path == store.root / "group":
+                    raise PermissionError(path)
+                return read_bytes(path)
+
+            monkeypatch.setattr(pathlib.Path, "read_bytes", windows_read_bytes)
+
+        directory, child = await store.get_partial_values(
+            cpu.buffer_prototype, [("group", None), ("group/chunk", None)]
+        )
+        assert directory is None
+        assert child is not None
+        assert child.to_bytes() == b"data"
+
+    async def test_get_partial_values_invalid_iterable_schedules_no_reads(
+        self, store: LocalStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def key_ranges() -> Iterator[tuple[str, None]]:
+            yield "first", None
+            raise ValueError("invalid range sequence")
+
+        to_thread = AsyncMock()
+        monkeypatch.setattr(asyncio, "to_thread", to_thread)
+        with pytest.raises(ValueError, match="invalid range sequence"):
+            await store.get_partial_values(cpu.buffer_prototype, key_ranges())
+        await asyncio.sleep(0)  # Give any abandoned tasks a chance to start.
+        to_thread.assert_not_called()
 
     async def test_concurrent_lazy_open(self, store_not_open: LocalStore) -> None:
         """Concurrent first calls on an unopened store all succeed.
