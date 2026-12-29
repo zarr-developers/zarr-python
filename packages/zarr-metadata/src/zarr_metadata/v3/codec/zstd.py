@@ -1,13 +1,13 @@
-"""
-Zstandard codec types.
+"""Types and definition of the `zstd` codec.
 
-See https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/zstd/README.md
-(the zarr-extensions registry entry; zarr-specs PR #256, which first
-proposed the codec, was never merged).
+See https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/zstd/README.md,
+the codec's zarr-extensions entry. zarr-specs PR #256 first proposed the codec and
+was never merged.
 """
 
 from typing import Final
 
+from zarr_metadata.definition._definition import without_defaults
 from zarr_metadata.v3._definition import BytesBytesCodecDefinition
 from zarr_metadata.v3._types.codec import (
     ZSTD_CODEC_NAME,
@@ -19,28 +19,18 @@ from zarr_metadata.v3._types.codec import (
     ZstdCodecObject,
 )
 
-
-def _canonical(configuration: ZstdCodecConfiguration) -> ZstdCodecConfiguration:
-    """Remove a `checksum` of `false`, because an absent `checksum` means the same thing.
-
-    The spec says of `checksum` that it "should be omitted if false"
-    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/zstd/README.md?plain=1#L17-L19),
-    so the two spellings describe the same codec.
-    """
-    if configuration.get("checksum") is not False:
-        return configuration
-    simpler = configuration.copy()
-    del simpler["checksum"]
-    return simpler
-
-
 ZSTD_CODEC: Final = BytesBytesCodecDefinition(
     name=ZSTD_CODEC_NAME,
     configuration=ZstdCodecConfiguration,
-    canonical=_canonical,
+    canonical=without_defaults(checksum=False),
     size="dynamic",
 )
-"""The `zstd` codec."""
+"""The definition of the `zstd` codec, a bytes -> bytes codec of dynamic size.
+
+Canonical form omits a `checksum` of `false`. An absent `checksum` describes the
+same codec. The spec says of `checksum` that it "should be omitted if false"
+(https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/codecs/zstd/README.md?plain=1#L17-L19).
+"""
 
 
 __all__ = [

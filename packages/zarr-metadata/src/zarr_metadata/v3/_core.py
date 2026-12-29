@@ -1,13 +1,16 @@
-"""The scopes this package provides for Zarr v3, because "is this valid?" has two useful answers.
+"""The contexts this package provides for Zarr v3.
 
-`CORE_CONTEXT` contains what the Zarr v3 specification itself defines, so a
-document read in it uses nothing that an implementation could reject as
-optional. `CORE_AND_EXTENSIONS_CONTEXT` adds the extensions that `zarr-extensions`
-registers and this package defines. `ZARR_PYTHON_CONTEXT` adds the data types that
-zarr-python writes but no specification registers, whose spelling
-zarr-python may still change. A name in none of these scopes is not
-rejected, because that is what keeps the format open. Instead it is read
-as an `UnclaimedDeclaration` and not checked.
+There are three, because "is this valid?" has more than one useful answer:
+
+- `CORE_CONTEXT` holds what the Zarr v3 specification defines. A document read in it
+  uses nothing that an implementation could reject as optional.
+- `CORE_AND_EXTENSIONS_CONTEXT` adds the extensions that `zarr-extensions` registers and
+  this package defines.
+- `ZARR_PYTHON_CONTEXT` adds the data types that zarr-python writes but no specification
+  registers. zarr-python may still change their spelling.
+
+A name that none of these contexts claims is not rejected. It is read as an
+`UnclaimedDeclaration` and not checked. This keeps the format open.
 """
 
 from __future__ import annotations
@@ -86,7 +89,17 @@ CORE_CONTEXT: Final = ZarrV3Context(
     ),
     group_extra_fields=(CONSOLIDATED_METADATA_EXTRA_FIELD,),
 )
-"""A scope with only what the Zarr v3 specification defines, including the envelope of a group's `consolidated_metadata`, which the spec fixes."""
+"""A context with only what the Zarr v3 specification defines.
+
+The specification here is the core document and the codec documents of zarr-specs. The
+context holds the data types, the chunk grid and the chunk key encodings of the core
+document. Its codecs are `BLOSC_CODEC`, `BYTES_CODEC`, `CRC32C_CODEC`, `GZIP_CODEC`,
+`SHARDING_INDEXED_CODEC` and `TRANSPOSE_CODEC`.
+
+It also holds `CONSOLIDATED_METADATA_EXTRA_FIELD`, which reads the envelope of a group's
+`consolidated_metadata` member. The spec fixes that envelope. No specification defines
+the documents inside it, as `zarr_metadata.v3.consolidated` explains.
+"""
 
 CORE_AND_EXTENSIONS_CONTEXT: Final = CORE_CONTEXT.union(
     ZarrV3Context(
@@ -108,7 +121,7 @@ CORE_AND_EXTENSIONS_CONTEXT: Final = CORE_CONTEXT.union(
         ],
     )
 )
-"""A scope with what the specification defines, plus the extensions that `zarr-extensions` registers and this package defines."""
+"""`CORE_CONTEXT` plus the extensions that `zarr-extensions` registers and this package defines."""
 
 ZARR_PYTHON_CONTEXT: Final = CORE_AND_EXTENSIONS_CONTEXT.union(
     ZarrV3Context(
@@ -119,18 +132,20 @@ ZARR_PYTHON_CONTEXT: Final = CORE_AND_EXTENSIONS_CONTEXT.union(
         ]
     )
 )
-"""A scope with `CORE_AND_EXTENSIONS_CONTEXT`, plus the data types that zarr-python writes but no specification registers: `null_terminated_bytes`, `variable_length_bytes` and `raw_bytes`.
+"""`CORE_AND_EXTENSIONS_CONTEXT` plus the data types that only zarr-python writes.
 
-zarr-python warns when it writes these that their spelling may change, so
-they are kept out of `CORE_AND_EXTENSIONS_CONTEXT`. Read in this scope to check
-strictly what zarr-python writes.
+No specification registers those data types. They are `null_terminated_bytes`,
+`variable_length_bytes` and `raw_bytes`. zarr-python warns when it writes them that
+their spelling may change. They are therefore kept out of
+`CORE_AND_EXTENSIONS_CONTEXT`. Read in this context to check strictly what zarr-python
+writes.
 """
 
 RENAMED_SCOPES: Final = {
     "CORE": ("CORE_CONTEXT", CORE_CONTEXT),
     "CORE_AND_EXTENSIONS": ("CORE_AND_EXTENSIONS_CONTEXT", CORE_AND_EXTENSIONS_CONTEXT),
 }
-"""The v3 scopes' names before they ended in `_CONTEXT`, with each scope's name now and the scope."""
+"""The deprecated names of the v3 contexts, each mapped to the current name and the context."""
 
 
 __all__ = [

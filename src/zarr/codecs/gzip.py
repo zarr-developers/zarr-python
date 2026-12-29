@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from numcodecs.gzip import GZip
 
 from zarr.abc.codec import BytesBytesCodec
 from zarr.core.buffer.cpu import as_numpy_array_wrapper
 from zarr.core.common import JSON, parse_named_configuration
+from zarr.core.decode_limit import decode_with_limit
 from zarr.core.json_parse import parse_field
 
 if TYPE_CHECKING:
@@ -33,6 +34,7 @@ class GzipCodec(BytesBytesCodec):
     """gzip codec"""
 
     is_fixed_size = False
+    _encoded_size_is_bounded: ClassVar[bool] = True
 
     level: int = 5
 
@@ -58,7 +60,11 @@ class GzipCodec(BytesBytesCodec):
         chunk_bytes: Buffer,
         chunk_spec: ArraySpec,
     ) -> Buffer:
-        return as_numpy_array_wrapper(self._gzip_codec.decode, chunk_bytes, chunk_spec.prototype)
+        return as_numpy_array_wrapper(
+            lambda data: decode_with_limit(self._gzip_codec, data, chunk_spec._decode_limit),
+            chunk_bytes,
+            chunk_spec.prototype,
+        )
 
     async def _decode_single(
         self,

@@ -1,5 +1,4 @@
-"""
-Regular chunk grid (Zarr v3 core spec).
+"""The regular chunk grid, from the Zarr v3 core spec.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#regular-grids
 """
@@ -43,11 +42,11 @@ def _shape_rules(
 def _chunk_lengths(
     configuration: RegularChunkGridConfiguration, nested: Nested, shape: tuple[int, ...]
 ) -> Lengths:
-    """Return one length along each axis, because every chunk has the grid's `chunk_shape`.
+    """Return, for each axis, the one chunk length that `chunk_shape` gives it.
 
     "each chunk is a hyperrectangle of the same shape"
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-grids/regular-grid/index.rst#L28-L29),
-    including a chunk at the array's edge, where "the grid will overhang
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-grids/regular-grid/index.rst#L28-L29).
+    That includes a chunk at the array's edge, where "the grid will overhang
     the edge of the array space"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/chunk-grids/regular-grid/index.rst#L43-L46).
     """
@@ -60,7 +59,11 @@ REGULAR_CHUNK_GRID: Final = ChunkGridDefinition(
     shape_rules=_shape_rules,
     chunk_lengths=_chunk_lengths,
 )
-"""The `regular` chunk grid."""
+"""The definition of the `regular` chunk grid.
+
+Checked against an array's shape, `chunk_shape` must have one chunk length per
+dimension.
+"""
 
 __all__ = [
     "REGULAR_CHUNK_GRID",

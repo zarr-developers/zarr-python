@@ -1,15 +1,18 @@
-"""Operations on scopes: which definition a reading records for each name, how one reading refines another, and where a scope disagrees with a reading.
+"""Operations on claims: the definition a reading records for each name.
 
-A model is a document read in a scope. The meaning of the document
-depends only on what the scope returned for the names the document uses
-(its *claims*), not on everything the scope contains. Two readings of one
-document are ordered by how much they know. If a name was unclaimed and a
-definition later reads it, the name gains meaning and loses none. If one
-definition reads a name and then a different definition reads it, that is
-a conflict. The internal `disagreements` function in
-`zarr_metadata.definition._context`, which a model uses to compare a
-scope with its claims, is built on these operations. A scope's `union`
-raises the `ScopeConflictError` defined here when two scopes file
+A model is a document read in a context. The meaning of the document depends only on
+its claims: what the context returned for the names the document uses. It does not
+depend on anything else the context contains.
+
+Two readings of one document are ordered by how much they know. A name that was
+unclaimed and is then read by a definition gains meaning and loses none. A name read
+by one definition and then by a different one is a conflict. A model's `refines`
+decides that order by reading the other model's document in its own context. Nothing
+here compares two readings.
+
+The internal `disagreements` function in `zarr_metadata.definition._context` is built
+on these operations. A model uses it to compare a context with its claims. A
+context's `union` raises the `ScopeConflictError` defined here when two contexts file
 different definitions under one name.
 """
 
@@ -17,49 +20,69 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from zarr_metadata.definition._definition import (
-    AcceptedDeclaration,
     Definition,
-    RefusedDeclaration,
-    UnclaimedDeclaration,
-    as_kind,
-    declaration_key,
-    declarations_of,
     filed_under,
-    format_of,
-    own_key,
-    resolve,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._definition import D, ResolvedDeclaration
+    from zarr_metadata.definition._definition import ResolvedDeclaration
 
 ClaimKey: TypeAlias = tuple[type[Definition[Any]], str]
-"""A kind and the name a definition is filed under. A scope's `claimant` looks up definitions by this key."""
+"""A kind and the name a definition is filed under.
+
+The filed name is the name a document uses, except where a name encodes
+configuration: a document's `r16` is filed under `r*`. `filed_under` maps the name a
+document uses to the filed name.
+"""
 
 Claims: TypeAlias = Mapping[ClaimKey, Definition[Any] | None]
-"""The claims a reading records for each name a document uses: the definition that read the name, or None if the name was unclaimed."""
+"""The claims of a reading, by claim key.
+
+Each value is the definition that read the name, or None if the name was unclaimed.
+"""
 
 
 @dataclass(frozen=True, slots=True)
 class Conflict:
-    """One place where two readings of a name disagree: the key, the definition one reading claimed, the definition the other found, and the location in the document when known."""
+    """One name of one kind that two sources give different definitions.
+
+    The two sources are one of these pairs:
+
+    - two definitions given to a context, or held by contexts that are joined
+    - two declarations of one reading
+    - a reading's claims and a context
+
+    `claimed` comes from the earlier or already-held source. `found` comes from the
+    later or incoming one. `str()` of a conflict is its message.
+    """
 
     key: ClaimKey
     """The kind, and the name the two definitions are filed under."""
     claimed: Definition[Any] | None
-    """The definition one reading or scope gives the name; None when it leaves the name unclaimed."""
+    """The definition already held for the name.
+
+    This is the first definition given, or the one a reading recorded. It is None
+    only when an earlier declaration of the same reading left the name unclaimed and
+    a later one was read by a definition.
+    """
     found: Definition[Any] | None
-    """The definition the other gives the name; None when it gives none, so the name would lose its meaning."""
+    """The definition the other source gives the name.
+
+    None when it gives none. The name would then lose its meaning.
+    """
     loc: Loc | None = None
-    """Where the name occurs in the document; None when no document is available."""
+    """Where the name occurs in the document, or None when no location is known."""
     written: str | None = None
-    """The name the document uses at the conflict location, for example `r16` for a key of `r*`; None when no document is available."""
+    """The name the document uses at `loc`, such as `r16` for a name filed under `r*`.
+
+    The message shows this name. When it is None, the message shows the filed name.
+    """
 
     def __str__(self) -> str:
         kind, filed = self.key
@@ -74,27 +97,62 @@ class Conflict:
 
 
 def definition_said(definition: Definition[Any] | None) -> str:
-    """Describe a definition for an error message. The description includes the configuration TypedDict, which distinguishes it from other definitions with the same name. Returns "no definition" for None."""
+    """Describe a definition for an error message.
+
+    Parameters
+    ----------
+    definition : Definition or None
+        The definition to describe.
+
+    Returns
+    -------
+    str
+        The definition's repr and the qualified name of its configuration TypedDict.
+        The TypedDict distinguishes definitions that share a name. `"no definition"`
+        for None.
+    """
     if definition is None:
         return "no definition"
     return f"{definition!r} of {definition.configuration.__qualname__}"
 
 
 def kind_name(kind: type[Definition[Any]]) -> str:
-    """The name of a definition kind for an error message: its label, for example "codec" for `CodecDefinition`."""
+    """Return the name of a definition kind for an error message.
+
+    Parameters
+    ----------
+    kind : type of Definition
+        The kind to name.
+
+    Returns
+    -------
+    str
+        The kind's `label`, for example `"codec"` for `CodecDefinition`.
+    """
     return kind.label
 
 
 class ScopeConflictError(ValueError):
-    """Raised when two scopes, or a scope and a reading, give one name two different meanings, or when one would lose a meaning the other has.
+    """A `ValueError` for names that two sources give different definitions.
 
-    Every conflict is stored in `.conflicts`, in the same way that
-    `MetadataValidationError` stores every problem.
+    It is raised in three situations:
+
+    - A context is built from, or joined by `union` with, definitions that file
+      different definitions under one name.
+    - The declarations of one reading read one name with different definitions. No
+      single context reads a document that way.
+    - A model's `refined_in` is given a context that reads a claimed name with a
+      different definition, or with none.
+
+    Parameters
+    ----------
+    conflicts : sequence of Conflict
+        Every conflict found. The message joins the message of each with `"; "`.
     """
 
     def __init__(self, conflicts: Sequence[Conflict]) -> None:
         self.conflicts: tuple[Conflict, ...] = tuple(conflicts)
-        """Every conflict, in the order found; the message joins them."""
+        """Every conflict, in the order found."""
         super().__init__("; ".join(str(conflict) for conflict in self.conflicts))
 
     def __reduce__(
@@ -107,7 +165,20 @@ class ScopeConflictError(ValueError):
 
 
 def claim_key(declaration: ResolvedDeclaration[Any]) -> ClaimKey | None:
-    """The key `declaration` is claimed under: its kind and the name its definition is filed under (for example `r*` for `r16`). Returns None for a declaration with no name."""
+    """Return the key `declaration` is claimed under.
+
+    Parameters
+    ----------
+    declaration : ResolvedDeclaration
+        A declaration as a context read it.
+
+    Returns
+    -------
+    ClaimKey or None
+        The kind the declaration was read as, and the name its definition is filed
+        under (for example `r*` for `r16`). None for a declaration with no name, or
+        with a name that is filed under nothing.
+    """
     if declaration.name is None:
         return None
     filed, _ = filed_under(declaration.read_as, declaration.name)
@@ -117,12 +188,27 @@ def claim_key(declaration: ResolvedDeclaration[Any]) -> ClaimKey | None:
 def claims_of(
     declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
 ) -> dict[ClaimKey, Definition[Any] | None]:
-    """The claims that `declarations` (each paired with its location) record for each name: the definition that read the name, or None if the name was unclaimed.
+    """Return the claims that `declarations` record for each name.
 
-    `declarations` must come from one reading, as returned by `declarations_of` or a
-    reading's `declarations()`. If two declarations claim the same name with different
-    definitions, this raises `ScopeConflictError`, because no single scope
-    could have read them both.
+    Parameters
+    ----------
+    declarations : iterable of (Loc, ResolvedDeclaration)
+        Each declaration, paired with its location. They must come from one reading:
+        the output of `declarations_of` or of a reading's `declarations()`. A
+        declaration with no claim key is skipped.
+
+    Returns
+    -------
+    dict of ClaimKey to Definition or None
+        For each name, the definition that read it, or None if the name was
+        unclaimed.
+
+    Raises
+    ------
+    ScopeConflictError
+        If two declarations give one name different definitions. No single context
+        could have read both. Each conflict carries the location of the later
+        declaration.
     """
     claims: dict[ClaimKey, Definition[Any] | None] = {}
     conflicts: list[Conflict] = []
@@ -140,82 +226,49 @@ def claims_of(
     return claims
 
 
-def refines(declaration: ResolvedDeclaration[Any], other: ResolvedDeclaration[Any]) -> bool:
-    """Whether `declaration` contains everything `other` contains: it reads the same where both read, and it may also read what `other` left unclaimed.
-
-    This is the order in which one reading of a document refines another.
-    Suppose `other` is unclaimed and `declaration` is accepted. This counts as a
-    gain when re-reading the unclaimed declaration's JSON, with `declaration`'s
-    definition and the definitions of the declarations nested in `declaration`,
-    produces `declaration`. Two spellings of one configuration count as one gain,
-    because `==` treats them as one declaration, so the order is transitive
-    through equality. The reverse direction (accepted to unclaimed) is a
-    loss. One name read by two different definitions is a conflict. A
-    refused declaration refines only itself. Two declarations that refine each other
-    are equal.
-    """
-    if isinstance(declaration, RefusedDeclaration) or isinstance(other, RefusedDeclaration):
-        return declaration == other
-    if isinstance(other, UnclaimedDeclaration):
-        if isinstance(declaration, UnclaimedDeclaration):
-            return declaration_key(declaration) == declaration_key(other)
-        return claim_key(declaration) == claim_key(other) and _gained(declaration, other)
-    if isinstance(declaration, UnclaimedDeclaration):
-        return False
-    if declaration.definition != other.definition or own_key(declaration) != own_key(other):
-        return False
-    if set(declaration.nested) != set(other.nested):
-        return False
-    return all(refines(declaration.nested[loc], other.nested[loc]) for loc in declaration.nested)
-
-
-def _gained(declaration: AcceptedDeclaration[Any], other: UnclaimedDeclaration) -> bool:
-    """Whether reading `other` in the scope formed by `declaration`'s own claims produces `declaration`. This is the test for a gain."""
-    again, _ = resolve(other.json, declaration.read_as, _Claimed.of(declaration))
-    return again == declaration
-
-
-@dataclass(frozen=True, slots=True)
-class _Claimed:
-    """The scope formed by a declaration's own claims: its definition and the definitions of its nested declarations, keyed by kind and filed name. `_gained` re-reads a declaration in this scope."""
-
-    filed: Mapping[ClaimKey, Definition[Any]]
-    zarr_format: Literal[2, 3]
-
-    @classmethod
-    def of(cls, declaration: AcceptedDeclaration[Any]) -> _Claimed:
-        claimed = claims_of(declarations_of(declaration))
-        return cls(
-            {key: definition for key, definition in claimed.items() if definition is not None},
-            format_of(declaration.read_as),
-        )
-
-    def claimant(self, kind: type[D], name: str) -> D | None:
-        """The definition of `kind` among the claims that reads `name`, or None if there is none. This matches a scope's `claimant`."""
-        asked = as_kind(kind)
-        filed, _ = filed_under(asked, name)
-        if filed is None:
-            return None
-        return cast("D | None", self.filed.get((asked, filed)))
-
-
 @dataclass(frozen=True, slots=True)
 class Disagreements:
-    """The places where a scope reads a reading's claims differently: the names that would gain a meaning, and the names that conflict (including names that would lose a meaning)."""
+    """The places where a context reads a reading's claims differently.
+
+    Attributes
+    ----------
+    gains : tuple of ClaimKey
+        The names the reading left unclaimed and the context reads with a definition.
+        Each would gain a meaning.
+    conflicts : tuple of Conflict
+        The names the reading claimed and the context reads with a different
+        definition, or with none. A name read with none would lose its meaning.
+    """
 
     gains: tuple[ClaimKey, ...]
     conflicts: tuple[Conflict, ...]
 
     @property
     def agrees(self) -> bool:
-        """Whether the scope reads every claim identically."""
+        """Whether the context reads every claim identically."""
         return len(self.gains) == 0 and len(self.conflicts) == 0
 
 
 def disagreements_of(
     claimant: Callable[[type[Definition[Any]], str], Definition[Any] | None], claims: Claims
 ) -> Disagreements:
-    """The `Disagreements` between `claimant` and `claims`. For each key, compare the definition `claimant` returns (looked up by kind and filed name, like a scope's tables) with the definition `claims` records."""
+    """Return the `Disagreements` between `claimant` and `claims`.
+
+    Parameters
+    ----------
+    claimant : callable
+        Returns the definition for a kind and a filed name, or None when there is
+        none. A context's tables are looked up this way.
+    claims : Claims
+        The claims a reading recorded.
+
+    Returns
+    -------
+    Disagreements
+        A gain for each key that `claims` records as unclaimed and `claimant` returns
+        a definition for. A conflict for every other key where the two differ, with
+        `claimed` taken from `claims` and `found` from `claimant`.
+    """
     gains: list[ClaimKey] = []
     conflicts: list[Conflict] = []
     for key, claimed in claims.items():
@@ -240,5 +293,4 @@ __all__ = [
     "claims_of",
     "disagreements_of",
     "kind_name",
-    "refines",
 ]

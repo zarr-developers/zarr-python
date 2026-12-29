@@ -52,8 +52,80 @@ lint:
 typecheck:
     uv run --python 3.11 --group test --with pyright pyright
 
+# griffe checks the release tag out beside the working tree and resolves the
+# search path in both, so it runs from the repository root. It exits 1 for a
+# break and for a failure alike, and prints both to stderr: a traceback, or an
+# exit of 1 that reports nothing, is a failure. uv runs quietly so that only
+# griffe's lines are in the report. The baseline is the newest release tag this
+# clone has; a fork that lacks the upstream tags compares against a stale one.
+# Extra args go to griffe, such as `-f markdown`.
+# List the public API that the working tree breaks since the last release
+api-breaks *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    tag=$(git tag -l 'zarr_metadata-v*' --sort=-v:refname | head -1)
+    if [ -z "$tag" ]; then
+        echo "no zarr_metadata-v* tag found; fetch the tags" >&2
+        exit 2
+    fi
+    status=0
+    report=$(uvx --quiet griffe check zarr_metadata -s packages/zarr-metadata/src -a "$tag" "$@" 2>&1) || status=$?
+    if grep -q '^Traceback' <<<"$report" || { [ "$status" -ne 0 ] && [ -z "$report" ]; }; then
+        echo "griffe failed with status $status" >&2
+        echo "$report" >&2
+        exit 2
+    fi
+    if [ "$status" -eq 0 ]; then
+        echo "No public API broken since $tag" >&2
+        exit 0
+    fi
+    echo "Public API broken since $tag:" >&2
+    echo "$report"
+    exit "$status"
+
+# Breaking the API is allowed; breaking it without telling the reader is not.
+# The check is coarse: it asks for one breaking note, and does not match each
+# break to the note that covers it. A release pull request has built its
+# fragments into CHANGELOG.md and has no tag yet, so a note in a section the
+# changelog gained since the last tag counts too. Only a new section counts,
+# one whose version has no release tag: an edit to a released section does
+# not switch the check off.
+# Fail when the API is broken since the last release and no fragment says so
+api-breaks-noted:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    just --justfile '{{ justfile() }}' api-breaks || status=$?
+    if [ "$status" -eq 0 ]; then exit 0; fi
+    if [ "$status" -ne 1 ]; then exit "$status"; fi
+    shopt -s nullglob
+    removals=(changes/[0-9]*.removal.md)
+    fragments=(changes/[0-9]*.md)
+    if [ "${#removals[@]}" -gt 0 ]; then
+        echo "A pending removal fragment notes a breaking change." >&2
+        exit 0
+    fi
+    if [ "${#fragments[@]}" -gt 0 ] && grep -qF '**Breaking' "${fragments[@]}"; then
+        echo "A pending fragment notes a breaking change." >&2
+        exit 0
+    fi
+    heading=$(grep -m1 '^## ' CHANGELOG.md || true)
+    version=${heading#'## '}
+    version=${version%% *}
+    if [ -n "$version" ] && [ -z "$(git tag -l "zarr_metadata-v$version")" ]; then
+        section=$(awk '/^## /{n++} n==1' CHANGELOG.md)
+        if grep -qE '\*\*Breaking|^### Deprecations and Removals' <<<"$section"; then
+            echo "The changelog's new section, $heading, notes a breaking change." >&2
+            exit 0
+        fi
+    fi
+    echo "No pending fragment notes a breaking change: add a changes/<PR>.removal.md," >&2
+    echo "or start a fragment's entry with **Breaking:**, and say how to migrate." >&2
+    exit 1
+
 # Run everything CI runs for this package, on both ends of the version range
-check: lint typecheck test-versions docs-check
+check: lint typecheck test-versions docs-check api-breaks-noted
 
 # Preview the changelog that the next release would generate
 changelog-draft:

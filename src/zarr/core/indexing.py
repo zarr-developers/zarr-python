@@ -1155,38 +1155,34 @@ class BlockIndexer(Indexer):
         for dim_sel, dim_len, dim_grid in zip(selection_normalized, shape, dim_grids, strict=True):
             dim_numchunks = dim_grid.nchunks
 
+            # Block indices are converted to Python integers before any offset is computed
+            # from them: the product of a NumPy integer and a chunk size can overflow.
             if is_integer(dim_sel):
-                if dim_sel < 0:
-                    dim_sel = dim_numchunks + dim_sel
+                block = int(dim_sel)
+                if block < 0:
+                    block += dim_numchunks
 
-                if dim_sel < 0 or dim_sel >= dim_numchunks:
+                if block < 0 or block >= dim_numchunks:
                     raise BoundsCheckError(
                         f"block index out of bounds for dimension with {dim_numchunks} chunk(s)"
                     )
 
-                start = dim_grid.chunk_offset(dim_sel)
-                stop = start + dim_grid.chunk_size(dim_sel)
+                start = dim_grid.chunk_offset(block)
+                stop = start + dim_grid.chunk_size(block)
                 slice_ = slice(start, stop)
 
             elif is_slice(dim_sel):
-                start = dim_sel.start if dim_sel.start is not None else 0
-                stop = dim_sel.stop if dim_sel.stop is not None else dim_numchunks
-
                 if dim_sel.step not in {1, None}:
                     raise IndexError(
                         "unsupported selection item for block indexing; "
                         f"expected integer or slice with step=1, got {type(dim_sel)!r}"
                     )
 
-                # Can't reuse wraparound_indices because it expects a numpy array
-                # We have integers here.
-                if start < 0:
-                    start = dim_numchunks + start
-                if stop < 0:
-                    stop = dim_numchunks + stop
-
-                start = dim_grid.chunk_offset(start) if start < dim_numchunks else dim_len
-                stop = dim_grid.chunk_offset(stop) if stop < dim_numchunks else dim_len
+                # Bounds outside the blocks are moved to the nearest end, as for any slice. One
+                # that starts past the last block is rejected below.
+                first, last, _ = dim_sel.indices(dim_numchunks)
+                start = dim_grid.chunk_offset(first) if first < dim_numchunks else dim_len
+                stop = dim_grid.chunk_offset(last) if last < dim_numchunks else dim_len
                 slice_ = slice(start, stop)
 
             else:

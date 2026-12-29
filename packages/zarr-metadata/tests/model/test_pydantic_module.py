@@ -111,7 +111,7 @@ def test_validation_error_carries_problems() -> None:
     assert (error["type"], error["loc"], error["msg"]) == (
         "missing_key",
         ("metadata", "chunk_key_encoding"),
-        "missing required key",
+        "missing required key 'chunk_key_encoding'",
     )
     # For a missing key, the input is the object that lacks the key, as in pydantic's own errors.
     assert error["input"] == doc
@@ -209,16 +209,26 @@ def test_v2_array_schema_allows_empty_filters() -> None:
     assert Draft202012Validator(adapter.json_schema()).is_valid(doc)
 
 
-@pytest.mark.parametrize(
-    "field", ["data_type", "chunk_grid", "chunk_key_encoding", "codecs", "storage_transformers"]
-)
-def test_v3_array_schema_rejects_false_at_every_extension_point(field: str) -> None:
-    """No extension point of an array document can set `must_understand` to false, in the schema or at runtime."""
+@pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
+def test_v3_array_schema_rejects_false_where_the_spec_does_not_support_it(field: str) -> None:
+    """A data type, a chunk grid or a chunk key encoding cannot set `must_understand` to false, in the schema or at runtime."""
     doc = json.loads(json.dumps(V3_ARRAY_DOC))
-    entry = {"name": "example", "must_understand": False}
-    doc[field] = [entry] if field in ("codecs", "storage_transformers") else entry
+    doc[field] = {"name": "example", "must_understand": False}
 
     _assert_runtime_and_schema_reject(zmp.ZarrV3ArrayMetadataField, doc)
+
+
+@pytest.mark.parametrize("field", ["codecs", "storage_transformers"])
+def test_v3_array_schema_accepts_false_on_a_codec_or_a_storage_transformer(field: str) -> None:
+    """A codec or a storage transformer can set `must_understand` to false, in the schema and at runtime, and the field writes it back."""
+    doc = json.loads(json.dumps(V3_ARRAY_DOC))
+    entry = {"name": "example", "must_understand": False}
+    doc[field] = [*doc.get(field, []), entry]
+    adapter = TypeAdapter(zmp.ZarrV3ArrayMetadataField)
+
+    assert Draft202012Validator(adapter.json_schema()).is_valid(doc)
+    model = adapter.validate_python(doc)
+    assert adapter.dump_python(model, mode="json")[field][-1] == entry
 
 
 def test_declaration_schema_rejects_unknown_members() -> None:
@@ -400,7 +410,7 @@ def test_error_a_field_bound_to_a_scope_refuses_an_instance_it_reads_differently
 
 def test_error_a_field_bound_to_a_scope_of_the_other_format() -> None:
     """A field of a v3 model bound to a v2 scope is refused when pydantic builds its schema, as every v3 reader refuses a v2 scope."""
-    with pytest.raises(TypeError, match="v3 document is read in a scope of that format"):
+    with pytest.raises(TypeError, match="context: expected a ZarrV3Context, got a ZarrV2Context"):
         TypeAdapter(Annotated[ZarrV3ArrayMetadata, zmp.InScope(CORE_V2_CONTEXT)])
 
 
@@ -554,7 +564,7 @@ def test_error_in_scope_annotates_a_model_class(annotation: object) -> None:
 
 
 def test_error_in_scope_takes_a_scope() -> None:
-    """`InScope` fixes a scope, so `None`, which elsewhere means the default scope, is a `TypeError` when it is built."""
+    """`InScope` fixes a scope, so `None` is a `TypeError` when it is built."""
     with pytest.raises(TypeError, match="InScope takes a ZarrV3Context or a ZarrV2Context"):
         zmp.InScope(None)  # pyright: ignore[reportArgumentType]
 
@@ -594,11 +604,11 @@ def test_each_problem_is_a_line_error_of_pydantic_s() -> None:
         Manifest.model_validate({"metadata": doc})
     errors = raised.value.errors()
     assert [(e["type"], e["loc"], e["input"]) for e in errors] == [
-        ("invalid_type", ("metadata", "fill_value"), {"a": 1}),
         ("invalid_value", ("metadata", "codecs", 1, "configuration", "level"), 12),
+        ("invalid_type", ("metadata", "fill_value"), {"a": 1}),
     ]
-    assert errors[0]["msg"] == 'expected an integer, got {"a": 1}'
-    assert errors[1].get("ctx") == {"ge": 0, "le": 9}
+    assert errors[1]["msg"] == 'expected an integer, got {"a": 1}'
+    assert errors[0].get("ctx") == {"ge": 0, "le": 9}
 
 
 def test_a_message_holding_a_ctx_placeholder_is_reported_as_it_is() -> None:

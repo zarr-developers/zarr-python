@@ -1,13 +1,15 @@
 import json
 import pickle
+import re
 from pathlib import Path
 from typing import Any, Literal
 
+import numcodecs
 import numcodecs.errors
 import numcodecs.pickles
 import numpy as np
 import pytest
-from numcodecs import Delta, Pickle, VLenUTF8, Zlib
+from numcodecs import AsType, Delta, FixedScaleOffset, Pickle, VLenUTF8, Zlib
 from numcodecs.blosc import Blosc
 from numcodecs.zstd import Zstd
 
@@ -16,8 +18,15 @@ import zarr.core.buffer
 import zarr.storage
 from zarr import config
 from zarr.abc.store import Store
+from zarr.codecs._v2 import V2Codec
+from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer.core import default_buffer_prototype
-from zarr.core.dtype import FixedLengthUTF32, VariableLengthUTF8
+from zarr.core.dtype import (
+    FixedLengthUTF32,
+    VariableLengthBytes,
+    VariableLengthUTF8,
+    get_data_type_from_native_dtype,
+)
 from zarr.core.dtype.npy.bytes import NullTerminatedBytes
 from zarr.core.dtype.npy.structured import Struct
 from zarr.core.dtype.wrapper import ZDType
@@ -450,3 +459,218 @@ def test_pickle_opt_in_does_not_affect_other_codecs() -> None:
     )
     arr[:] = [1, 2, 3]
     np.testing.assert_array_equal(arr[:], [1, 2, 3])
+
+
+# NumPy < 2.6 gives these data types an item size of 8 bytes, and a field with a negative offset.
+_WRAPPED_DTYPE = "S2147483647,S2147483647,S10"
+_WRAPPED_DTYPE_DICT = {"names": ["a", "b", "c"], "formats": _WRAPPED_DTYPE.split(",")}
+
+
+def _get_codec(codec_config: dict[str, Any]) -> Any:
+    """Create a numcodecs codec, or skip the test if the optional msgpack package is missing."""
+    if codec_config["id"] == "msgpack2":
+        pytest.importorskip("msgpack")
+    return numcodecs.get_codec(codec_config)
+
+
+def _pack_items(codec: Any, items: Any) -> bytes:
+    """Serialize ``items`` in the format of ``codec``, without the data type and shape it adds."""
+    if codec.codec_id == "json2":
+        return json.dumps(items).encode(codec.get_config()["encoding"])
+    import msgpack
+
+    return msgpack.packb(items)  # type: ignore[no-any-return]
+
+
+def _array_with_chunk(
+    codec: Any, role: Literal["filter", "compressor"], chunk: bytes
+) -> zarr.Array[Any]:
+    """Open a variable-length string array that decodes ``chunk`` with ``codec`` first."""
+    config = codec.get_config()
+    filters = [{"id": "vlen-utf8"}, *([config] if role == "filter" else [])]
+    metadata = {
+        "zarr_format": 2,
+        "shape": [1],
+        "chunks": [1],
+        "dtype": "|O",
+        "fill_value": 0,
+        "order": "C",
+        "filters": filters,
+        "compressor": config if role == "compressor" else None,
+    }
+    from_bytes = default_buffer_prototype().buffer.from_bytes
+    store = {".zarray": from_bytes(json.dumps(metadata).encode()), "0": from_bytes(chunk)}
+    return zarr.open_array(store, mode="r")
+
+
+@pytest.mark.parametrize("role", ["filter", "compressor"])
+@pytest.mark.parametrize(
+    ("codec_config", "dtype"),
+    [
+        ({"id": "json2"}, _WRAPPED_DTYPE),
+        ({"id": "json2"}, _WRAPPED_DTYPE_DICT),
+        ({"id": "json2", "encoding": "utf-16"}, _WRAPPED_DTYPE),
+        ({"id": "msgpack2"}, _WRAPPED_DTYPE),
+        ({"id": "msgpack2"}, _WRAPPED_DTYPE_DICT),
+        ({"id": "msgpack2", "raw": True}, _WRAPPED_DTYPE),
+    ],
+    ids=["json2", "json2-dict", "json2-utf16", "msgpack2", "msgpack2-dict", "msgpack2-raw"],
+)
+def test_chunk_dtype_too_large(
+    codec_config: dict[str, Any], dtype: Any, role: Literal["filter", "compressor"]
+) -> None:
+    """Test that a chunk that names a data type that is too large is refused, not decoded."""
+    codec = _get_codec(codec_config)
+    array = _array_with_chunk(codec, role, _pack_items(codec, ["A" * 8, dtype, [1]]))
+    with pytest.raises(ValueError, match="must take at most"):
+        array[:]
+
+
+@pytest.mark.parametrize(
+    "items", [["a", "not a dtype", [1]], ["a", 5, [1]], [[1]], [], {"a": 1}, 1], ids=repr
+)
+@pytest.mark.parametrize(
+    "codec_config", [{"id": "json2"}, {"id": "msgpack2"}], ids=["json2", "msgpack2"]
+)
+def test_chunk_dtype_invalid(codec_config: dict[str, Any], items: Any) -> None:
+    """
+    Test that a chunk without a valid data type raises an error. Before 0.18, numcodecs raises the
+    same error as Zarr; later versions always raise ValueError.
+    """
+    codec = _get_codec(codec_config)
+    chunk = _pack_items(codec, items)
+    with pytest.raises((IndexError, KeyError, TypeError, ValueError)) as expected:
+        codec.decode(chunk)
+    with pytest.raises((IndexError, KeyError, TypeError, ValueError)) as actual:
+        _array_with_chunk(codec, "filter", chunk)[:]
+    assert expected.type in (actual.type, ValueError)
+
+
+@pytest.mark.parametrize(
+    "codec_config", [{"id": "json2"}, {"id": "msgpack2"}], ids=["json2", "msgpack2"]
+)
+def test_chunk_truncated(codec_config: dict[str, Any]) -> None:
+    """Test that a chunk that cannot be parsed raises an error."""
+    codec = _get_codec(codec_config)
+    chunk = _pack_items(codec, ["a", _WRAPPED_DTYPE, [1]])[:-1]
+    with pytest.raises(ValueError):  # noqa: PT011
+        _array_with_chunk(codec, "filter", chunk)[:]
+
+
+@pytest.mark.parametrize(
+    "codec_config",
+    [{"id": "json2"}, {"id": "json2", "encoding": "utf-16"}, {"id": "msgpack2"}],
+    ids=["json2", "json2-utf16", "msgpack2"],
+)
+def test_object_array_roundtrip(codec_config: dict[str, Any]) -> None:
+    """Test that object arrays can be written and read with the json2 and msgpack2 codecs."""
+    codec = _get_codec(codec_config)
+    data = np.empty(4, dtype=object)
+    data[:] = ["foo", {"x": 1, "y": [1.5, None]}, [1, 2], "b\u00e4r"]
+    # VariableLengthBytes is the data type that keeps the elements as Python objects.
+    array = zarr.create_array(
+        {}, shape=(4,), chunks=(2,), dtype=VariableLengthBytes(), filters=[codec], zarr_format=2
+    )
+    array[:] = data
+    actual = array[:]
+    assert isinstance(actual, np.ndarray)
+    assert actual.dtype == object
+    assert actual.tolist() == data.tolist()
+
+
+@pytest.mark.parametrize("role", ["filters", "compressors"])
+@pytest.mark.parametrize(
+    "codec_config", [{"id": "json2"}, {"id": "msgpack2"}], ids=["json2", "msgpack2"]
+)
+def test_numeric_array_roundtrip_object_codec(codec_config: dict[str, Any], role: str) -> None:
+    """Test that the json2 and msgpack2 codecs also read numeric arrays, in either position."""
+    codec = _get_codec(codec_config)
+    data = np.arange(5, dtype="<i8")
+    kwargs: dict[str, Any] = {"filters": None, "compressors": None, role: codec}
+    array = zarr.create_array({}, shape=(5,), chunks=(2,), dtype="<i8", zarr_format=2, **kwargs)
+    array[:] = data
+    np.testing.assert_array_equal(array[:], data)
+
+
+# numcodecs >= 0.18 refuses most of these configurations itself, before Zarr checks them
+NUMCODECS_REFUSED = "is not supported|are not supported"
+REFUSED = f"codec is configured with the data types .* for security reasons|{NUMCODECS_REFUSED}"
+
+
+@pytest.mark.parametrize("time_dtype", ["m8[s]", "M8[s]"])
+@pytest.mark.parametrize("dtype", ["|S1", "<U1"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("codec_cls", [AsType, FixedScaleOffset])
+def test_time_and_string_filter_refused(
+    codec_cls: Any, reverse: bool, dtype: str, time_dtype: str
+) -> None:
+    """
+    Test that an array with a codec that converts between a date or time and a string can neither
+    be created nor opened, whether the codec is a filter or the compressor. NumPy < 2.4.5 writes
+    out of bounds when it converts timedelta64 to a short string.
+    """
+    encoded, decoded = (dtype, time_dtype) if reverse else (time_dtype, dtype)
+    try:
+        if codec_cls is AsType:
+            codec = AsType(encode_dtype=encoded, decode_dtype=decoded)
+        else:
+            codec = FixedScaleOffset(offset=0, scale=1, dtype=decoded, astype=encoded)
+    except ValueError as e:
+        # numcodecs >= 0.18 does not create the codec, so there is nothing for Zarr to refuse
+        if re.search(NUMCODECS_REFUSED, str(e)):
+            return
+        raise
+    kwargs: dict[str, Any] = {"shape": (4,), "chunks": (4,), "dtype": decoded, "zarr_format": 2}
+
+    for codecs in ({"filters": [codec]}, {"filters": codec}, {"compressors": codec}):
+        store: dict[str, Any] = {}
+        with pytest.raises(ValueError, match=REFUSED):
+            zarr.create_array(store, **kwargs, **codecs)
+        assert store == {}
+
+    for update in ({"filters": [codec.get_config()]}, {"compressor": codec.get_config()}):
+        store = {}
+        zarr.create_array(store, **kwargs, compressors=None)
+        metadata = json.loads(store[".zarray"].to_bytes()) | update
+        store[".zarray"] = default_buffer_prototype().buffer.from_bytes(
+            json.dumps(metadata).encode()
+        )
+        with pytest.raises(ValueError, match=REFUSED):
+            zarr.open_array(store, mode="r")
+
+
+@pytest.mark.parametrize("time_dtype", ["<m8[s]", "<M8[s]"])
+def test_decoded_time_not_converted_to_string(time_dtype: str) -> None:
+    """
+    Test that a chunk is refused if the filters decode it to a date or time, but the array holds
+    variable-length strings. Any other array dtype views the chunk instead of converting it.
+    """
+    codec = V2Codec(filters=(AsType(time_dtype, time_dtype),), compressor=None)
+    spec = ArraySpec(
+        shape=(4,),
+        dtype=get_data_type_from_native_dtype(np.dtypes.StringDType()),
+        fill_value="",
+        config=ArrayConfig(order="C", write_empty_chunks=True),
+        prototype=default_buffer_prototype(),
+    )
+    chunk = spec.prototype.buffer.from_bytes(np.arange(4, dtype="<i8").tobytes())
+    with pytest.raises(ValueError, match="does not match the data type StringDType"):
+        codec._decode_sync(chunk, spec)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "codec"),
+    [
+        ("<f8", AsType(encode_dtype="<i4", decode_dtype="<f8")),
+        ("<m8[s]", AsType(encode_dtype="<i8", decode_dtype="<m8[s]")),
+        ("<M8[s]", Delta(dtype="<i8")),
+        ("<f8", FixedScaleOffset(offset=0, scale=1, dtype="<f8", astype="u1")),
+    ],
+    ids=repr,
+)
+def test_filter_dtypes_accepted(dtype: str, codec: Any) -> None:
+    """Test that filters that do not mix dates or times with strings still round trip."""
+    data = np.arange(4).astype(dtype)
+    store: dict[str, Any] = {}
+    zarr.create_array(store, shape=(4,), dtype=dtype, zarr_format=2, filters=[codec])[:] = data
+    np.testing.assert_array_equal(zarr.open_array(store, mode="r")[:], data)

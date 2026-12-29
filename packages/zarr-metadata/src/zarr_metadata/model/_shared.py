@@ -1,21 +1,26 @@
-"""Helpers that the v2 and v3 readers share: checking the keys of a document, refining its members and attributes, and reading and writing store JSON."""
+"""Helpers that the Zarr v2 and v3 readers share.
+
+They check the members of a document, refine its members and attributes, build the
+documents of `create_default` and `replace`, and decode store JSON.
+"""
 
 from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeGuard, TypeVar, cast
+from itertools import repeat
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
 
 from zarr_metadata._json import (
+    JSON_DEPTH,
     MetadataValidationError,
     ValidationProblem,
     is_array,
     is_object,
+    missing_key,
+    non_string_key,
     outside_of,
     refine_json,
-    refine_user_data,
-    shown_key,
     with_input,
     within,
 )
@@ -24,6 +29,8 @@ from zarr_metadata._typed_json import typeddict_keys
 from zarr_metadata.definition._definition import (
     RefusedDeclaration,
     UnclaimedDeclaration,
+    canonical_of,
+    held,
     is_declaration,
 )
 from zarr_metadata.definition._scope import Conflict, claim_key
@@ -38,25 +45,49 @@ if TYPE_CHECKING:
 
 
 def missing_keys(
-    required: frozenset[str], doc: Mapping[object, object]
+    required: frozenset[str], doc: Mapping[object, object] | Mapping[str, object]
 ) -> tuple[ValidationProblem, ...]:
-    """One `missing_key` problem per required key absent from `doc`."""
-    return tuple(
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in sorted(required - doc.keys())
-    )
+    """Return one `missing_key` problem for each required member absent from `doc`.
+
+    Parameters
+    ----------
+    required : frozenset of str
+        The names of the required members.
+    doc : Mapping of object to object
+        The document.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        The problems, in sorted order of member name. `()` when no member is absent.
+    """
+    return tuple(missing_key((), key) for key in sorted(required - doc.keys()))
 
 
 def unexpected_keys(
     allowed: frozenset[str], doc: Mapping[object, object]
 ) -> tuple[ValidationProblem, ...]:
-    """One problem per member outside a closed document's declared shape. The kind is `unknown_key`, as a closed TypedDict's checker reports it, so a caller who tolerates a member another writer added can tell it apart from a wrong value."""
+    """Return one problem for each member outside a closed document's declared shape.
+
+    Parameters
+    ----------
+    allowed : frozenset of str
+        The names of the members the shape declares.
+    doc : Mapping of object to object
+        The document.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        One `unknown_key` problem for each member not in `allowed`, the kind a
+        closed `TypedDict`'s checker reports. A caller who tolerates a member
+        another writer added can tell it apart from a wrong value. A member whose
+        name is not a string is a problem too.
+    """
     problems: list[ValidationProblem] = []
     for key in doc:
         if not isinstance(key, str):
-            problems.append(
-                ValidationProblem((), f"non-string document key {shown_key(key)}", "invalid_type")
-            )
+            problems.append(non_string_key(key, ()))
         elif key not in allowed:
             problems.append(ValidationProblem((key,), f"unexpected key {key!r}", "unknown_key"))
     return tuple(problems)
@@ -65,7 +96,27 @@ def unexpected_keys(
 def check_literal(
     doc: Mapping[object, object], key: str, expected: object
 ) -> tuple[ValidationProblem, ...]:
-    """One problem if `doc[key]` is present but not equal to `expected`. The problem is about the type when the value is not of `expected`'s JSON type, and about the value otherwise. The value is compared after refinement, so a `StrEnum` member counts as its string."""
+    """Return a problem if `doc[key]` is present and not equal to `expected`.
+
+    The value is refined before it is compared. A `StrEnum` member counts as its
+    string.
+
+    Parameters
+    ----------
+    doc : Mapping of object to object
+        The document.
+    key : str
+        The name of the member to check.
+    expected : object
+        The only value the member may have.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        One problem, or `()` when the member is absent or equal to `expected`. The
+        problem is about the type when the value is not of `expected`'s JSON type,
+        and about the value otherwise.
+    """
     if key not in doc:
         return ()
     value, found = refine_json(doc[key], (key,))
@@ -81,24 +132,37 @@ def other_members(
     additional_reserved_keys: frozenset[str] = frozenset(),
     at: Loc = (),
 ) -> tuple[dict[str, JSONValue], tuple[ValidationProblem, ...]]:
-    """Each member outside `standard_keys`, refined as user data, and every problem found in them. A member that is not JSON is left out of the result.
+    """Return each member outside `standard_keys`, refined, with every problem found.
 
-    The spec does not interpret such a member, so like attributes, and
-    like a v3 member that nothing claims, it may hold `NaN`, `Infinity`
-    and `-Infinity`.
+    Parameters
+    ----------
+    doc : Mapping of object to object
+        The document.
+    standard_keys : frozenset of str
+        The names of the members to skip.
+    additional_reserved_keys : frozenset of str, optional
+        More names to skip. Defaults to none.
+    at : Loc, optional
+        The location of `doc` within the input document. Nesting depth is counted
+        from the root of the input document. Defaults to `()`.
+
+    Returns
+    -------
+    tuple of (dict of str to JSONValue, tuple of ValidationProblem)
+        The members by name, and the problems, located relative to `doc`. A
+        member that is not JSON is left out of the members. A member whose name
+        is not a string is a problem.
     """
     members: dict[str, JSONValue] = {}
     problems: list[ValidationProblem] = []
     reserved_keys = standard_keys | additional_reserved_keys
     for key, value in doc.items():
         if not isinstance(key, str):
-            problems.append(
-                ValidationProblem((), f"non-string top-level key {shown_key(key)}", "invalid_type")
-            )
+            problems.append(non_string_key(key, ()))
             continue
         if key in reserved_keys:
             continue
-        refined, found = refine_user_data(value, (*at, key))
+        refined, found = refine_json(value, (*at, key))
         problems.extend(within(found, at))
         if len(found) == 0:
             members[key] = refined
@@ -108,14 +172,36 @@ def other_members(
 def member_changes(
     members: Mapping[str, object], update: type, spec_members: frozenset[str]
 ) -> dict[str, object]:
-    """The document members that `members`, given to a model's `replace` or `create_default`, set: each member that `update` (the model's `Update` TypedDict) declares, and each member in its `extra_fields`. A value of `UNSET` removes its member.
+    """Return the document members that arguments to `replace` or `create_default` set.
 
-    Raises `TypeError` for a member that `update` does not declare, and
-    for a member of `extra_fields` that the spec defines (one of
-    `spec_members`) or that `replace` takes by name. So a misspelled
-    member is never written as a member the spec does not define, which a
-    reader that must understand every such member would refuse. Also
-    raises `TypeError` for a declaration given where a member's JSON goes.
+    Parameters
+    ----------
+    members : Mapping of str to object
+        The arguments given to a model's `replace` or `create_default`. A value of
+        `UNSET` removes its member.
+    update : type
+        The model's `Update` `TypedDict`. It declares the members taken by name.
+    spec_members : frozenset of str
+        The names of the members the spec defines.
+
+    Returns
+    -------
+    dict of str to object
+        Each member of `members` that `update` declares, and each member of its
+        `extra_fields`, by name.
+
+    Raises
+    ------
+    TypeError
+        If `update` does not declare a member. If `extra_fields` is not a mapping
+        with string keys. If a member of `extra_fields` is one the spec defines or
+        one that `replace` takes by name. If a value is a declaration, or an array
+        that holds one, instead of the member's JSON.
+
+    Notes
+    -----
+    A misspelled member is therefore never written as an extra field. A reader
+    that must understand every extra field would refuse it.
     """
     declared = typeddict_keys(update).members
     unknown = [key for key in members if key not in declared]
@@ -158,67 +244,293 @@ X = TypeVar("X")
 M = TypeVar("M")
 
 
-@dataclass(frozen=True, slots=True)
-class Derived(Generic[X]):
-    """A member that a model's `create_default` derives from the member it depends on, when that member is given and it is not, such as a chunk grid from `shape`."""
-
-    member: str
-    """The member derived."""
-    source: str
-    """The member it depends on."""
-    derive: Callable[[Mapping[str, object], X], object]
-    """Its value, given the document's other members and the scope the model is read in. `UNSET` leaves it out, and the read reports it missing. When the source has a problem, it returns the member as the document holds it, so the read reports only the source's problem."""
-
-
-def created(
-    model: Callable[..., M],
+def default_document(
     context: X,
     *,
     fixed: Mapping[str, object],
     defaults: Mapping[str, object],
-    derived: Sequence[Derived[X]],
+    derived: Mapping[str, Callable[[Mapping[str, object], X], object]],
     given: Mapping[str, object],
-) -> M:
-    """The model of the document `create_default` builds: the `fixed` members, then the `given` ones over the `defaults`, then each `derived` member that is not given but whose source is, derived in order. A member given as `UNSET` is left out and not derived, and derives nothing: the derived member keeps its default. A source given with a problem derives nothing either, by each derivation's contract.
+) -> dict[str, object]:
+    """Return the document that `create_default` reads.
 
-    `defaults` is a document without problems in any scope, so a member
-    is derived only from a member given: the default data type's fill
-    value needs no definition of the data type.
+    The document holds the `fixed` members, then the `given` members over the
+    `defaults`, then each derived member. A member is derived, in the order of
+    `derived`, when it is not given. A member given as `UNSET` is left out of the
+    document and is not derived.
 
-    Raises `MetadataValidationError` when the document has a problem, with
-    a note naming each member that was not given and its value, since a
-    problem may come from a default that does not fit a member given.
+    Parameters
+    ----------
+    context : X
+        The context the members are derived in.
+    fixed : Mapping of str to object
+        The members every document of the model has.
+    defaults : Mapping of str to object
+        The value of each member that is not given. It is a document without
+        problems in any context.
+    derived : Mapping of str to callable
+        The function that derives each member from the document's members and
+        `context`. A result of `UNSET` leaves the member out.
+    given : Mapping of str to object
+        The members the caller gave.
+
+    Returns
+    -------
+    dict of str to object
+        The document. It is not read, so it may have a problem.
     """
     document: dict[str, object] = {**defaults, **given}
-    for derivation in derived:
-        if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
-            document[derivation.member] = derivation.derive(document, context)
-    written = {key: value for key, value in document.items() if value is not UNSET}
+    for member, derive in derived.items():
+        if member not in given:
+            document[member] = derive(document, context)
+    return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
+
+
+def whole_document(document: Mapping[str, object], required: frozenset[str]) -> dict[str, object]:
+    missing = missing_keys(required, document)
+    if len(missing) != 0:
+        raise MetadataValidationError(missing)
+    whole: dict[str, object] = {}
+    for key, value in document.items():
+        refined, found = refine_json(value, (key,))
+        whole[key] = refined if len(found) == 0 else _rebuilt(value, 1)
+    return whole
+
+
+def _rebuilt(value: object, depth: int) -> object:
+    # A copy of `value` that keeps each value that is not JSON as given, and any
+    # container past the levels a reader walks. A loop and `map`, not
+    # comprehensions, so that each level costs one frame.
+    if depth >= JSON_DEPTH:
+        return value
+    if is_object(value):
+        members: dict[object, object] = {}
+        for key, item in value.items():
+            members[key] = _rebuilt(item, depth + 1)
+        return members
+    if is_array(value):
+        return tuple(map(_rebuilt, value, repeat(depth + 1)))
+    return value
+
+
+def created(
+    model: Callable[..., M],
+    context: object,
+    document: Mapping[str, object],
+    *,
+    fixed: Mapping[str, object],
+    given: Mapping[str, object],
+) -> M:
+    """Return the model of the document that `default_document` returned.
+
+    Parameters
+    ----------
+    model : callable
+        The model class. It is called with the document and `context`.
+    context : object
+        The context the model is read in.
+    document : Mapping of str to object
+        The document to read.
+    fixed : Mapping of str to object
+        The members every document of the model has.
+    given : Mapping of str to object
+        The members the caller gave.
+
+    Returns
+    -------
+    M
+        The model.
+
+    Raises
+    ------
+    MetadataValidationError
+        If the document has a problem. A note names each member that was not
+        given and its value, since a problem may come from a default that does
+        not fit a member given.
+    """
     try:
-        return model({**fixed, **written}, context=context)
+        return model(document, context=context)
     except MetadataValidationError as error:
-        filled = [key for key in written if key not in given]
+        filled = [key for key in document if key not in given and key not in fixed]
         if len(filled) != 0:
-            values = ", ".join(f"{key} = {json.dumps(written[key])}" for key in filled)
+            values = ", ".join(f"{key} = {json.dumps(document[key])}" for key in filled)
             error.add_note(f"create_default filled in the members not given: {values}")
         raise
 
 
-def unclaimed_declarations_of(
-    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
-) -> dict[Loc, UnclaimedDeclaration]:
-    """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims, by its location, except one inside an extra field whose key is in `waived`: a member that says `"must_understand": false`, which a reader may ignore whole, whether or not a definition claims it."""
-    ignored = frozenset(waived)
-    return {
-        loc: declaration
-        for loc, declaration in declarations
+def simplest(declaration: ResolvedDeclaration[Any] | UNSET) -> JSONValue:
+    """Return `declaration` in its simplest equivalent spelling.
+
+    `canonical_of` writes the spelling.
+
+    Parameters
+    ----------
+    declaration : ResolvedDeclaration or UNSET
+        A declaration from a read that found no problems.
+
+    Returns
+    -------
+    JSONValue
+        The declaration as JSON.
+
+    Raises
+    ------
+    TypeError
+        If the declaration has no such spelling. A read that found no problems
+        cannot produce one.
+    """
+    spelled = canonical_of(held(declaration), ())
+    if spelled is None:
+        msg = f"expected a declaration a read found nothing wrong with, got {declaration!r}"
+        raise TypeError(msg)
+    return spelled
+
+
+def simplest_members(extra_fields: Mapping[str, ResolvedDeclaration[Any]]) -> dict[str, JSONValue]:
+    """Return the extra fields of a document, each in its simplest equivalent spelling.
+
+    Parameters
+    ----------
+    extra_fields : Mapping of str to ResolvedDeclaration
+        The extra fields of a document that a read found no problems with.
+
+    Returns
+    -------
+    dict of str to JSONValue
+        The value of each extra field, by member name.
+    """
+    spelled: dict[str, JSONValue] = {}
+    for extra in extra_fields.values():
+        # An extra field is written as the member it is: its key, and its value.
+        spelled.update(cast("Mapping[str, JSONValue]", simplest(extra)))
+    return spelled
+
+
+def canonical_members(
+    document: Mapping[str, JSONValue],
+    spelled: Mapping[str, JSONValue],
+    *,
+    empty: Iterable[str] = (),
+    defaults: Mapping[str, JSONValue] | None = None,
+) -> dict[str, JSONValue]:
+    """Return `document` with its members respelled and its redundant members left out.
+
+    A redundant member says what its absence says.
+
+    Parameters
+    ----------
+    document : Mapping of str to JSONValue
+        The document a model holds.
+    spelled : Mapping of str to JSONValue
+        The members to write in place of those `document` holds, by name. A
+        member that `document` does not write is not added.
+    empty : Iterable of str, optional
+        The names of the members to leave out when they are an empty array or
+        object. Defaults to none.
+    defaults : Mapping of str to JSONValue, optional
+        The members to leave out when they have the value given here. Defaults
+        to none.
+
+    Returns
+    -------
+    dict of str to JSONValue
+        The members, in the order `document` writes them.
+    """
+    canonical = {key: spelled.get(key, value) for key, value in document.items()}
+    for key in empty:
+        value = canonical.get(key)
+        if (is_array(value) or is_object(value)) and len(value) == 0:
+            del canonical[key]
+    if defaults is not None:
+        for key, default in defaults.items():
+            if key in canonical and canonical[key] == default:
+                del canonical[key]
+    return canonical
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class UnresolvedDeclaration:
+    """An unclaimed declaration and the optional declarations at or above it."""
+
+    loc: Loc
+    declaration: UnclaimedDeclaration
+    optional_at: tuple[Loc, ...]
+    """The locations marked optional, from the outermost declaration down to this one."""
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class MetadataAssessment:
+    """The problems of a reading and its unclaimed declarations."""
+
+    problems: tuple[ValidationProblem, ...]
+    unresolved: tuple[UnresolvedDeclaration, ...]
+
+
+def assess_metadata(
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+    problems: tuple[ValidationProblem, ...],
+) -> MetadataAssessment:
+    """Return the problems of a reading and its unclaimed declarations.
+
+    Each unclaimed declaration comes with the optional locations at or above it. The
+    caller could leave out the declaration at an optional location, and can check the
+    result by reading the revised document.
+
+    Parameters
+    ----------
+    declarations : Iterable of (Loc, ResolvedDeclaration)
+        A reading's declarations, at every depth, with their locations.
+    problems : tuple of ValidationProblem
+        The problems of the reading.
+
+    Returns
+    -------
+    MetadataAssessment
+        The problems and the unclaimed declarations.
+    """
+    found = tuple(declarations)
+    optional = {loc for loc, declaration in found if not declaration.must_understand}
+    unresolved = tuple(
+        UnresolvedDeclaration(
+            loc,
+            declaration,
+            tuple(loc[:depth] for depth in range(len(loc) + 1) if loc[:depth] in optional),
+        )
+        for loc, declaration in found
         if isinstance(declaration, UnclaimedDeclaration)
-        and not (len(loc) != 0 and loc[0] in ignored)
+    )
+    return MetadataAssessment(problems, unresolved)
+
+
+def unclaimed_declarations_of(
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+) -> dict[Loc, UnclaimedDeclaration]:
+    """Return each unclaimed declaration a reader must understand, by its location.
+
+    Parameters
+    ----------
+    declarations : Iterable of (Loc, ResolvedDeclaration)
+        A reading's declarations, at every depth, with their locations.
+
+    Returns
+    -------
+    dict of Loc to UnclaimedDeclaration
+        The unclaimed declarations that have no optional declaration at or above their
+        location.
+    """
+    return {
+        item.loc: item.declaration
+        for item in assess_metadata(declarations, ()).unresolved
+        if not item.optional_at
     }
 
 
 def _refuse_declarations(key: str, value: object) -> None:
-    """Raise `TypeError` when `value`, given as the member at `key`, is a declaration or holds declarations, rather than the JSON a document writes, with the JSON to give instead."""
+    """Raise `TypeError` when `value` is a declaration, or an array holding one.
+
+    `value` is given as the member at `key`, and a member is given as the JSON a
+    document writes. The message says what JSON to give instead.
+    """
     for item in value if is_array(value) else (value,):
         if not is_declaration(item):
             continue
@@ -234,12 +546,12 @@ def _refuse_declarations(key: str, value: object) -> None:
 
 
 def _is_int_sequence(value: object) -> TypeGuard[Sequence[int]]:
-    """Whether `value` is a JSON array of integers.
+    """Return whether `value` is a JSON array of integers.
 
-    JSON booleans decode to `bool`, which is an `int` subclass in Python but
-    is not an integer in a metadata document, so booleans are excluded.
-    This is a `TypeGuard`, not a `TypeIs`, because it returns False for
-    `bytes`, which is a `Sequence[int]`.
+    A JSON boolean decodes to `bool`, an `int` subclass in Python that is not an
+    integer in a metadata document. Booleans are excluded. The return type is a
+    `TypeGuard`, not a `TypeIs`, because the function returns False for `bytes`,
+    a `Sequence[int]`.
     """
     return is_array(value) and all(
         isinstance(item, int) and not isinstance(item, bool) for item in value
@@ -249,10 +561,22 @@ def _is_int_sequence(value: object) -> TypeGuard[Sequence[int]]:
 def dimension_lengths(
     doc: Mapping[object, object] | Mapping[str, object], key: str
 ) -> tuple[tuple[int, ...] | None, tuple[ValidationProblem, ...]]:
-    """The dimension lengths `doc` holds at `key` (`shape`, `chunks`), and every problem with them.
+    """Return the dimension lengths `doc` holds at `key`, with every problem in them.
 
-    Dimension lengths are non-negative integers. The lengths are None when
-    `doc` has nothing at `key`, or when the value at `key` has a problem.
+    Dimension lengths are non-negative integers.
+
+    Parameters
+    ----------
+    doc : Mapping of str to object
+        The document.
+    key : str
+        The name of the member, such as `shape` or `chunks`.
+
+    Returns
+    -------
+    tuple of (tuple of int or None, tuple of ValidationProblem)
+        The lengths and the problems. The lengths are None when `doc` has no
+        member `key`, or when its value has a problem.
     """
     if key not in doc:
         return None, ()
@@ -269,12 +593,19 @@ def dimension_lengths(
 
 
 def validate_attributes(value: object) -> tuple[ValidationProblem, ...]:
-    """Validate an `attributes` value: a mapping with string keys.
+    """Return the problems with the value of a document's `attributes` member.
 
-    Returns a problem at `("attributes",)` if it is not, else `()`. Shared by the
-    v2 and v3 readers. The loc is relative to the document, not to the
-    value, since this function is only called with a document's `attributes`
-    value.
+    Parameters
+    ----------
+    value : object
+        The value of the `attributes` member.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        The problems `attributes_of` finds, or `()`. A value that is not a mapping
+        with string keys is one problem at `("attributes",)`. The locations are
+        relative to the document, not to `value`.
     """
     return attributes_of(value)[1]
 
@@ -282,12 +613,23 @@ def validate_attributes(value: object) -> tuple[ValidationProblem, ...]:
 def attributes_of(
     value: object, at: Loc = ()
 ) -> tuple[dict[str, JSONValue] | None, tuple[ValidationProblem, ...]]:
-    """An `attributes` value refined as user data, and every problem `validate_attributes` finds. The value is None when it is not an object with string keys, or holds a value that is not JSON.
+    """Return an `attributes` value refined, with every problem found in it.
 
-    `at` is the location, within the input document, of the document
-    that holds the attributes. Nesting depth is counted from the root of
-    the input document. The problems are located relative to the
-    document that holds the attributes.
+    Parameters
+    ----------
+    value : object
+        The value of a document's `attributes` member.
+    at : Loc, optional
+        The location, within the input document, of the document that holds the
+        attributes. Nesting depth is counted from the root of the input document.
+        Defaults to `()`.
+
+    Returns
+    -------
+    tuple of (dict of str to JSONValue or None, tuple of ValidationProblem)
+        The attributes and the problems. The attributes are None when `value` is
+        not a mapping with string keys, or holds a value that is not JSON. The
+        problems are located relative to the document that holds the attributes.
     """
     if not is_object(value) or not all(isinstance(k, str) for k in value):
         return None, (
@@ -300,7 +642,7 @@ def attributes_of(
     for key, item in value.items():
         if not isinstance(key, str):
             continue
-        refined, found = refine_user_data(item, (*at, "attributes", key))
+        refined, found = refine_json(item, (*at, "attributes", key))
         problems.extend(found)
         attributes[key] = refined
     return (attributes if len(problems) == 0 else None), within(problems, at)
@@ -313,31 +655,92 @@ class _HoldsReading(Protocol):
     def reading(self) -> object: ...
 
 
+def refined_document(
+    written: Mapping[object, object],
+    typed: Mapping[str, object],
+    extra_fields: Mapping[str, JSONValue],
+) -> dict[str, JSONValue]:
+    """Return the refined document a model holds.
+
+    The read refined each member where it checked it. The document is built from
+    what was read instead of being refined again.
+
+    Parameters
+    ----------
+    written : Mapping of object to object
+        The document as written. It gives the members and their order.
+    typed : Mapping of str to object
+        The typed document (`TypedDocument.document`), a `TypedDict` whose members
+        are JSON.
+    extra_fields : Mapping of str to JSONValue
+        The members the `TypedDict` does not declare.
+
+    Returns
+    -------
+    dict of str to JSONValue
+        Each member of `written`, with the value that `typed` holds or else the value
+        that `extra_fields` holds.
+    """
+    declared = cast("Mapping[str, JSONValue]", typed)
+    return {
+        key: declared[key] if key in declared else extra_fields[key]
+        for key in cast("Mapping[str, object]", written)
+    }
+
+
 def reading_of(model: _HoldsReading) -> object:
-    """The reading that `model` holds. Unpickling a reading that held a model rebuilds it with this function."""
+    """Return the reading that `model` holds.
+
+    Unpickling a reading that held a model rebuilds it with this function.
+
+    Parameters
+    ----------
+    model : _HoldsReading
+        A model.
+
+    Returns
+    -------
+    object
+        The model's `reading`.
+    """
     return model.reading
 
 
 StoreKey = TypeVar("StoreKey", bound=str)
-"""The key type of a mapping from store keys to bytes: `str`, or the literal keys of one document."""
+"""The key type of a mapping from store keys to bytes.
+
+It is `str`, or the literal keys of one document.
+"""
 
 
 def load_store_json(mapping: Mapping[StoreKey, bytes], key: str) -> object:
     """Decode the JSON document stored at `key` in `mapping`.
 
-    Returns `object`, not `Any`: what a store holds is unknown until a
-    reader says otherwise, and `Any` would let unchecked values flow
-    into typed positions silently. Read the result with a reader.
+    Parameters
+    ----------
+    mapping : Mapping of str to bytes
+        The bytes a store holds, by store key.
+    key : str
+        The store key of the document.
 
-    Decoding uses Python's `json` module, so `NaN`, `Infinity` and
-    `-Infinity` are read as the corresponding floats, which matches how
-    zarr-python writes attributes. The document's reader decides where
-    such values are allowed. Every ingestion failure here
-    surfaces as `MetadataValidationError`: a missing store key is a
-    `missing_key` problem, a value that is not `bytes` an `invalid_type`
-    problem, and undecodable bytes an `invalid_json` problem, rather than
-    leaking `KeyError`, `TypeError` or `json.JSONDecodeError` to
-    callers.
+    Returns
+    -------
+    object
+        The decoded document. The type is `object`, not `Any`, because what a
+        store holds is unknown until a reader checks it. Read it with a reader.
+
+    Raises
+    ------
+    MetadataValidationError
+        If `key` is absent (a `missing_key` problem), if its value is not `bytes`
+        (`invalid_type`), or if the bytes do not decode as JSON (`invalid_json`).
+        No `KeyError`, `TypeError` or `json.JSONDecodeError` reaches the caller.
+
+    Notes
+    -----
+    Decoding uses Python's `json` module. It reads `NaN`, `Infinity` and
+    `-Infinity` as the corresponding floats, the tokens zarr-python writes in
+    attributes. The document's reader decides where such values are allowed.
     """
     # Look up by a `str` key, whatever narrower key type the mapping
     # declares. A key the mapping does not have is simply absent.
@@ -365,7 +768,22 @@ def load_store_json(mapping: Mapping[StoreKey, bytes], key: str) -> object:
 def located_conflicts(
     declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], conflicts: Sequence[Conflict]
 ) -> tuple[Conflict, ...]:
-    """Locate each of `conflicts` (found against a reading's claims) in the document, as a problem is located. A conflict appears once for each place in `declarations` where its name occurs."""
+    """Locate each conflict in the document.
+
+    Parameters
+    ----------
+    declarations : Iterable of (Loc, ResolvedDeclaration)
+        A reading's declarations with their locations.
+    conflicts : Sequence of Conflict
+        The conflicts found against the reading's claims.
+
+    Returns
+    -------
+    tuple of Conflict
+        Each conflict, once for each place in `declarations` where its name
+        occurs, with that location. A conflict whose name occurs nowhere is
+        returned as it is.
+    """
     located: list[Conflict] = []
     placed = list(declarations)
     for conflict in conflicts:

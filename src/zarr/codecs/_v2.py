@@ -1,14 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from numcodecs.compat import ensure_bytes, ensure_ndarray_like
+from numcodecs.compat import (
+    ensure_bytes,
+    ensure_contiguous_ndarray,
+    ensure_ndarray_like,
+    ensure_text,
+)
 
 from zarr.abc.codec import ArrayBytesCodec
 from zarr.core.config import config
+from zarr.core.decode_limit import decode_with_limit, v2_codec_limits
+from zarr.core.dtype.npy.structured import check_native_dtype_layout
 from zarr.errors import PickleCodecDisabledError
 from zarr.registry import get_ndbuffer_class
 
@@ -16,6 +24,7 @@ if TYPE_CHECKING:
     from zarr.abc.numcodec import Numcodec
     from zarr.core.array_spec import ArraySpec
     from zarr.core.buffer import Buffer, NDBuffer
+    from zarr.core.decode_limit import DecodeLimit
 
 
 def _check_pickle_allowed(codecs: tuple[Numcodec | None, ...]) -> None:
@@ -41,6 +50,31 @@ def _check_pickle_allowed(codecs: tuple[Numcodec | None, ...]) -> None:
         )
 
 
+def _decode_numcodec(codec: Numcodec, data: Any, limit: DecodeLimit | None) -> Any:
+    """
+    Decode ``data`` with ``codec`` to at most ``limit``, after a check of the data type that
+    ``data`` names.
+
+    The ``json2`` and ``msgpack2`` codecs store a list that ends with a data type and a shape, and
+    create an array from those without a check. Parse ``data`` the way the codec does, and raise a
+    ``ValueError`` if the data type is too large. ``data`` that cannot be parsed raises the error
+    of the parser or of NumPy, as it does in the codec.
+    """
+    codec_id = getattr(codec, "codec_id", None)
+    if codec_id == "json2":
+        codec_config = codec.get_config()
+        text = ensure_text(data, codec_config["encoding"])
+        items = json.JSONDecoder(strict=codec_config["strict"]).decode(text)
+        check_native_dtype_layout(np.dtype(items[-2]))
+    elif codec_id == "msgpack2":
+        # An optional dependency of numcodecs, which is installed if this codec exists.
+        import msgpack
+
+        items = msgpack.unpackb(ensure_contiguous_ndarray(data), raw=codec.get_config()["raw"])
+        check_native_dtype_layout(np.dtype(items[-2]))
+    return decode_with_limit(codec, data, limit)
+
+
 @dataclass(frozen=True)
 class V2Codec(ArrayBytesCodec):
     filters: tuple[Numcodec, ...] | None
@@ -55,16 +89,17 @@ class V2Codec(ArrayBytesCodec):
     ) -> NDBuffer:
         _check_pickle_allowed((self.compressor, *(self.filters or ())))
         cdata = chunk_bytes.as_array_like()
+        filters = self.filters or ()
+        *filter_limits, compressor_limit = v2_codec_limits(filters, chunk_spec)
         # decompress
         if self.compressor:
-            chunk = self.compressor.decode(cdata)
+            chunk = _decode_numcodec(self.compressor, cdata, compressor_limit)
         else:
             chunk = cdata
 
-        # apply filters
-        if self.filters:
-            for f in reversed(self.filters):
-                chunk = f.decode(chunk)
+        # apply filters, which may include compressors
+        for f, limit in zip(reversed(filters), reversed(filter_limits), strict=True):
+            chunk = _decode_numcodec(f, chunk, limit)
 
         # view as numpy array with correct dtype
         chunk = ensure_ndarray_like(chunk)
@@ -80,6 +115,14 @@ class V2Codec(ArrayBytesCodec):
                 # is an object array. In this case, we need to convert the object
                 # array to the correct dtype.
 
+                # Never let NumPy convert a date or time to a string: NumPy < 2.4.5 writes past
+                # the end of the output when it converts timedelta64 to a short string. zarr
+                # cannot write such a chunk, so this is a malformed or malicious array.
+                if chunk.dtype.kind in "mM":
+                    raise ValueError(
+                        f"The filters decoded a chunk to data type {chunk.dtype}, which does not "
+                        f"match the data type {chunk_spec.dtype.to_native_dtype()} of the array."
+                    ) from None
                 chunk = np.array(chunk).astype(chunk_spec.dtype.to_native_dtype())
 
         elif chunk.dtype != object:
