@@ -315,6 +315,26 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
         store = await self.store_cls.open(**store_kwargs)
         assert await store.is_empty("")
 
+    @pytest.mark.parametrize("method", ["clear", "delete_dir"])
+    async def test_delete_root_keeps_bucket(
+        self, store: FsspecStore, endpoint_url: str, method: str
+    ) -> None:
+        """Emptying a store at the root of a bucket does not delete the bucket."""
+        for key in ("zarr.json", "a/zarr.json", "a/c/0", "b/zarr.json"):
+            await store.set(key, self.buffer_cls.from_bytes(b"x"))
+        await (store.clear() if method == "clear" else store.delete_dir(""))
+        assert await _collect_aiterator(store.list()) == ()
+        buckets = get_boto3_client(endpoint_url).list_buckets()["Buckets"]
+        assert test_bucket_name in [bucket["Name"] for bucket in buckets]
+
+    async def test_open_group_mode_w_at_bucket_root(self, store: FsspecStore) -> None:
+        """mode="w" replaces the group at the root of a bucket."""
+        group = await zarr.api.asynchronous.open_group(store, mode="w", attributes={"n": 1})
+        await group.create_group("a")
+        group = await zarr.api.asynchronous.open_group(store, mode="w", attributes={"n": 2})
+        assert group.attrs == {"n": 2}
+        assert await _collect_aiterator(store.list()) == ("zarr.json",)
+
     async def test_delete_dir_unsupported_deletes(self, store: FsspecStore) -> None:
         store.supports_deletes = False
         with pytest.raises(
@@ -760,6 +780,24 @@ async def test_delete_dir_wrapped_filesystem(tmp_path: Path) -> None:
     assert await store.exists("foo-bar/zarr.json")
     assert not await store.exists("foo/zarr.json")
     assert not await store.exists("foo/c/0")
+
+
+@pytest.mark.skipif(
+    parse_version(fsspec.__version__) < parse_version("2024.12.0"),
+    reason="No AsyncFileSystemWrapper",
+)
+async def test_clear_wrapped_filesystem(tmp_path: Path) -> None:
+    """`clear` removes everything in the store, and can be repeated on an empty store."""
+    from fsspec.implementations.asyn_wrapper import AsyncFileSystemWrapper
+    from fsspec.implementations.local import LocalFileSystem
+
+    wrapped_fs = AsyncFileSystemWrapper(LocalFileSystem(auto_mkdir=True))
+    store = FsspecStore(wrapped_fs, path=f"{tmp_path}/store")
+    for key in ("zarr.json", "a/zarr.json", "a/c/0", "b/zarr.json"):
+        await store.set(key, cpu.Buffer.from_bytes(b"x"))
+    await store.clear()
+    assert await _collect_aiterator(store.list()) == ()
+    await store.clear()
 
 
 @pytest.mark.skipif(
