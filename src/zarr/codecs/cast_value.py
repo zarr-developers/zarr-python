@@ -347,9 +347,10 @@ class CastValue(ArrayArrayCodec):
             to_src = int if np.issubdtype(src_dtype, np.integer) else float
             to_tgt = int if np.issubdtype(target_dtype, np.integer) else float
             scalar_map_entries = {to_src(k): to_tgt(v) for k, v in scalar_map.items()}
+        # cast-value-rs only accepts arrays and data types in the native byte order
         return cast_array_rs(  # type: ignore[no-any-return]
-            arr,
-            target_dtype=target_dtype,
+            arr.astype(arr.dtype.newbyteorder("="), copy=False),
+            target_dtype=target_dtype.newbyteorder("="),
             rounding_mode=self.rounding,
             out_of_range_mode=self.out_of_range,
             scalar_map_entries=scalar_map_entries,

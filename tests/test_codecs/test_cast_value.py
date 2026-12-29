@@ -255,6 +255,22 @@ def test_encode_decode_roundtrip(
 
 
 @requires_cast_value_rs
+@pytest.mark.parametrize("array_order", ["<", ">"])
+@pytest.mark.parametrize("value_order", ["<", ">"])
+def test_byte_order(array_order: str, value_order: str) -> None:
+    """The byte order of the array and of the values written to it does not matter."""
+    data = np.array([-1, 0, 1, 300], dtype=f"{value_order}f4")
+    array = zarr.create_array(
+        store={},
+        shape=data.shape,
+        dtype=f"{array_order}f4",
+        filters=[CastValue(data_type="int16")],
+    )
+    array[:] = data
+    assert_array_equal(array[:], data)
+
+
+@requires_cast_value_rs
 @pytest.mark.parametrize(
     "case",
     [
