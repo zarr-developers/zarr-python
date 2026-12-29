@@ -297,10 +297,9 @@ def test_mask_indexing(data: st.DataObject) -> None:
 @pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
 @given(data=st.data())
 def test_block_indexing(data: st.DataObject) -> None:
-    # Block indexing addresses whole inner chunks. block_indices() builds its
-    # array-space oracle from cumulative chunk offsets, so it works for regular
-    # (uniform), rectilinear, and sharded grids alike; block_test_arrays draws
-    # across that matrix (rectilinear + sharded is unsupported and not drawn).
+    # Block indexing uses the outer grid (shards for sharded arrays).
+    # block_indices() builds its array-space oracle from cumulative offsets
+    # for regular, rectilinear, and sharded grids.
     zarray, nparray = data.draw(block_test_arrays())
 
     # The block grid is worked out from the stored declaration, not by zarr's grid code.
