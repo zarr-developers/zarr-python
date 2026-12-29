@@ -296,6 +296,10 @@ def _test_get_basic_selection(
     assert_array_equal(expect, actual)
     actual = z[selection]
     assert_array_equal(expect, actual)
+    # Unlike NumPy, `z[i]` on a 1D array and `z[i, j]` on a 2D array return a zero-dimensional
+    # array, not a scalar, as the Python array API standard requires.
+    assert isinstance(actual, np.ndarray)
+    assert actual.shape == expect.shape
 
     # test out param
     b = default_buffer_prototype().nd_buffer.from_numpy_array(
@@ -327,6 +331,7 @@ def test_get_basic_selection_1d_raises(store: StorePath, case: ExpectFail[Any]) 
 _BASIC_2D_CASES: list[Expect[BasicSelection, None]] = [
     Expect(input=5, output=None, id="single-row"),
     Expect(input=-1, output=None, id="single-row-neg"),
+    Expect(input=(5, 3), output=None, id="single-element"),
     Expect(input=(5, slice(None)), output=None, id="row-and-full-col"),
     Expect(input=(slice(None), 3), output=None, id="single-col"),
     Expect(input=(slice(None), -1), output=None, id="single-col-neg"),
