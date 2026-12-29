@@ -648,6 +648,40 @@ async def test_list_dir_http_yields_only_children(tmp_path: pathlib.Path) -> Non
     assert sorted(observed) == [".zgroup", "a", "b", "c", "d"]
 
 
+@pytest.mark.parametrize("names", [("a+b", "a%2Bb"), ("a#b",)], ids=["percent", "hash"])
+def test_http_group_members_with_url_special_names(
+    tmp_path: pathlib.Path, names: tuple[str, ...]
+) -> None:
+    """
+    Every member of a group served over HTTP is listed, and reading the listed members returns
+    each member's own data, when member names contain characters that are special in a URL.
+
+    The names themselves are not checked, because they are currently listed percent-encoded.
+    """
+    pytest.importorskip("aiohttp")
+    source = zarr.open_group(tmp_path, mode="w")
+    for value, name in enumerate(names):
+        source.create_array(name, data=np.array([value]))
+
+    handler = functools.partial(_QuietHTTPHandler, directory=str(tmp_path))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        # fsspec caches filesystems, and a cached one can hold a session whose event loop, from an
+        # earlier test, is closed.
+        store = FsspecStore.from_url(
+            f"http://127.0.0.1:{server.server_port}",
+            storage_options={"skip_instance_cache": True},
+        )
+        try:
+            served = zarr.open_group(store, mode="r")
+            observed = [int(served[name][0]) for name in served.array_keys()]  # type: ignore[index, arg-type]
+        finally:
+            store.close()
+            server.shutdown()
+
+    assert sorted(observed) == list(range(len(names)))
+
+
 async def test_close_does_not_close_filesystem_session() -> None:
     """close() must not touch the filesystem's session.
 
