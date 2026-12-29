@@ -1,0 +1,1 @@
+`FsspecStore.list_dir` no longer cuts the store path off the front of a child's name. For a store at the root of a bucket, an array or group below the root whose name started with the bucket's name (such as `surface/era5_t2m` in `s3://era5`) was missing from its group's listing and from consolidated metadata.
