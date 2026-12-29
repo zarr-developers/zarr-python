@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
@@ -146,21 +146,31 @@ def test_del_works(group: bool) -> None:
 @pytest.mark.parametrize("zarr_format", [2, 3])
 @pytest.mark.parametrize("node", ["group", "array"])
 @pytest.mark.parametrize("method", ["setitem", "update_attributes", "put"])
-def test_failed_attribute_write_is_rolled_back(zarr_format, node, method) -> None:
-    store: dict = {}
+def test_failed_attribute_write_is_rolled_back(
+    zarr_format: Literal[2, 3],
+    node: Literal["group", "array"],
+    method: Literal["setitem", "update_attributes", "put"],
+) -> None:
+    store = zarr.storage.MemoryStore()
+    obj: zarr.Group | AnyArray
     if node == "group":
         obj = zarr.create_group(store, zarr_format=zarr_format)
     else:
         obj = zarr.create_array(store, shape=(2,), dtype="i4", zarr_format=zarr_format)
     obj.attrs["kept"] = 1
 
-    writes = {
-        "setitem": lambda: obj.attrs.__setitem__("bad", object()),
-        "update_attributes": lambda: obj.update_attributes({"bad": object()}),
-        "put": lambda: obj.attrs.put({"bad": object()}),
-    }
+    bad: Any = object()
+
+    def write_bad() -> None:
+        if method == "setitem":
+            obj.attrs["bad"] = bad
+        elif method == "update_attributes":
+            obj.update_attributes({"bad": bad})
+        else:
+            obj.attrs.put({"bad": bad})
+
     with pytest.raises(TypeError):
-        writes[method]()
+        write_bad()
 
     assert dict(obj.attrs) == {"kept": 1}
     obj.attrs["good"] = 2

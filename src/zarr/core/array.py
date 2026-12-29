@@ -6180,16 +6180,12 @@ async def _update_attributes(
     AsyncArray
         The array with the updated attributes.
     """
-    previous = dict(array.metadata.attributes)
+    # Write new metadata before mutating in-memory attributes so concurrent
+    # updates survive if the store write fails.
+    updated_attributes = {**array.metadata.attributes, **new_attributes}
+    updated_metadata = replace(array.metadata, attributes=updated_attributes)
+    await array._save_metadata(updated_metadata)
     array.metadata.attributes.update(new_attributes)
-
-    # Write new metadata
-    try:
-        await array._save_metadata(array.metadata)
-    except Exception:
-        array.metadata.attributes.clear()
-        array.metadata.attributes.update(previous)
-        raise
 
     return array
 

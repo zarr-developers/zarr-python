@@ -1379,16 +1379,12 @@ class AsyncGroup:
         -------
         self : AsyncGroup
         """
-        previous = dict(self.metadata.attributes)
+        # Write new metadata before mutating in-memory attributes so concurrent
+        # updates survive if the store write fails.
+        updated_attributes = {**self.metadata.attributes, **new_attributes}
+        updated_metadata = replace(self.metadata, attributes=updated_attributes)
+        await save_metadata(self.store_path, updated_metadata)
         self.metadata.attributes.update(new_attributes)
-
-        # Write new metadata
-        try:
-            await self._save_metadata()
-        except Exception:
-            self.metadata.attributes.clear()
-            self.metadata.attributes.update(previous)
-            raise
 
         return self
 
