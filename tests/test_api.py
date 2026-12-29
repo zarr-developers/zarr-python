@@ -91,6 +91,20 @@ def test_create(memory_store: Store) -> None:
         z = create(shape=(400, 100), chunks=(16, 16.5), store=store, overwrite=True)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("func", [zarr.zeros, zarr.ones, zarr.empty, zarr.full, create])
+def test_create_with_shards(func: Callable[..., AnyArray]) -> None:
+    # regression test for https://github.com/zarr-developers/zarr-python/issues/3571
+    kwargs: dict[str, Any] = {"fill_value": 1} if func is zarr.full else {}
+    z = func(shape=(10,), chunks=(2,), shards=(4,), **kwargs)
+    assert z.shards == (4,)
+    assert z.chunks == (2,)
+    z[:] = np.arange(10)
+    assert_array_equal(z[:], np.arange(10))
+
+    with pytest.raises(ValueError, match="Zarr format 2 arrays can only be created with"):
+        func(shape=(10,), chunks=(2,), shards=(4,), zarr_format=2, **kwargs)
+
+
 def _create_async(**kwargs: Any) -> AnyArray:
     return Array(sync(zarr.api.asynchronous.create(**kwargs)))
 
