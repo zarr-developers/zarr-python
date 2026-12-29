@@ -126,6 +126,15 @@ class TestMemoryStore(StoreTests[MemoryStore, cpu.Buffer]):
 
             np.testing.assert_array_equal(array[:], expected)
 
+    async def test_clear_read_only_preserves_data(self, store: MemoryStore) -> None:
+        await store.set("k", self.buffer_cls.from_bytes(b"value"))
+        ro_store = store.with_read_only(True)
+        with pytest.raises(
+            ValueError, match="store was opened in read-only mode and does not support writing"
+        ):
+            await ro_store.clear()
+        assert await store.exists("k")
+
 
 # TODO: fix this warning
 @pytest.mark.filterwarnings("ignore:Unclosed client session:ResourceWarning")
@@ -525,3 +534,39 @@ class TestManagedMemoryStore(StoreTests[ManagedMemoryStore, cpu.Buffer]):
         store2 = ManagedMemoryStore.from_url("memory://fused-prefix-test/subdir")
         arr2 = zarr.open_array(store2, mode="r")
         np.testing.assert_array_equal(arr2[:], np.arange(4, dtype="uint8"))
+
+    async def test_clear_respects_path_prefix(self) -> None:
+        """Clearing a path-scoped store must remove only keys under its path prefix."""
+        root = ManagedMemoryStore(name="clear-prefix-test")
+        buf = self.buffer_cls.from_bytes(b"value")
+        await root.set("a/k1", buf)
+        await root.set("a/sub/k2", buf)
+        await root.set("a", buf)
+        await root.set("ab/k3", buf)
+        await root.set("b/k4", buf)
+        await root.set("root_k", buf)
+
+        store_a = ManagedMemoryStore.from_url("memory://clear-prefix-test/a")
+        await store_a.clear()
+
+        assert await store_a.is_empty("")
+        assert sorted(root._store_dict) == ["a", "ab/k3", "b/k4", "root_k"]
+
+        # Clearing the root store (empty path) removes all remaining keys.
+        await root.clear()
+        assert root._store_dict == {}
+
+    @pytest.mark.parametrize("path", ["", "a"])
+    async def test_clear_read_only_preserves_data(self, path: str) -> None:
+        root = ManagedMemoryStore(name=f"clear-ro-test-{path or 'root'}")
+        buf = self.buffer_cls.from_bytes(b"value")
+        await root.set("a/k1", buf)
+        await root.set("b/k2", buf)
+
+        ro_store = ManagedMemoryStore(name=root.name, path=path, read_only=True)
+        with pytest.raises(
+            ValueError, match="store was opened in read-only mode and does not support writing"
+        ):
+            await ro_store.clear()
+
+        assert sorted(root._store_dict) == ["a/k1", "b/k2"]
