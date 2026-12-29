@@ -423,6 +423,12 @@ def test_init_extra_fields_collision() -> None:
             {"data_type": "float64", "fill_value": "-Infinity"},
             id="negative-inf-fill-value",
         ),
+        # The order of the keys in a JSON object has no meaning.
+        pytest.param(
+            {"attributes": {"a": 1, "b": 2}},
+            {"attributes": {"b": 2, "a": 1}},
+            id="attribute-order",
+        ),
     ],
 )
 def test_eq(overrides_a: dict[str, Any], overrides_b: dict[str, Any]) -> None:
