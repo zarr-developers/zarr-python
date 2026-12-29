@@ -35,6 +35,48 @@ ALLOWED_EXCEPTIONS: tuple[type[Exception], ...] = (
 )
 
 
+def _prepare_reference_async_options(
+    opts: dict[str, Any],
+    *,
+    proto_opts: dict[str, Any] | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Ensure ``ReferenceFileSystem`` remote options match ``asynchronous=True``.
+
+    ``ReferenceFileSystem`` requires every async-capable remote filesystem it
+    creates to have the same ``asynchronous`` flag as itself, while its
+    ``target_options`` (used synchronously to load the reference file) must
+    remain synchronous.
+    """
+    from fsspec.registry import get_filesystem_class
+
+    out = dict(opts)
+    nested = proto_opts or {}
+
+    remote_fs = out.get("fs", nested.get("fs"))
+    if remote_fs is not None:
+        if getattr(remote_fs, "async_impl", False) and not getattr(
+            remote_fs, "asynchronous", False
+        ):
+            out["fs"] = _make_async(remote_fs)
+        return out
+
+    remote_protocol = out.get("remote_protocol", nested.get("remote_protocol"))
+    if remote_protocol:
+        remote_cls = get_filesystem_class(remote_protocol)
+        if not getattr(remote_cls, "async_impl", False):
+            return out
+
+    existing_remote_opts = out.get("remote_options", nested.get("remote_options"))
+    remote_opts = dict(existing_remote_opts) if existing_remote_opts else {}
+    if force:
+        remote_opts["asynchronous"] = True
+    else:
+        remote_opts.setdefault("asynchronous", True)
+    out["remote_options"] = remote_opts
+    return out
+
+
 def _make_async(fs: AbstractFileSystem) -> AsyncFileSystem:
     """Convert a sync FSSpec filesystem to an async FFSpec filesystem
 
@@ -54,7 +96,12 @@ def _make_async(fs: AbstractFileSystem) -> AsyncFileSystem:
         # Convert sync instance of an async fs to an async instance. Reuse the original
         # constructor arguments rather than round-tripping through JSON, since storage
         # options may hold objects that are not JSON-serializable (e.g. credentials).
-        return type(fs)(*fs.storage_args, **{**fs.storage_options, "asynchronous": True})
+        from fsspec.implementations.reference import ReferenceFileSystem
+
+        opts = {**fs.storage_options, "asynchronous": True}
+        if isinstance(fs, ReferenceFileSystem):
+            opts = _prepare_reference_async_options(opts, force=True)
+        return type(fs)(*fs.storage_args, **opts)
 
     if fsspec_version < parse_version("2024.12.0"):
         raise ImportError(
@@ -266,11 +313,25 @@ class FsspecStore(Store):
         except ValueError:
             # Not a protocol name: fsspec reads a chain head like this as a local path.
             fs_class = None
+        proto_opts = opts.get(protocol)
+        if isinstance(proto_opts, dict):
+            # Copy before fsspec's `_un_chain` merges top-level kwargs into it.
+            proto_opts = dict(proto_opts)
+            opts[protocol] = proto_opts
+        else:
+            proto_opts = {}
+
         # Pass asynchronous=True only to an async filesystem class. Sync filesystems
         # don't need it, and some (e.g., sftp, which hands it to paramiko) reject it;
         # _make_async below wraps them instead.
         if getattr(fs_class, "async_impl", False):
-            opts.setdefault("asynchronous", True)
+            if "asynchronous" not in proto_opts:
+                opts.setdefault("asynchronous", True)
+            if opts.get("asynchronous", proto_opts.get("asynchronous")):
+                from fsspec.implementations.reference import ReferenceFileSystem
+
+                if fs_class is not None and issubclass(fs_class, ReferenceFileSystem):
+                    opts = _prepare_reference_async_options(opts, proto_opts=proto_opts)
 
         fs, path = url_to_fs(url, **opts)
         if not fs.async_impl:

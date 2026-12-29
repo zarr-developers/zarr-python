@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import copy
 import functools
 import http.server
+import io
 import json
 import pathlib
 import re
@@ -906,3 +908,333 @@ def test_from_url_async_filesystem_explicit_asynchronous_false() -> None:
         )
     assert isinstance(store.fs, _AsyncFS)
     assert not store.fs.asynchronous
+
+
+def _v3_uint8_array_meta_json() -> str:
+    return json.dumps(
+        {
+            "zarr_format": 3,
+            "node_type": "array",
+            "shape": [4],
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [4]}},
+            "data_type": "uint8",
+            "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+            "fill_value": 0,
+            "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+            "attributes": {},
+        }
+    )
+
+
+async def test_from_url_reference_http_end_to_end(tmp_path: pathlib.Path) -> None:
+    """
+    `FsspecStore.from_url` configures `ReferenceFileSystem` remote options as async
+    while keeping `target_options` synchronous for loading the reference file.
+
+    Regression test for https://github.com/zarr-developers/zarr-python/issues/2946.
+    """
+    pytest.importorskip("aiohttp")
+    from fsspec.implementations.http import HTTPFileSystem
+
+    # Clear cached HTTPFileSystem instances bound to closed event loops from earlier async tests.
+    HTTPFileSystem.clear_instance_cache()
+    expected = np.array([10, 20, 30, 40], dtype="uint8")
+    (tmp_path / "chunk.bin").write_bytes(expected.tobytes())
+
+    seen_headers: dict[str, dict[str, str]] = {}
+
+    class RecordingHandler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen_headers[self.path] = {k.lower(): v for k, v in self.headers.items()}
+            super().do_GET()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    handler = functools.partial(RecordingHandler, directory=str(tmp_path))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        array_meta = _v3_uint8_array_meta_json()
+        ref_doc = {
+            "version": 1,
+            "refs": {
+                "zarr.json": array_meta,
+                "c/0": [f"{base_url}/chunk.bin", 0, 4],
+            },
+        }
+        tmpl_doc = {
+            "version": 1,
+            "templates": {"u": f"{base_url}/chunk.bin"},
+            "refs": {
+                "zarr.json": array_meta,
+                "c/0": ["{{u}}", 0, 4],
+            },
+        }
+        (tmp_path / "test.grib.ref").write_text(json.dumps(ref_doc), encoding="utf-8")
+        (tmp_path / "refs.json").write_text(json.dumps(ref_doc), encoding="utf-8")
+        (tmp_path / "refs_tmpl.json").write_text(json.dumps(tmpl_doc), encoding="utf-8")
+
+        try:
+            for url in (
+                f"reference::{base_url}/test.grib.ref",
+                f"reference::{base_url}/refs_tmpl.json",
+                f"reference::simplecache::{base_url}/refs.json",
+            ):
+                store = FsspecStore.from_url(url, read_only=True)
+                assert store.fs.asynchronous
+                assert store.fs.fss["http"].asynchronous
+                arr = await zarr.api.asynchronous.open_array(store=store, mode="r")
+                np.testing.assert_array_equal(await arr.getitem(slice(None)), expected)
+
+            # Top-level synchronous open_array (the path xarray uses) works without options.
+            # Clear cache around the sync call because it runs on zarr's background loop.
+            HTTPFileSystem.clear_instance_cache()
+            sync_arr = zarr.open_array(f"reference::{base_url}/test.grib.ref", mode="r")
+            np.testing.assert_array_equal(sync_arr[:], expected)
+            HTTPFileSystem.clear_instance_cache()
+
+            # User-supplied target_options and remote_options are preserved and unmutated.
+            seen_headers.clear()
+            storage_options: dict[str, Any] = {
+                "fo": f"{base_url}/refs.json",
+                "target_protocol": "http",
+                "target_options": {"headers": {"X-Target": "target-val"}},
+                "remote_options": {"headers": {"X-Remote": "remote-val"}},
+            }
+            snapshot = copy.deepcopy(storage_options)
+            store = FsspecStore.from_url(
+                "reference://", storage_options=storage_options, read_only=True
+            )
+            assert storage_options == snapshot
+            assert store.fs.asynchronous
+            assert store.fs.fss["http"].asynchronous
+            arr = await zarr.api.asynchronous.open_array(store=store, mode="r")
+            np.testing.assert_array_equal(await arr.getitem(slice(None)), expected)
+            assert seen_headers["/refs.json"].get("x-target") == "target-val"
+            assert seen_headers["/chunk.bin"].get("x-remote") == "remote-val"
+
+            # Explicit target_options={"asynchronous": False} stays synchronous and unmutated.
+            target_async_opts: dict[str, Any] = {
+                "fo": f"{base_url}/refs.json",
+                "target_options": {"asynchronous": False},
+            }
+            target_snapshot = copy.deepcopy(target_async_opts)
+            store = FsspecStore.from_url(
+                "reference://", storage_options=target_async_opts, read_only=True
+            )
+            assert target_async_opts == target_snapshot
+            assert store.fs.asynchronous
+            assert store.fs.fss["http"].asynchronous
+        finally:
+            HTTPFileSystem.clear_instance_cache()
+            server.shutdown()
+
+
+def test_from_url_reference_https_chained_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    `FsspecStore.from_url("reference::https://...")` keeps target loading sync
+    and initializes the remote `https` filesystem with `asynchronous=True`.
+
+    Regression test for https://github.com/zarr-developers/zarr-python/issues/2946.
+    """
+    pytest.importorskip("aiohttp")
+    from fsspec.implementations.http import HTTPFileSystem
+
+    ref_payload = json.dumps(
+        {
+            "version": 1,
+            "refs": {
+                "zarr.json": _v3_uint8_array_meta_json(),
+                "c/0": ["https://example.invalid/chunk.bin", 0, 4],
+            },
+        }
+    ).encode()
+    observed_target_async: list[bool] = []
+
+    def fake_open(self: Any, path: str, mode: str = "rb", **kwargs: Any) -> io.BytesIO:
+        observed_target_async.append(bool(self.asynchronous))
+        return io.BytesIO(ref_payload)
+
+    monkeypatch.setattr(HTTPFileSystem, "_open", fake_open)
+    store = FsspecStore.from_url("reference::https://example.invalid/refs.json")
+    assert observed_target_async == [False]
+    assert store.fs.asynchronous
+    assert isinstance(store.fs.fss["https"], HTTPFileSystem)
+    assert store.fs.fss["https"].asynchronous
+
+
+@requires_async_wrapper
+async def test_from_url_reference_local_and_memory_chained(tmp_path: pathlib.Path) -> None:
+    """Chained `reference::file://` and `reference::memory://` stores read sync chunks."""
+    expected = np.array([10, 20, 30, 40], dtype="uint8")
+    chunk_file = tmp_path / "chunk.bin"
+    chunk_file.write_bytes(expected.tobytes())
+    array_meta = _v3_uint8_array_meta_json()
+
+    local_ref_file = tmp_path / "refs_local.json"
+    local_ref_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "refs": {"zarr.json": array_meta, "c/0": [chunk_file.as_posix(), 0, 4]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    local_store = FsspecStore.from_url(f"reference::file://{local_ref_file.as_posix()}")
+    assert local_store.fs.asynchronous
+    local_arr = await zarr.api.asynchronous.open_array(store=local_store, mode="r")
+    np.testing.assert_array_equal(await local_arr.getitem(slice(None)), expected)
+
+    mem_fs = fsspec.filesystem("memory")
+    mem_prefix = "zarr_test_ref_2946"
+    mem_chunk = f"{mem_prefix}/chunk.bin"
+    mem_refs = f"{mem_prefix}/refs.json"
+    mem_fs.pipe_file(mem_chunk, expected.tobytes())
+    mem_fs.pipe_file(
+        mem_refs,
+        json.dumps(
+            {
+                "version": 1,
+                "refs": {"zarr.json": array_meta, "c/0": [f"memory://{mem_chunk}", 0, 4]},
+            }
+        ).encode(),
+    )
+    try:
+        mem_store = FsspecStore.from_url(f"reference::memory://{mem_refs}")
+        assert mem_store.fs.asynchronous
+        mem_arr = await zarr.api.asynchronous.open_array(store=mem_store, mode="r")
+        np.testing.assert_array_equal(await mem_arr.getitem(slice(None)), expected)
+    finally:
+        mem_fs.rm(mem_prefix, recursive=True)
+
+
+@pytest.mark.usefixtures("registered_test_filesystems")
+def test_from_url_reference_options_and_protocols(tmp_path: pathlib.Path) -> None:
+    """
+    `from_url` handles explicit `remote_protocol`, nested per-protocol options,
+    explicit `fs`, and explicit `asynchronous=False` without mutating caller dicts.
+    """
+    pytest.importorskip("aiohttp")
+    from fsspec.implementations.http import HTTPFileSystem
+
+    group_json = json.dumps({"zarr_format": 3, "node_type": "group", "attributes": {}})
+    inline_ref = {"version": 1, "refs": {"zarr.json": group_json}}
+    https_ref = {
+        "version": 1,
+        "refs": {"zarr.json": group_json, "c/0": ["https://example.invalid/chunk.bin", 0, 4]},
+    }
+    ref_file = tmp_path / "refs_https.json"
+    ref_file.write_text(json.dumps(https_ref), encoding="utf-8")
+
+    # Strict sync remote_protocol must not receive asynchronous=True.
+    sync_remote_opts: dict[str, Any] = {"fo": inline_ref, "remote_protocol": SYNC_PROTOCOL}
+    store_sync_remote = FsspecStore.from_url("reference://", storage_options=sync_remote_opts)
+    assert store_sync_remote.fs.asynchronous
+    assert sync_remote_opts == {"fo": inline_ref, "remote_protocol": SYNC_PROTOCOL}
+
+    # Explicit async remote_protocol receives asynchronous=True.
+    async_remote_opts: dict[str, Any] = {"fo": inline_ref, "remote_protocol": "https"}
+    store_async_remote = FsspecStore.from_url("reference://", storage_options=async_remote_opts)
+    assert store_async_remote.fs.asynchronous
+    assert store_async_remote.fs.fss["https"].asynchronous
+    assert async_remote_opts == {"fo": inline_ref, "remote_protocol": "https"}
+
+    # Per-protocol nested options in a chained URL are preserved and unmutated.
+    nested_opts: dict[str, Any] = {
+        "reference": {"remote_options": {"headers": {"X-Nested": "1"}}},
+    }
+    nested_snapshot = copy.deepcopy(nested_opts)
+    store_nested = FsspecStore.from_url(
+        f"reference::file://{ref_file.as_posix()}", storage_options=nested_opts
+    )
+    assert nested_opts == nested_snapshot
+    assert store_nested.fs.asynchronous
+    assert store_nested.fs.fss["https"].asynchronous
+    assert store_nested.fs.storage_options["remote_options"] == {
+        "headers": {"X-Nested": "1"},
+        "asynchronous": True,
+    }
+
+    # Explicit remote_options={"asynchronous": False} is respected, not overwritten.
+    explicit_remote_false: dict[str, Any] = {
+        "fo": inline_ref,
+        "remote_options": {"asynchronous": False},
+    }
+    explicit_snapshot = copy.deepcopy(explicit_remote_false)
+    store_explicit_remote = FsspecStore.from_url(
+        "reference://", storage_options=explicit_remote_false
+    )
+    assert explicit_remote_false == explicit_snapshot
+    assert store_explicit_remote.fs.storage_options["remote_options"] == {"asynchronous": False}
+
+    # Explicit asynchronous=False (top-level or per-protocol) keeps remote sync and warns.
+    for url, opts in (
+        ("reference://", {"fo": https_ref, "asynchronous": False}),
+        (f"reference::file://{ref_file.as_posix()}", {"reference": {"asynchronous": False}}),
+    ):
+        snap = copy.deepcopy(opts)
+        with pytest.warns(ZarrUserWarning, match=r"was not created with `asynchronous=True`"):
+            store_false = FsspecStore.from_url(url, storage_options=opts)
+        assert opts == snap
+        assert not store_false.fs.asynchronous
+        assert not store_false.fs.fss["https"].asynchronous
+
+    # Explicit sync `fs` instance is converted to async; already-async `fs` is kept as-is.
+    # HTTPFileSystem.protocol is ("http", "https"), so ReferenceFileSystem keys it under "http".
+    sync_http = HTTPFileSystem(asynchronous=False)
+    fs_opts: dict[str, Any] = {"fo": https_ref, "fs": sync_http}
+    store_converted_fs = FsspecStore.from_url("reference://", storage_options=fs_opts)
+    assert fs_opts["fs"] is sync_http
+    assert store_converted_fs.fs.asynchronous
+    assert store_converted_fs.fs.fss["http"].asynchronous
+
+    async_http = HTTPFileSystem(asynchronous=True)
+    store_kept_fs = FsspecStore.from_url(
+        "reference://", storage_options={"fo": https_ref, "fs": async_http}
+    )
+    assert store_kept_fs.fs.fss["http"] is async_http
+
+
+def test_make_async_and_from_mapper_reference_filesystem() -> None:
+    """
+    `_make_async` and `FsspecStore.from_mapper` convert a synchronous
+    `ReferenceFileSystem` and its remote filesystem(s) to async mode.
+    """
+    pytest.importorskip("aiohttp")
+    from fsspec.implementations.http import HTTPFileSystem
+    from fsspec.implementations.reference import ReferenceFileSystem
+
+    group_json = json.dumps({"zarr_format": 3, "node_type": "group", "attributes": {}})
+    https_ref = {
+        "version": 1,
+        "refs": {"zarr.json": group_json, "c/0": ["https://example.invalid/chunk.bin", 0, 4]},
+    }
+
+    sync_ref = ReferenceFileSystem(fo=https_ref, asynchronous=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ZarrUserWarning)
+        store = FsspecStore.from_mapper(sync_ref.get_mapper(""))
+    assert store.fs.asynchronous
+    assert store.fs.fss["https"].asynchronous
+
+    remote_opts: dict[str, Any] = {"asynchronous": False, "headers": {"X-A": "1"}}
+    sync_ref_with_opts = ReferenceFileSystem(
+        fo=https_ref, asynchronous=False, remote_options=remote_opts
+    )
+    converted = _make_async(sync_ref_with_opts)
+    assert remote_opts == {"asynchronous": False, "headers": {"X-A": "1"}}
+    assert converted.asynchronous
+    assert converted.fss["https"].asynchronous
+    assert converted.storage_options["remote_options"] == {
+        "asynchronous": True,
+        "headers": {"X-A": "1"},
+    }
+
+    sync_ref_with_fs = ReferenceFileSystem(
+        fo=https_ref, asynchronous=False, fs=HTTPFileSystem(asynchronous=False)
+    )
+    converted_fs = _make_async(sync_ref_with_fs)
+    assert converted_fs.asynchronous
+    assert converted_fs.fss["http"].asynchronous
