@@ -257,6 +257,14 @@ The following function arguments from Zarr-Python 2 are accepted but ignored by
 - `object_codec` ([issue #2617](https://github.com/zarr-developers/zarr-python/issues/2617))
 - `synchronizer` ([issue #1596](https://github.com/zarr-developers/zarr-python/issues/1596))
 
+If an existing application keeps metadata and chunks in separate stores,
+passing `chunk_store` to Zarr-Python 3 does not combine those stores. The
+`store` argument must provide access to both metadata and chunks. To migrate
+an existing split store, read it with a version of Zarr-Python that supports
+`chunk_store` and write the data to a single destination store before opening
+it with Zarr-Python 3. Choosing `zarr_format=2` in Zarr-Python 3 does not
+restore the separate-store behavior.
+
 The following features that were supported by Zarr-Python 2 have not been ported
   to Zarr-Python 3:
 
