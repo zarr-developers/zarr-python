@@ -5,6 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, TypedDict
 
+import numpy as np
 import pytest
 
 obstore = pytest.importorskip("obstore")
@@ -98,6 +99,25 @@ class TestObjectStore(StoreTests[ObjectStore[LocalStore], cpu.Buffer]):
         # Test two memory stores cannot be equal
         second_memory_store = ObjectStore(MemoryStore())
         assert new_memory_store != second_memory_store
+
+    @pytest.mark.parametrize("method", ["set", "set_if_not_exists"])
+    async def test_memory_store_does_not_retain_caller_buffer(self, method: str) -> None:
+        """
+        Changing the source of a buffer after a write must not change the stored value.
+
+        The obstore MemoryStore keeps the memory it is given, and an uncompressed chunk can be a
+        view of the user's array.
+        """
+        store = ObjectStore(MemoryStore())
+        source = np.arange(10, dtype="uint8")
+        expected = source.tobytes()
+
+        await getattr(store, method)("key", self.buffer_cls.from_array_like(source))
+        source[:] = 255
+
+        stored = await store.get("key", cpu.buffer_prototype)
+        assert stored is not None
+        assert stored.to_bytes() == expected
 
     def test_pickle_uses_outer_unpickler(self, store: ObjectStore[LocalStore]) -> None:
         """Test that a restricted unpickler sees every class that is loaded, see GHSA-2q52."""
