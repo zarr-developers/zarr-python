@@ -148,6 +148,16 @@ async def concurrent_map[T: tuple[Any, ...], V](
     func: Callable[..., Awaitable[V]],
     limit: int | None = None,
 ) -> list[V]:
+    """Call `func(*item)` for each item concurrently, and return the results in input order.
+
+    When `limit` is set, no more than `limit` calls are in flight at once. A single item is
+    awaited directly, because a task and a semaphore cost more than many of the calls. The
+    default codec pipeline handles one chunk at a time, so it calls this with a single item
+    several times per chunk.
+    """
+    items = list(items)
+    if len(items) == 1:
+        return [await func(*items[0])]
     return await asyncio.gather(*concurrent_iter(items, func, limit))
 
 
