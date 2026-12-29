@@ -1,0 +1,1 @@
+Writing structured data whose fields have other types, names or offsets than the fields of the array now converts each field, as NumPy does. Before, a write that covered a whole chunk could store the bytes of one type as another, for example `f4` as `i4`, or raise a `TypeError`.
