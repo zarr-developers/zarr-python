@@ -20,6 +20,15 @@ class TreeRepr:
         self._html = html
         self._truncated = truncated
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TreeRepr):
+            return NotImplemented
+        return (
+            self._text == other._text
+            and self._html == other._html
+            and self._truncated == other._truncated
+        )
+
     def __repr__(self) -> str:
         if self._truncated:
             return self._truncated + self._text

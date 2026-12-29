@@ -102,3 +102,27 @@ def test_expand_not_implemented() -> None:
     g = zarr.group()
     with pytest.raises(NotImplementedError):
         g.tree(expand=True)
+
+
+def test_tree_eq() -> None:
+    from zarr.core._tree import TreeRepr
+
+    g1 = zarr.group()
+    g1.create_group("a").create_array("x", shape=(2,), dtype="int32")
+
+    g2 = zarr.group()
+    g2.create_group("a").create_array("x", shape=(2,), dtype="int32")
+
+    g3 = zarr.group()
+    g3.create_group("b").create_array("x", shape=(2,), dtype="int32")
+
+    t1 = g1.tree(plain=True)
+    t2 = g2.tree(plain=True)
+    t3 = g3.tree(plain=True)
+
+    assert t1 == t2
+    assert t1 != t3
+    assert t1 != g1.tree(max_nodes=1, plain=True)
+    assert t1 != TreeRepr(t1._text, "different", t1._truncated)
+    assert t1.__eq__("not a tree") is NotImplemented
+    assert t1 != "not a tree"
