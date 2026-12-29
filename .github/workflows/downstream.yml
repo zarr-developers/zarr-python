@@ -131,3 +131,63 @@ jobs:
       - name: Run numcodecs zarr3 tests
         working-directory: numcodecs
         run: uv run python -m pytest -x --no-header -q tests/test_zarr3.py
+
+  tifffile:
+    name: tifffile tests
+    if: |
+      github.event_name == 'workflow_dispatch'
+      || contains(github.event.pull_request.labels.*.name, 'run-downstream')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out zarr-python
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out tifffile
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: cgohlke/tifffile
+          path: tifffile
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install tifffile and test dependencies
+        working-directory: tifffile
+        run: |
+          uv venv
+          uv pip install ".[test]"
+
+      - name: Override zarr-python with branch version
+        working-directory: tifffile
+        run: uv pip install --no-deps ..
+
+      # tifffile's tests skip some or all of the tests that use zarr if one of
+      # these imports fails. Importing them here makes the job fail instead.
+      - name: Show versions
+        working-directory: tifffile
+        run: |
+          uv run --no-sync python -c "
+          import zarr; print(f'zarr {zarr.__version__}')
+          import tifffile.zarr; print(f'tifffile {tifffile.__version__}')
+          import dask.array, fsspec, imagecodecs.numcodecs, imagecodecs.zarr, xarray
+          from kerchunk.utils import refs_as_store
+          "
+
+      # tifffile implements its own zarr stores, so this covers zarr's use of
+      # the `Store` API by a third-party store. Run the whole suite: many tests
+      # that read through zarr (e.g. `test_write`) do not have zarr in their
+      # name. Tests that need tifffile's private sample files are skipped.
+      # `-c` is needed because tifffile has no pytest configuration: without it,
+      # pytest finds and applies the one in zarr-python's pyproject.toml.
+      - name: Run tifffile tests
+        working-directory: tifffile
+        run: |
+          uv run --no-sync python -m pytest -c pyproject.toml --no-header -q --tb=short tests
