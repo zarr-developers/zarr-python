@@ -23,7 +23,8 @@ from zarr.core.common import (
     ZMETADATA_V2_JSON,
     ZarrFormat,
 )
-from zarr.core.dtype.common import HasEndianness
+from zarr.core.dtype.common import EndiannessStr, HasEndianness
+from zarr.core.dtype.npy.structured import Structured
 from zarr.core.dtype.wrapper import TBaseDType, TBaseScalar, ZDType
 from zarr.core.group import GroupMetadata
 from zarr.core.metadata.v2 import ArrayV2Metadata
@@ -199,10 +200,7 @@ def _convert_array_metadata(metadata_v2: ArrayV2Metadata) -> ArrayV3Metadata:
         codecs.extend(_convert_filters(metadata_v2.filters))
 
     # array-bytes codecs
-    if not isinstance(metadata_v2.dtype, HasEndianness):
-        codecs.append(BytesCodec(endian=None))
-    else:
-        codecs.append(BytesCodec(endian=metadata_v2.dtype.endianness))
+    codecs.append(BytesCodec(endian=_stored_byte_order(metadata_v2.dtype)))
 
     # bytes-bytes codecs
     if metadata_v2.compressor is not None:
@@ -226,6 +224,25 @@ def _convert_array_metadata(metadata_v2: ArrayV2Metadata) -> ArrayV3Metadata:
         dimension_names=None,
         storage_transformers=None,
     )
+
+
+def _stored_byte_order(dtype: ZDType[TBaseDType, TBaseScalar]) -> EndiannessStr | None:
+    """The byte order of chunks stored with a v2 data type, or None if it has no byte order.
+
+    A v2 structured data type gives each field its own byte order, but in v3 the `bytes` codec
+    sets a single byte order for all of them.
+    """
+    if isinstance(dtype, HasEndianness):
+        return dtype.endianness
+    if isinstance(dtype, Structured):
+        byte_orders = {_stored_byte_order(field) for _, field in dtype.fields} - {None}
+        if len(byte_orders) > 1:
+            raise ValueError(
+                f"Cannot migrate the structured data type {dtype.to_native_dtype()}: its fields "
+                "have different byte orders, which Zarr format 3 cannot represent."
+            )
+        return byte_orders.pop() if byte_orders else None
+    return None
 
 
 def _convert_filters(filters: tuple[numcodecs.abc.Codec, ...]) -> list[ArrayArrayCodec]:
