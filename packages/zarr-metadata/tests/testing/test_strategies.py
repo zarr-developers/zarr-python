@@ -548,7 +548,7 @@ def test_a_refused_nested_draw_is_a_value_error() -> None:
         CAST_VALUE_CODEC: DEFAULT_STRATEGIES[CAST_VALUE_CODEC],
         _ACME_INT: refused,
     }
-    with pytest.raises(ValueError, match="read in the strategies. scope, is refused"):
+    with pytest.raises(ValueError, match="read in the strategies. context, is refused"):
         find(
             declarations(CAST_VALUE_CODEC, strategies=strategies),
             lambda _field: True,
@@ -584,7 +584,7 @@ def test_scale_offset_takes_a_data_type_the_package_does_not_define(data: st.Dat
 
 def test_a_definition_no_v3_scope_holds_is_a_type_error() -> None:
     zlib = CORE_V2_CONTEXT.codecs["zlib"]
-    with pytest.raises(TypeError, match="which no slot of a Zarr v3 scope holds"):
+    with pytest.raises(TypeError, match="which no slot of a Zarr v3 context holds"):
         declarations(zlib, st.just({}))
 
 

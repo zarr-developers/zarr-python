@@ -79,16 +79,18 @@ At minimum, this library supports what zarr-python needs:
   grid, chunk key encoding and codec that the v3.1.0 spec defines,
 - consolidated metadata,
 - a subset of the metadata defined in zarr-extensions.
- We are generally open to contributions that
-add types, models, or validation for Zarr metadata with a published spec.
 
-The models begin and end at the metadata documents themselves.
+We are generally open to contributions that add types, models, or
+validation for Zarr metadata with a published spec.
+
+The models begin and end at the metadata documents.
 `from_key_value` and `to_key_value` map documents to store keys and bytes.
 Everything past that belongs to consumer libraries. That includes resolving
 a codec or data type name to an implementation.
 
-This boundary limits how far some codec combinations can be validated. For example,
-the readers do not check whether a fill value survives a `cast_value` round trip.
+This boundary limits how far some codec combinations can be validated. For
+example, the readers do not check whether a fill value survives a
+`cast_value` round trip.
 
 ## Reference
 

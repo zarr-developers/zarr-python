@@ -1,4 +1,4 @@
 {
-  "true": true,
-  "false": false
+  "true": {"data_type": "bool", "fill_value": true},
+  "false": {"data_type": "bool", "fill_value": false}
 }

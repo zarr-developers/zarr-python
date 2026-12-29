@@ -1,5 +1,4 @@
-"""
-Zarr v3 `bool` data type.
+"""Zarr v3 `bool` data type.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 """
@@ -22,7 +21,10 @@ BOOL_DATA_TYPE: Final = DataTypeDefinition(
     storage=single_byte,
     number_class="non_numeric",
 )
-"""The `bool` data type. It is written as a bare name and has no configuration."""
+"""The `bool` data type.
+
+It has no configuration. Its fill value is a boolean and defaults to `false`.
+"""
 
 
 __all__ = [

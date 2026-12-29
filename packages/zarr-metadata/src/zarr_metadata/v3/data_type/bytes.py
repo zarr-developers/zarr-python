@@ -1,7 +1,7 @@
-"""
-Zarr `bytes` data type (variable-length raw bytes, zarr-extensions).
+"""Zarr `bytes` data type (variable-length raw bytes, zarr-extensions).
 
-See https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md
+See
+https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md
 """
 
 import base64
@@ -28,12 +28,12 @@ from zarr_metadata.v3.data_type._byte import base64_fill_value_rules, vlen_bytes
 def _fill_value_canonical(
     configuration: EmptyConfiguration, nested: Nested, value: BytesFillValue
 ) -> str:
-    """Return the bytes as the base64 string that encodes them, however they were written.
+    """Return the fill value as the base64 string that encodes its bytes.
 
     The string "is more compact"
-    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md?plain=1#L11),
-    and encoding the bytes again gives a single spelling: `"QR=="` decodes
-    to the same byte as `"QQ=="`.
+    (https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md?plain=1#L11).
+    Encoding the bytes again gives a single spelling. `"QR=="` decodes to the same byte
+    as `"QQ=="`, and both become `"QQ=="`.
     """
     data = base64.b64decode(value) if isinstance(value, str) else bytes(value)
     return base64_spelling(data)
@@ -50,11 +50,16 @@ BYTES_DATA_TYPE: Final = DataTypeDefinition(
     array_bytes_codec_default=vlen_bytes_codec,
     number_class="non_numeric",
 )
-"""The `bytes` data type. It is written as a bare name and has no configuration.
+"""The `bytes` data type.
 
-Its values are "variable-length byte strings"
-(https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md?plain=1#L3),
-and each value is stored in as many bytes as it needs.
+It has no configuration. Its values are "variable-length byte strings"
+(https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md?plain=1#L3).
+Each value is stored in as many bytes as it needs.
+
+The fill value is a tuple of byte values or a standard-alphabet base64 string. It
+defaults to `""`. Its canonical form is the base64 string. An array built without codecs
+gets the `vlen-bytes` codec. zarr-python's `variable_length_bytes` data type holds the
+same values under another name.
 """
 
 

@@ -66,20 +66,20 @@ SPELLED_OUT: dict[str, Any] = {
 
 
 @pytest.mark.parametrize(
-    ("document", "context", "expected_context"),
+    ("document", "context"),
     [
-        (ARRAY, None, CORE_AND_EXTENSIONS_CONTEXT),
-        (ARRAY, CORE_CONTEXT, CORE_CONTEXT),
-        (SPELLED_OUT, ZarrV3Context(), ZarrV3Context()),
+        (ARRAY, CORE_AND_EXTENSIONS_CONTEXT),
+        (ARRAY, CORE_CONTEXT),
+        (SPELLED_OUT, ZarrV3Context()),
     ],
     ids=["default-scope", "core", "empty-scope"],
 )
 def test_a_model_is_its_document_read_in_its_scope(
-    document: dict[str, Any], context: ZarrV3Context | None, expected_context: ZarrV3Context
+    document: dict[str, Any], context: ZarrV3Context
 ) -> None:
-    """A model built from a document holds that document, as written and refined, and the scope it was read in. The scope is `CORE_AND_EXTENSIONS_CONTEXT` when none is given."""
+    """A model built from a document holds that document, as written and refined, and the scope it was read in."""
     model = ZarrV3ArrayMetadata(document, context=context)
-    assert model.context == expected_context
+    assert model.context == context
     assert model.to_json() == refine_json(document)[0]
 
 
@@ -160,11 +160,11 @@ def test_models_are_equal_by_what_their_documents_mean(
 
 @pytest.mark.parametrize(
     "context",
-    [None, CORE_CONTEXT, PRIVATE, ZarrV3Context()],
+    [CORE_AND_EXTENSIONS_CONTEXT, CORE_CONTEXT, PRIVATE, ZarrV3Context()],
     ids=["default", "core", "private", "empty"],
 )
 def test_a_model_round_trips_through_its_document_in_its_scope(
-    context: ZarrV3Context | None,
+    context: ZarrV3Context,
 ) -> None:
     """`from_json(m.to_json(), context=m.context) == m`. The document and the scope determine the model, and pickle preserves both."""
     model = ZarrV3ArrayMetadata(ARRAY, context=context)
@@ -387,7 +387,7 @@ def test_with_context_reads_the_document_in_any_scope() -> None:
     assert private.context == PRIVATE
     assert private.codecs[0].definition == MY_BYTES
     assert isinstance(model.with_context(ZarrV3Context()).codecs[0], UnclaimedDeclaration)
-    assert model.with_context(None).context == CORE_AND_EXTENSIONS_CONTEXT
+    assert private.with_context().context == CORE_AND_EXTENSIONS_CONTEXT
 
 
 def test_error_with_context_refuses_a_document_the_scope_reads_with_a_problem() -> None:
