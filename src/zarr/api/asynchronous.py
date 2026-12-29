@@ -30,7 +30,7 @@ from zarr.core.common import (
     _default_zarr_format,
     _warn_write_empty_chunks_kwarg,
 )
-from zarr.core.dtype import ZDTypeLike, get_data_type_from_native_dtype
+from zarr.core.dtype import ZDTypeLike, get_data_type_from_native_dtype, parse_dtype
 from zarr.core.group import (
     AsyncGroup,
     ConsolidatedMetadata,
@@ -1291,6 +1291,42 @@ async def ones_like(
     return await ones(**like_kwargs)  # type: ignore[arg-type]
 
 
+def _check_existing_array_matches(array: AnyAsyncArray, kwargs: dict[str, Any]) -> None:
+    """Raise if the array found by open_array does not match the given parameters (#2383)."""
+    mismatches: list[str] = []
+    if "shape" in kwargs:
+        shape = kwargs["shape"]
+        expected_shape = (shape,) if isinstance(shape, int) else tuple(shape)
+        if expected_shape != array.shape:
+            mismatches.append(f"shape: expected {expected_shape}, got {array.shape}")
+    if "dtype" in kwargs and kwargs["dtype"] is not None:
+        expected_dtype = parse_dtype(kwargs["dtype"], zarr_format=array.metadata.zarr_format)
+        if expected_dtype != array.metadata.dtype:
+            mismatches.append(f"dtype: expected {expected_dtype}, got {array.metadata.dtype}")
+    chunks = kwargs.get("chunks", kwargs.get("chunk_shape"))
+    if isinstance(chunks, int) or (
+        isinstance(chunks, tuple) and chunks and all(isinstance(c, int) for c in chunks)
+    ):
+        expected_chunks = (chunks,) * len(array.shape) if isinstance(chunks, int) else chunks
+        if len(expected_chunks) == len(array.shape):
+            # chunk sizes are clamped to the shape when an array is created
+            expected_chunks = tuple(
+                min(c, s) for c, s in zip(expected_chunks, array.shape, strict=True)
+            )
+            try:
+                actual_chunks = array.chunks
+            except NotImplementedError:
+                actual_chunks = None  # no regular chunk grid to compare against
+            if actual_chunks is not None and expected_chunks != actual_chunks:
+                mismatches.append(f"chunks: expected {expected_chunks}, got {actual_chunks}")
+    if mismatches:
+        msg = (
+            "The existing array does not match the parameters provided to open_array: "
+            + "; ".join(mismatches)
+        )
+        raise ValueError(msg)
+
+
 async def open_array(
     *,  # note: this is a change from v2
     store: StoreLike | None = None,
@@ -1320,6 +1356,9 @@ async def open_array(
         specified are taken from the global configuration.
     **kwargs
         Any keyword arguments to pass to [`create`][zarr.api.asynchronous.create].
+        If an existing array is opened instead, a `ValueError` is raised when the
+        given `shape`, `dtype`, or `chunks` do not match that array. Creating a new
+        array requires `shape`.
 
     Returns
     -------
@@ -1337,11 +1376,20 @@ async def open_array(
     # mode "w" replaces any existing array, so there is nothing to open
     if mode != "w":
         try:
-            return await AsyncArray.open(store_path, zarr_format=zarr_format, config=config)
+            array = await AsyncArray.open(store_path, zarr_format=zarr_format, config=config)
         except FileNotFoundError as err:
             if store_path.read_only or mode not in _CREATE_MODES:
                 msg = f"No array found in store {store_path.store} at path {store_path.path}"
                 raise ArrayNotFoundError(msg) from err
+        else:
+            _check_existing_array_matches(array, kwargs)
+            return array
+    if "shape" not in kwargs:
+        msg = (
+            "open_array did not find an existing array, and a shape is required to "
+            "create a new one. Pass shape=... or use create_array."
+        )
+        raise ValueError(msg)
     return await create(
         store=store_path,
         zarr_format=zarr_format or _default_zarr_format(),
