@@ -1084,7 +1084,6 @@ def test_append_bad_shape(store: MemoryStore, zarr_format: ZarrFormat) -> None:
         ((3, 4, 5), -1, 5),
         ((3, 4, 5), -1, 2),
         ((3, 4), -1, 0),
-        ((3, 4), True, 2),
     ],
 )
 async def test_append_axis(
@@ -1120,13 +1119,28 @@ async def test_append_axis(
         ((), (), 0, np.exceptions.AxisError, "out of bounds"),
         ((), (), -1, np.exceptions.AxisError, "out of bounds"),
         ((2, 3), (2, 3), 0.5, TypeError, "cannot be interpreted as an integer"),
+        ((2, 3), (2, 3), 1.0, TypeError, "cannot be interpreted as an integer"),
         ((2, 3), (2, 3), "0", TypeError, "cannot be interpreted as an integer"),
         ((2, 3), (2,), 1, ValueError, "same number of dimensions"),
         ((2, 3), (2,), -1, ValueError, "same number of dimensions"),
         ((2, 3), (2, 3, 1), 1, ValueError, "same number of dimensions"),
+        (
+            (2, 3),
+            (2, 5),
+            0,
+            ValueError,
+            r"data is \(2, 5\) and the shape of the array is \(2, 3\)\. .* except for dimension 0, ",
+        ),
+        (
+            (2, 3),
+            (4, 3),
+            -1,
+            ValueError,
+            r"data is \(4, 3\) and the shape of the array is \(2, 3\)\. .* except for dimension 1, ",
+        ),
     ],
 )
-async def test_append_rejects_invalid_axis_or_rank(
+async def test_append_rejects_invalid_axis_or_shape(
     zarr_format: ZarrFormat,
     use_async: bool,
     shape: tuple[int, ...],
