@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import inspect
 import pickle
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -11,11 +12,17 @@ from typing import Any
 import pytest
 from typing_extensions import TypedDict
 
+import zarr_metadata.json_schema
+import zarr_metadata.model
 from zarr_metadata.definition import Context, ScopeConflictError, UnclaimedDeclaration, resolve
 from zarr_metadata.definition._context import slot_kinds
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
+    ZarrV2ConsolidatedMetadata,
+    ZarrV2GroupMetadata,
     ZarrV3ArrayMetadata,
+    ZarrV3ConsolidatedMetadata,
+    ZarrV3GroupMetadata,
     read_array_metadata_v2,
     read_array_metadata_v3,
 )
@@ -29,7 +36,12 @@ from zarr_metadata.v2.definition import (
 from zarr_metadata.v3 import CORE_CONTEXT, GZIP_CODEC, ZarrV3Context
 from zarr_metadata.v3._context import _KINDS as V3_KINDS
 from zarr_metadata.v3._context import is_v3_kind
-from zarr_metadata.v3.definition import CodecDefinition, DataTypeDefinition, ZarrV3ContextSlots
+from zarr_metadata.v3.definition import (
+    CORE_AND_EXTENSIONS_CONTEXT,
+    CodecDefinition,
+    DataTypeDefinition,
+    ZarrV3ContextSlots,
+)
 
 
 def _other(definition: Any) -> Any:  # noqa: ANN401 - a definition of either format
@@ -140,9 +152,9 @@ def test_error_a_scope_has_only_the_slots_it_declares(
     zarr_format: int,
 ) -> None:
     """A slot the scope does not declare raises `TypeError` naming it, in the constructor and in `copy`, as a type checker reports it."""
-    with pytest.raises(TypeError, match=f"a v{zarr_format} scope has no slot 'codec'"):
+    with pytest.raises(TypeError, match=f"a v{zarr_format} context has no slot 'codec'"):
         cls(codec=[gzip])
-    with pytest.raises(TypeError, match=f"a v{zarr_format} scope has no slot 'codec'"):
+    with pytest.raises(TypeError, match=f"a v{zarr_format} context has no slot 'codec'"):
         core.copy(update={"codec": [gzip]})
 
 
@@ -222,7 +234,7 @@ class _BooleanFormat:
     ("given", "named"),
     [
         ("nope", "got 'nope'"),
-        (_LooksLikeAScope(), "got a _LooksLikeAScope, a v3 scope"),
+        (_LooksLikeAScope(), "got a _LooksLikeAScope, a v3 context"),
         (_BrokenScope(), "got <"),
         (_BooleanFormat(), "got <"),
     ],
@@ -243,7 +255,7 @@ def test_error_a_reader_refuses_what_is_not_a_scope_of_its_format(
     given: object,
     named: str,
 ) -> None:
-    """A reader of either format takes a scope of its format's class, or None. Anything else raises `TypeError` naming the class the reader takes and what it was given, rather than failing inside the read or contradicting itself."""
+    """A reader of either format takes a scope of its format's class. Anything else raises `TypeError` naming the class the reader takes and what it was given, rather than failing inside the read or contradicting itself."""
     with pytest.raises(TypeError, match=f"a {cls}, {named}"):
         read(document, context=given)
 
@@ -263,10 +275,10 @@ def test_error_union_refuses_what_is_not_a_scope_of_its_format(
     given: object,
     zarr_format: int,
 ) -> None:
-    """A scope's `union` takes scopes of its own format only. A scope of the other format, or a value that is not a scope, raises `TypeError` naming what was given, for a v3 and a v2 scope."""
+    """A scope's `union` takes scopes of its own format only. A scope of the other format, or a value that is not a scope, raises `TypeError` naming what was given, for a v3 and a v2 context."""
     with pytest.raises(
         TypeError,
-        match=f"a union of v{zarr_format} scopes takes v{zarr_format} scopes, got",
+        match=f"a union of v{zarr_format} contexts takes v{zarr_format} contexts, got",
     ):
         core.union(given)
 
@@ -306,10 +318,86 @@ def test_error_a_slot_is_declared_as_definitions_of_a_kind_or_a_mapping_of_them(
 
 
 def test_error_a_slot_holds_a_kind_of_its_format() -> None:
-    """`slot_kinds` checks each slot's kind with the format's own check, so a v3 scope that declared a slot of v2 codecs raises `TypeError` when the scope class is defined."""
+    """`slot_kinds` checks each slot's kind with the format's own check, so a v3 context that declared a slot of v2 codecs raises `TypeError` when the scope class is defined."""
 
     class Mixed(TypedDict, total=False):
         codecs: Iterable[ZarrV2CodecDefinition[Any]] | Mapping[str, ZarrV2CodecDefinition[Any]]
 
     with pytest.raises(TypeError, match=r"Mixed\.codecs: ZarrV2CodecDefinition is not a kind"):
         slot_kinds(Mixed, is_v3_kind)
+
+
+def _functions_with_a_context() -> dict[str, Callable[..., object]]:
+    """Every public function and method of `zarr_metadata.model` and `zarr_metadata.json_schema` with a `context` parameter, by name."""
+    found: dict[str, Callable[..., object]] = {}
+    for module in (zarr_metadata.model, zarr_metadata.json_schema):
+        for name in module.__all__:
+            public = getattr(module, name)
+            if inspect.isclass(public):
+                found |= {
+                    f"{name}.{key}": getattr(public, key)
+                    for key in vars(public)
+                    if key == "__init__" or not key.startswith("_")
+                }
+            else:
+                found[name] = public
+    return {
+        name: public
+        for name, public in found.items()
+        if inspect.isroutine(public) and "context" in inspect.signature(public).parameters
+    }
+
+
+FUNCTIONS_WITH_A_CONTEXT = _functions_with_a_context()
+
+REQUIRED_ARGUMENTS: dict[str, object] = {
+    "ZarrV2ArrayMetadata": ZarrV2ArrayMetadata.create_default(),
+    "ZarrV2ConsolidatedMetadata": ZarrV2ConsolidatedMetadata(
+        {"zarr_consolidated_format": 1, "metadata": {}}
+    ),
+    "ZarrV2GroupMetadata": ZarrV2GroupMetadata.create_default(),
+    "ZarrV3ArrayMetadata": ZarrV3ArrayMetadata.create_default(),
+    "ZarrV3ConsolidatedMetadata": ZarrV3ConsolidatedMetadata(
+        {"kind": "inline", "must_understand": False, "metadata": {}}
+    ),
+    "ZarrV3GroupMetadata": ZarrV3GroupMetadata.create_default(),
+    "kind": CodecDefinition,
+}
+"""The `self` of a method, by the name of its class, and the arguments that cannot be `{}`, by parameter name."""
+
+
+def _required_arguments(function: Callable[..., object]) -> list[object]:
+    """An argument for each parameter of `function` that has no default."""
+    return [
+        REQUIRED_ARGUMENTS.get(
+            function.__qualname__.partition(".")[0] if name == "self" else name, {}
+        )
+        for name, parameter in inspect.signature(function).parameters.items()
+        if parameter.default is inspect.Parameter.empty
+        and parameter.kind is not inspect.Parameter.VAR_KEYWORD
+    ]
+
+
+@pytest.mark.parametrize(
+    "function", FUNCTIONS_WITH_A_CONTEXT.values(), ids=FUNCTIONS_WITH_A_CONTEXT.keys()
+)
+def test_the_default_context_is_the_core_context_of_the_format(
+    function: Callable[..., object],
+) -> None:
+    defaults = {"ZarrV2Context": CORE_V2_CONTEXT, "ZarrV3Context": CORE_AND_EXTENSIONS_CONTEXT}
+    parameter = inspect.signature(function).parameters["context"]
+    assert parameter.default is defaults[parameter.annotation]
+
+
+@pytest.mark.parametrize("given", [None, "other"], ids=["none", "the-other-format"])
+@pytest.mark.parametrize(
+    "function", FUNCTIONS_WITH_A_CONTEXT.values(), ids=FUNCTIONS_WITH_A_CONTEXT.keys()
+)
+def test_error_every_function_refuses_what_is_not_a_context_of_its_format(
+    function: Callable[..., object], given: str | None
+) -> None:
+    expected = inspect.signature(function).parameters["context"].annotation
+    others = {"ZarrV2Context": CORE_AND_EXTENSIONS_CONTEXT, "ZarrV3Context": CORE_V2_CONTEXT}
+    context = None if given is None else others[expected]
+    with pytest.raises(TypeError, match=f"context: expected a {expected}, got"):
+        function(*_required_arguments(function), context=context)

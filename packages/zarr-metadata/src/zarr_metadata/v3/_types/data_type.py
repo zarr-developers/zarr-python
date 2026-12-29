@@ -1,13 +1,16 @@
 """The types of the v3 data types.
 
-For each data type: the value and `Literal` type of its name, its
-configuration and object forms where it has them, the JSON shape of its
-fill value, and the constants that spell its permitted values.
+For each data type, this module holds:
 
-This module holds types only and imports no definition, so a definition
-of any kind can import a data type's types at run time. Each data type's
-submodule of `zarr_metadata.v3.data_type` re-exports its names, and holds
-the data type's definition and rules.
+- the value and `Literal` type of its name
+- its configuration and object form, where it has them
+- the JSON form of its fill value
+- the constants that spell its permitted values
+
+Only types are defined here, and no definition is imported. A definition of any kind
+can therefore import a data type's types at run time. Each data type's submodule of
+`zarr_metadata.v3.data_type` re-exports its names. The submodule also holds the data
+type's definition and rules.
 """
 
 from collections.abc import Mapping
@@ -23,7 +26,9 @@ from zarr_metadata.v3._common import ZarrV3DataTypeDeclaration
 # Shared by more than one data type
 
 ByteValue = Annotated[int, Interval(ge=0, le=255)]
-"""One byte of a fill value: a JSON integer in `[0, 255]`, as the fill values of raw bits and of `bytes` write each byte.
+"""One byte of a fill value, a JSON integer in `[0, 255]`.
+
+The fill values of raw bits and of `bytes` write each byte this way.
 
 See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L97-L99
 for raw bits, and https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md?plain=1#L8
@@ -31,396 +36,479 @@ for `bytes`.
 """
 
 FloatSpecialFillValue = Literal["NaN", "Infinity", "-Infinity"]
-"""The named non-finite fill values every IEEE 754 floating-point type takes."""
+"""The names of the non-finite fill values of every IEEE 754 float data type."""
 
 FLOAT_SPECIAL_FILL_VALUES: Final[tuple[FloatSpecialFillValue, ...]] = get_args(
     FloatSpecialFillValue
 )
-"""The strings that the fill value rules accept for a float fill value in place of a number."""
+"""The values of `FloatSpecialFillValue`, as a tuple.
+
+The fill value rules accept one of these strings in place of a number.
+"""
 
 NumpyTimeUnit = Literal[
     "Y", "M", "W", "D", "h", "m", "s", "ms", "us", "μs", "ns", "ps", "fs", "as", "generic"
 ]
-"""The time unit codes of the numpy time types, `numpy.datetime64` and `numpy.timedelta64`."""
+"""The unit codes of the NumPy time types, `numpy.datetime64` and `numpy.timedelta64`.
+
+`"us"` and `"μs"` (U+03BC) both mean microseconds. The canonical spelling is `"us"`.
+`"generic"` is NumPy's unit-less unit.
+"""
 
 NUMPY_TIME_UNIT: Final = NUMPY_TIME_UNITS
-"""Runtime tuple of the permitted `numpy.timedelta64`/`numpy.datetime64` unit strings."""
+"""The values of `NumpyTimeUnit`, as a tuple."""
 
 
 # bool: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 BOOL_DATA_TYPE_NAME: Final = "bool"
-"""The `data_type` value for the `bool` type."""
+"""The name of the `bool` data type."""
 
 BoolDataTypeName = Literal["bool"]
-"""Literal type of the `data_type` field for `bool`."""
+"""The `Literal` type of the name of the `bool` data type."""
 
 BoolFillValue = bool
-"""Permitted JSON shape of the `fill_value` field for `bool`: a JSON boolean."""
+"""The JSON form of a `bool` fill value, a JSON boolean."""
 
 
 # int8: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 INT8_DATA_TYPE_NAME: Final = "int8"
-"""The `data_type` value for the `int8` type."""
+"""The name of the `int8` data type."""
 
 Int8DataTypeName = Literal["int8"]
-"""Literal type of the `data_type` field for `int8`."""
+"""The `Literal` type of the name of the `int8` data type."""
 
 Int8FillValue = Annotated[int, Interval(ge=-(2**7), le=2**7 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `int8`: a JSON integer in [-128, 127]."""
+"""The JSON form of an `int8` fill value, a JSON integer in `[-128, 127]`."""
 
 
 # int16: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 INT16_DATA_TYPE_NAME: Final = "int16"
-"""The `data_type` value for the `int16` type."""
+"""The name of the `int16` data type."""
 
 Int16DataTypeName = Literal["int16"]
-"""Literal type of the `data_type` field for `int16`."""
+"""The `Literal` type of the name of the `int16` data type."""
 
 Int16FillValue = Annotated[int, Interval(ge=-(2**15), le=2**15 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `int16`: a JSON integer in [-32768, 32767]."""
+"""The JSON form of an `int16` fill value, a JSON integer in `[-32768, 32767]`."""
 
 
 # int32: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 INT32_DATA_TYPE_NAME: Final = "int32"
-"""The `data_type` value for the `int32` type."""
+"""The name of the `int32` data type."""
 
 Int32DataTypeName = Literal["int32"]
-"""Literal type of the `data_type` field for `int32`."""
+"""The `Literal` type of the name of the `int32` data type."""
 
 Int32FillValue = Annotated[int, Interval(ge=-(2**31), le=2**31 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `int32`: a JSON integer in [-2**31, 2**31 - 1]."""
+"""The JSON form of an `int32` fill value, a JSON integer in `[-2**31, 2**31 - 1]`."""
 
 
 # int64: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 INT64_DATA_TYPE_NAME: Final = "int64"
-"""The `data_type` value for the `int64` type."""
+"""The name of the `int64` data type."""
 
 Int64DataTypeName = Literal["int64"]
-"""Literal type of the `data_type` field for `int64`."""
+"""The `Literal` type of the name of the `int64` data type."""
 
 Int64FillValue = Annotated[int, Interval(ge=-(2**63), le=2**63 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `int64`: a JSON integer in [-2**63, 2**63 - 1]."""
+"""The JSON form of an `int64` fill value, a JSON integer in `[-2**63, 2**63 - 1]`."""
 
 
 # uint8: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 UINT8_DATA_TYPE_NAME: Final = "uint8"
-"""The `data_type` value for the `uint8` type."""
+"""The name of the `uint8` data type."""
 
 Uint8DataTypeName = Literal["uint8"]
-"""Literal type of the `data_type` field for `uint8`."""
+"""The `Literal` type of the name of the `uint8` data type."""
 
 Uint8FillValue = Annotated[int, Interval(ge=0, le=2**8 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `uint8`: a JSON integer in [0, 255]."""
+"""The JSON form of a `uint8` fill value, a JSON integer in `[0, 255]`."""
 
 
 # uint16: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 UINT16_DATA_TYPE_NAME: Final = "uint16"
-"""The `data_type` value for the `uint16` type."""
+"""The name of the `uint16` data type."""
 
 Uint16DataTypeName = Literal["uint16"]
-"""Literal type of the `data_type` field for `uint16`."""
+"""The `Literal` type of the name of the `uint16` data type."""
 
 Uint16FillValue = Annotated[int, Interval(ge=0, le=2**16 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `uint16`: a JSON integer in [0, 65535]."""
+"""The JSON form of a `uint16` fill value, a JSON integer in `[0, 65535]`."""
 
 
 # uint32: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 UINT32_DATA_TYPE_NAME: Final = "uint32"
-"""The `data_type` value for the `uint32` type."""
+"""The name of the `uint32` data type."""
 
 Uint32DataTypeName = Literal["uint32"]
-"""Literal type of the `data_type` field for `uint32`."""
+"""The `Literal` type of the name of the `uint32` data type."""
 
 Uint32FillValue = Annotated[int, Interval(ge=0, le=2**32 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `uint32`: a JSON integer in [0, 2**32 - 1]."""
+"""The JSON form of a `uint32` fill value, a JSON integer in `[0, 2**32 - 1]`."""
 
 
 # uint64: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 UINT64_DATA_TYPE_NAME: Final = "uint64"
-"""The `data_type` value for the `uint64` type."""
+"""The name of the `uint64` data type."""
 
 Uint64DataTypeName = Literal["uint64"]
-"""Literal type of the `data_type` field for `uint64`."""
+"""The `Literal` type of the name of the `uint64` data type."""
 
 Uint64FillValue = Annotated[int, Interval(ge=0, le=2**64 - 1)]
-"""Permitted JSON shape of the `fill_value` field for `uint64`: a JSON integer in [0, 2**64 - 1]."""
+"""The JSON form of a `uint64` fill value, a JSON integer in `[0, 2**64 - 1]`."""
 
 
 # float16: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 FLOAT16_DATA_TYPE_NAME: Final = "float16"
-"""The `data_type` value for the `float16` type."""
+"""The name of the `float16` data type."""
 
 Float16DataTypeName = Literal["float16"]
-"""Literal type of the `data_type` field for `float16`."""
+"""The `Literal` type of the name of the `float16` data type."""
 
 Float16SpecialFillValue = FloatSpecialFillValue
-"""Named non-finite fill values permitted by the spec for IEEE 754 floats.
+"""The names of the non-finite `float16` fill values.
 
-https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L63-L79
+An alias of `FloatSpecialFillValue`: `"NaN"`, `"Infinity"` or `"-Infinity"`.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L63-L79
 """
 
 HexFloat16 = NewType("HexFloat16", str)
-"""A 6-character hex string (`0x` + 4 hex digits) encoding the
-unsigned-integer representation of a float16."""
+"""A hex string that holds the bits of a `float16`.
+
+It is `0x` followed by 4 hex digits of either case, most significant first. The
+type is a `NewType` of `str`. `hex_float16` checks a string and returns it as this
+type.
+"""
 
 Float16FillValue = float | int | Float16SpecialFillValue | HexFloat16
-"""Permitted JSON shape of the `fill_value` field for `float16`.
+"""The JSON form of a `float16` fill value.
 
-Either a JSON number, one of the named non-finite sentinels (`"NaN"`,
-`"Infinity"`, `"-Infinity"`), or a `HexFloat16` (`0xYYYY` string encoding
-the unsigned-integer representation of the IEEE 754 value).
+One of:
+
+- a JSON number
+- a name: `"NaN"`, `"Infinity"` or `"-Infinity"`
+- a `HexFloat16`, which holds the bits of the value
+
+A non-finite number, such as `float("nan")`, is a problem. Write it by name. The
+canonical spelling is a number for a finite value, and the name for an infinity or
+for the NaN that `"NaN"` names. Any other NaN is spelled as the hex string.
 """
 
 CANONICAL_NAN_HEX_FLOAT16: Final = "0x7e00"
-"""Canonical hex form of the float16 NaN sentinel `"NaN"`.
+"""The bits of the `float16` that `"NaN"` names, as a hex string.
 
-Per spec (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L72-L74) the named `"NaN"` sentinel denotes the float with sign=0, the
-most significant mantissa bit set, and all other mantissa bits zero
-(the IEEE 754 default quiet NaN). Other NaN bit patterns must be
-encoded with the explicit hex-string form.
+`"NaN"` names the NaN with sign bit 0, the most significant mantissa bit set and
+every other mantissa bit zero (the IEEE 754 default quiet NaN). Any other NaN must be
+written as a hex string. The canonical spelling of a fill value with these bits is
+`"NaN"`, not this string.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L72-L74
 """
 
 CANONICAL_POSITIVE_INFINITY_HEX_FLOAT16: Final = "0x7c00"
-"""Canonical hex form of the float16 `"Infinity"` sentinel."""
+"""The bits of the `float16` that `"Infinity"` names, as a hex string.
+
+The canonical spelling of a fill value with these bits is `"Infinity"`, not this
+string.
+"""
 
 CANONICAL_NEGATIVE_INFINITY_HEX_FLOAT16: Final = "0xfc00"
-"""Canonical hex form of the float16 `"-Infinity"` sentinel."""
+"""The bits of the `float16` that `"-Infinity"` names, as a hex string.
+
+The canonical spelling of a fill value with these bits is `"-Infinity"`, not this
+string.
+"""
 
 
 # float32: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 FLOAT32_DATA_TYPE_NAME: Final = "float32"
-"""The `data_type` value for the `float32` type."""
+"""The name of the `float32` data type."""
 
 Float32DataTypeName = Literal["float32"]
-"""Literal type of the `data_type` field for `float32`."""
+"""The `Literal` type of the name of the `float32` data type."""
 
 Float32SpecialFillValue = FloatSpecialFillValue
-"""Named non-finite fill values permitted by the spec for IEEE 754 floats.
+"""The names of the non-finite `float32` fill values.
 
-https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L63-L79
+An alias of `FloatSpecialFillValue`: `"NaN"`, `"Infinity"` or `"-Infinity"`.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L63-L79
 """
 
 HexFloat32 = NewType("HexFloat32", str)
-"""A 10-character hex string (`0x` + 8 hex digits) encoding the
-unsigned-integer representation of a float32."""
+"""A hex string that holds the bits of a `float32`.
+
+It is `0x` followed by 8 hex digits of either case, most significant first. The
+type is a `NewType` of `str`. `hex_float32` checks a string and returns it as this
+type.
+"""
 
 Float32FillValue = float | int | Float32SpecialFillValue | HexFloat32
-"""Permitted JSON shape of the `fill_value` field for `float32`.
+"""The JSON form of a `float32` fill value.
 
-Either a JSON number, one of the named non-finite sentinels (`"NaN"`,
-`"Infinity"`, `"-Infinity"`), or a `HexFloat32` (`0xYYYYYYYY` string
-encoding the unsigned-integer representation of the IEEE 754 value).
+One of:
+
+- a JSON number
+- a name: `"NaN"`, `"Infinity"` or `"-Infinity"`
+- a `HexFloat32`, which holds the bits of the value
+
+A non-finite number, such as `float("nan")`, is a problem. Write it by name. The
+canonical spelling is a number for a finite value, and the name for an infinity or
+for the NaN that `"NaN"` names. Any other NaN is spelled as the hex string.
 """
 
 CANONICAL_NAN_HEX_FLOAT32: Final = "0x7fc00000"
-"""Canonical hex form of the float32 NaN sentinel `"NaN"`.
+"""The bits of the `float32` that `"NaN"` names, as a hex string.
 
-Per spec (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L72-L74) the named `"NaN"` sentinel denotes the float with sign=0, the
-most significant mantissa bit set, and all other mantissa bits zero
-(the IEEE 754 default quiet NaN). Other NaN bit patterns must be
-encoded with the explicit hex-string form.
+`"NaN"` names the NaN with sign bit 0, the most significant mantissa bit set and
+every other mantissa bit zero (the IEEE 754 default quiet NaN). Any other NaN must be
+written as a hex string. The canonical spelling of a fill value with these bits is
+`"NaN"`, not this string.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L72-L74
 """
 
 CANONICAL_POSITIVE_INFINITY_HEX_FLOAT32: Final = "0x7f800000"
-"""Canonical hex form of the float32 `"Infinity"` sentinel."""
+"""The bits of the `float32` that `"Infinity"` names, as a hex string.
+
+The canonical spelling of a fill value with these bits is `"Infinity"`, not this
+string.
+"""
 
 CANONICAL_NEGATIVE_INFINITY_HEX_FLOAT32: Final = "0xff800000"
-"""Canonical hex form of the float32 `"-Infinity"` sentinel."""
+"""The bits of the `float32` that `"-Infinity"` names, as a hex string.
+
+The canonical spelling of a fill value with these bits is `"-Infinity"`, not this
+string.
+"""
 
 
 # float64: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 FLOAT64_DATA_TYPE_NAME: Final = "float64"
-"""The `data_type` value for the `float64` type."""
+"""The name of the `float64` data type."""
 
 Float64DataTypeName = Literal["float64"]
-"""Literal type of the `data_type` field for `float64`."""
+"""The `Literal` type of the name of the `float64` data type."""
 
 Float64SpecialFillValue = FloatSpecialFillValue
-"""Named non-finite fill values permitted by the spec for IEEE 754 floats.
+"""The names of the non-finite `float64` fill values.
 
-https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L63-L79
+An alias of `FloatSpecialFillValue`: `"NaN"`, `"Infinity"` or `"-Infinity"`.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L63-L79
 """
 
 HexFloat64 = NewType("HexFloat64", str)
-"""An 18-character hex string (`0x` + 16 hex digits) encoding the
-unsigned-integer representation of a float64."""
+"""A hex string that holds the bits of a `float64`.
+
+It is `0x` followed by 16 hex digits of either case, most significant first. The
+type is a `NewType` of `str`. `hex_float64` checks a string and returns it as this
+type.
+"""
 
 Float64FillValue = float | int | Float64SpecialFillValue | HexFloat64
-"""Permitted JSON shape of the `fill_value` field for `float64`.
+"""The JSON form of a `float64` fill value.
 
-Either a JSON number, one of the named non-finite sentinels (`"NaN"`,
-`"Infinity"`, `"-Infinity"`), or a `HexFloat64` (`0xYYYYYYYYYYYYYYYY`
-string encoding the unsigned-integer representation of the IEEE 754
-value).
+One of:
+
+- a JSON number
+- a name: `"NaN"`, `"Infinity"` or `"-Infinity"`
+- a `HexFloat64`, which holds the bits of the value
+
+A non-finite number, such as `float("nan")`, is a problem. Write it by name. The
+canonical spelling is a number for a finite value, and the name for an infinity or
+for the NaN that `"NaN"` names. Any other NaN is spelled as the hex string.
 """
 
 CANONICAL_NAN_HEX_FLOAT64: Final = "0x7ff8000000000000"
-"""Canonical hex form of the float64 NaN sentinel `"NaN"`.
+"""The bits of the `float64` that `"NaN"` names, as a hex string.
 
-Per spec (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L72-L74) the named `"NaN"` sentinel denotes the float with sign=0, the
-most significant mantissa bit set, and all other mantissa bits zero
-(the IEEE 754 default quiet NaN). Other NaN bit patterns must be
-encoded with the explicit hex-string form.
+`"NaN"` names the NaN with sign bit 0, the most significant mantissa bit set and
+every other mantissa bit zero (the IEEE 754 default quiet NaN). Any other NaN must be
+written as a hex string. The canonical spelling of a fill value with these bits is
+`"NaN"`, not this string.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L72-L74
 """
 
 CANONICAL_POSITIVE_INFINITY_HEX_FLOAT64: Final = "0x7ff0000000000000"
-"""Canonical hex form of the float64 `"Infinity"` sentinel."""
+"""The bits of the `float64` that `"Infinity"` names, as a hex string.
+
+The canonical spelling of a fill value with these bits is `"Infinity"`, not this
+string.
+"""
 
 CANONICAL_NEGATIVE_INFINITY_HEX_FLOAT64: Final = "0xfff0000000000000"
-"""Canonical hex form of the float64 `"-Infinity"` sentinel."""
+"""The bits of the `float64` that `"-Infinity"` names, as a hex string.
+
+The canonical spelling of a fill value with these bits is `"-Infinity"`, not this
+string.
+"""
 
 
 # complex64: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 COMPLEX64_DATA_TYPE_NAME: Final = "complex64"
-"""The `data_type` value for the `complex64` type."""
+"""The name of the `complex64` data type."""
 
 Complex64DataTypeName = Literal["complex64"]
-"""Literal type of the `data_type` field for `complex64`."""
+"""The `Literal` type of the name of the `complex64` data type."""
 
 Complex64Component = Float32FillValue
-"""One real or imaginary component of a `complex64` fill value.
+"""The real or the imaginary component of a `complex64` fill value.
 
-Same shape as a `float32` fill value: a JSON number, a named sentinel,
-or a `HexFloat32` string.
+It has the JSON form of a `float32` fill value, `Float32FillValue`.
 """
 
 Complex64FillValue = tuple[Complex64Component, Complex64Component]
-"""Permitted JSON shape of the `fill_value` field for `complex64`.
+"""The JSON form of a `complex64` fill value.
 
-A two-element JSON array `[real, imag]` where each component is a
-`Complex64Component`.
+A JSON array of two `Complex64Component` values, `[real, imag]`.
 """
 
 
 # complex128: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 COMPLEX128_DATA_TYPE_NAME: Final = "complex128"
-"""The `data_type` value for the `complex128` type."""
+"""The name of the `complex128` data type."""
 
 Complex128DataTypeName = Literal["complex128"]
-"""Literal type of the `data_type` field for `complex128`."""
+"""The `Literal` type of the name of the `complex128` data type."""
 
 Complex128Component = Float64FillValue
-"""One real or imaginary component of a `complex128` fill value.
+"""The real or the imaginary component of a `complex128` fill value.
 
-Same shape as a `float64` fill value: a JSON number, a named sentinel,
-or a `HexFloat64` string.
+It has the JSON form of a `float64` fill value, `Float64FillValue`.
 """
 
 Complex128FillValue = tuple[Complex128Component, Complex128Component]
-"""Permitted JSON shape of the `fill_value` field for `complex128`.
+"""The JSON form of a `complex128` fill value.
 
-A two-element JSON array `[real, imag]` where each component is a
-`Complex128Component`.
+A JSON array of two `Complex128Component` values, `[real, imag]`.
 """
 
 
 # raw: https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 
 RawBytesDataTypeName = NewType("RawBytesDataTypeName", str)
-"""A spec-conformant `r<N>` raw-bytes name (e.g. `"r8"`, `"r16"`).
+"""The name of a raw bits data type, `r<N>`, such as `"r8"` or `"r16"`.
 
-"raw bits, variable size given by *, limited to be a multiple of 8":
-  https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L46-L47
+`N` is the size in bits, a positive multiple of 8. The spec describes the data type as
+"raw bits, variable size given by *, limited to be a multiple of 8". The type is a
+`NewType` of `str`. `raw_bytes_dtype_name` checks a string and returns it as this
+type.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L46-L47
 """
 
 RawBytesFillValue = tuple[ByteValue, ...]
-"""Permitted JSON shape of the `fill_value` field for `r<N>`.
+"""The JSON form of an `r<N>` fill value.
 
-A JSON array of N/8 integers in `[0, 255]` (one per byte).
+A JSON array of `N / 8` integers in `[0, 255]`, one per byte.
 """
 
 
 class RawBytesConfiguration(TypedDict, closed=True):
-    """The configuration that a raw-bytes name carries: its size in bits, such as `{"bits": 16}` for `r16`.
+    """The size that a raw bits name carries, such as `{"bits": 16}` for `r16`.
 
-    A document writes the name, never this object. The definition of `r*`
-    reads a name into this object, and the simplest spelling writes it
-    back as the name.
+    A document writes the name, never this object. The definition of `r*` reads a name
+    into this object. The simplest spelling writes it back as the name.
     """
 
     bits: Annotated[int, Gt(0), MultipleOf(8)]
     """The size in bits that the name writes, `16` for `r16`.
 
-    A positive multiple of 8: "raw bits, variable size given by *, limited
-    to be a multiple of 8". Zero bits is not a valid type.
+    A positive multiple of 8. The spec describes the data type as "raw bits, variable
+    size given by *, limited to be a multiple of 8". Zero bits is not a valid size.
     """
 
 
 # bytes: https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/bytes/README.md
 
 BYTES_DATA_TYPE_NAME: Final = "bytes"
-"""The `data_type` value for the variable-length `bytes` type."""
+"""The name of the `bytes` data type, for byte strings of variable length."""
 
 BytesDataTypeName = Literal["bytes"]
-"""Literal type of the `data_type` field for `bytes`."""
+"""The `Literal` type of the name of the `bytes` data type."""
 
 BytesFillValue = tuple[ByteValue, ...] | Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for `bytes`.
+"""The JSON form of a `bytes` fill value.
 
-Either a JSON array of integers in `[0, 255]` (one per byte), or a
-`Base64Bytes` string encoding the byte sequence.
+Either a JSON array of integers in `[0, 255]`, one per byte, or a `Base64Bytes`
+string. The spec defines both forms. The canonical spelling is the string.
 """
 
 
 # string: https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/string/README.md
 
 STRING_DATA_TYPE_NAME: Final = "string"
-"""The `data_type` value for the `string` type."""
+"""The name of the `string` data type."""
 
 StringDataTypeName = Literal["string"]
-"""Literal type of the `data_type` field for `string`."""
+"""The `Literal` type of the name of the `string` data type."""
 
 StringFillValue = str
-"""Permitted JSON shape of the `fill_value` field for `string`: a JSON unicode string."""
+"""The JSON form of a `string` fill value, a JSON string."""
 
 
 # variable_length_bytes: https://github.com/zarr-developers/zarr-python/blob/a2f2415c86f7d35212ae8c0d5dc5e4a22a6c6191/src/zarr/core/dtype/npy/bytes.py#L1141-L1143
 
 VARIABLE_LENGTH_BYTES_DATA_TYPE_NAME: Final = "variable_length_bytes"
-"""The `data_type` value for the `variable_length_bytes` type."""
+"""The name of zarr-python's `variable_length_bytes` data type.
+
+No specification registers this name. zarr-extensions registers the same values as
+`bytes`.
+"""
 
 VariableLengthBytesDataTypeName = Literal["variable_length_bytes"]
-"""Literal type of the `data_type` field for `variable_length_bytes`."""
+"""The `Literal` type of the name of zarr-python's `variable_length_bytes` data type."""
 
-VariableLengthBytesFillValue = Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for `variable_length_bytes`: a `Base64Bytes` string, which is what zarr-python writes and reads."""
+VariableLengthBytesFillValue = tuple[ByteValue, ...] | Base64Bytes
+"""The JSON form of a fill value of zarr-python's `variable_length_bytes`.
+
+Either a `Base64Bytes` string, or a JSON array of integers in `[0, 255]`, one per
+byte. These are the forms of `BytesFillValue`. zarr-python reads both and writes the
+string. The canonical spelling is the string.
+"""
 
 
 # fixed_length_utf32: https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md
 
 FIXED_LENGTH_UTF32_DATA_TYPE_NAME: Final = "fixed_length_utf32"
-"""The `name` field value of the `fixed_length_utf32` data type."""
+"""The name of the `fixed_length_utf32` data type."""
 
 FixedLengthUtf32DataTypeName = Literal["fixed_length_utf32"]
-"""Literal type of the `name` field of the `fixed_length_utf32` data type."""
+"""The `Literal` type of the name of the `fixed_length_utf32` data type."""
 
 
 class FixedLengthUtf32Configuration(TypedDict, closed=True):
-    """Configuration for the `fixed_length_utf32` data type."""
+    """The size of every value of a `fixed_length_utf32` data type."""
 
     length_bytes: ReadOnly[Annotated[int, Gt(0), MultipleOf(4)]]
-    """The size in bytes of every value: a "positive integer, multiple of `4`", since each code point takes 4 bytes.
+    """The size in bytes of every value, a positive multiple of 4.
 
-    https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L41
+    Each code point takes 4 bytes. The spec requires a "positive integer, multiple of
+    `4`".
+
+    See https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/data-types/fixed_length_utf32/README.md?plain=1#L41
     """
 
 
 class FixedLengthUtf32(TypedDict, closed=True):
-    """`fixed_length_utf32` data type metadata."""
+    """The object form of a `fixed_length_utf32` data type declaration."""
 
     name: FixedLengthUtf32DataTypeName
     """The data type's name, `"fixed_length_utf32"`."""
@@ -435,30 +523,37 @@ class FixedLengthUtf32(TypedDict, closed=True):
 
 
 FixedLengthUtf32FillValue = str
-"""Permitted JSON shape of the `fill_value` field for `fixed_length_utf32`: a JSON string of at most `length_bytes / 4` code points."""
+"""The JSON form of a `fixed_length_utf32` fill value.
+
+A JSON string of at most `length_bytes / 4` code points. Trailing `U+0000` code points
+count toward the limit. The canonical spelling drops them.
+"""
 
 
 # null_terminated_bytes: https://github.com/zarr-developers/zarr-python/blob/a2f2415c86f7d35212ae8c0d5dc5e4a22a6c6191/src/zarr/core/dtype/npy/bytes.py#L385-L390
 
 NULL_TERMINATED_BYTES_DATA_TYPE_NAME: Final = "null_terminated_bytes"
-"""The `name` field value of the `null_terminated_bytes` data type."""
+"""The name of zarr-python's `null_terminated_bytes` data type.
+
+No specification registers this name.
+"""
 
 NullTerminatedBytesDataTypeName = Literal["null_terminated_bytes"]
-"""Literal type of the `name` field of the `null_terminated_bytes` data type."""
+"""The `Literal` type of the name of zarr-python's `null_terminated_bytes` data type."""
 
 
 class NullTerminatedBytesConfiguration(TypedDict, closed=True):
-    """Configuration for the `null_terminated_bytes` data type."""
+    """The size of every value of zarr-python's `null_terminated_bytes` data type."""
 
     length_bytes: ReadOnly[Annotated[int, Ge(1)]]
     """The size in bytes of every value, at least 1.
 
-    zarr-python refuses a length below 1, since such a type holds no data.
+    zarr-python refuses a length below 1.
     """
 
 
 class NullTerminatedBytes(TypedDict, closed=True):
-    """`null_terminated_bytes` data type metadata."""
+    """The object form of zarr-python's `null_terminated_bytes` data type declaration."""
 
     name: NullTerminatedBytesDataTypeName
     """The data type's name, `"null_terminated_bytes"`."""
@@ -473,30 +568,37 @@ class NullTerminatedBytes(TypedDict, closed=True):
 
 
 NullTerminatedBytesFillValue = Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for `null_terminated_bytes`: the bytes, without their trailing null bytes, as a `Base64Bytes` string."""
+"""The JSON form of a fill value of zarr-python's `null_terminated_bytes`.
+
+A `Base64Bytes` string of at most `length_bytes` bytes, not counting trailing null
+bytes. The canonical spelling drops the trailing null bytes.
+"""
 
 
 # zarr_python_raw_bytes: https://github.com/zarr-developers/zarr-python/blob/a2f2415c86f7d35212ae8c0d5dc5e4a22a6c6191/src/zarr/core/dtype/npy/bytes.py#L783-L785
 
 ZARR_PYTHON_RAW_BYTES_DATA_TYPE_NAME: Final = "raw_bytes"
-"""The `name` field value of zarr-python's `raw_bytes` data type."""
+"""The name of zarr-python's `raw_bytes` data type.
+
+No specification registers this name.
+"""
 
 ZarrPythonRawBytesDataTypeName = Literal["raw_bytes"]
-"""Literal type of the `name` field of zarr-python's `raw_bytes` data type."""
+"""The `Literal` type of the name of zarr-python's `raw_bytes` data type."""
 
 
 class ZarrPythonRawBytesConfiguration(TypedDict, closed=True):
-    """Configuration for zarr-python's `raw_bytes` data type."""
+    """The size of every value of zarr-python's `raw_bytes` data type."""
 
     length_bytes: ReadOnly[Annotated[int, Ge(1)]]
     """The size in bytes of every value, at least 1.
 
-    zarr-python refuses a length below 1, since such a type holds no data.
+    zarr-python refuses a length below 1.
     """
 
 
 class ZarrPythonRawBytes(TypedDict, closed=True):
-    """zarr-python's `raw_bytes` data type metadata."""
+    """The object form of zarr-python's `raw_bytes` data type declaration."""
 
     name: ZarrPythonRawBytesDataTypeName
     """The data type's name, `"raw_bytes"`."""
@@ -510,37 +612,40 @@ class ZarrPythonRawBytes(TypedDict, closed=True):
     """
 
 
-ZarrPythonRawBytesFillValue = Base64Bytes
-"""Permitted JSON shape of the `fill_value` field for zarr-python's `raw_bytes`: the bytes as a `Base64Bytes` string, which zarr-python writes `length_bytes` long."""
+ZarrPythonRawBytesFillValue = tuple[ByteValue, ...] | Base64Bytes
+"""The JSON form of a fill value of zarr-python's `raw_bytes`.
+
+Either a `Base64Bytes` string of at most `length_bytes` bytes, or a JSON array of
+exactly `length_bytes` integers in `[0, 255]`, one per byte. The canonical spelling is
+the string, padded with null bytes to `length_bytes`. zarr-python reads both forms and
+writes that string.
+"""
 
 
 # numpy_datetime64: https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.datetime64/README.md
 
 NUMPY_DATETIME64_DATA_TYPE_NAME: Final = "numpy.datetime64"
-"""The `name` field value of the `numpy.datetime64` data type."""
+"""The name of the `numpy.datetime64` data type."""
 
 NumpyDatetime64DataTypeName = Literal["numpy.datetime64"]
-"""Literal type of the `name` field of the `numpy.datetime64` data type."""
+"""The `Literal` type of the name of the `numpy.datetime64` data type."""
 
 
 class NumpyDatetime64Configuration(TypedDict, closed=True):
-    """Configuration for the `numpy.datetime64` data type."""
+    """The length of one tick of a `numpy.datetime64`, `scale_factor` units of `unit`."""
 
     unit: ReadOnly[NumpyTimeUnit]
-    """A string encoding a unit of time.
+    """The unit of time.
 
-    `"us"` and `"μs"` are equivalent spellings of microseconds; `"generic"`
-    means the unit is unspecified.
+    `"us"` and `"μs"` both mean microseconds. The canonical spelling is `"us"`.
+    `"generic"` means that the unit is unspecified.
     """
     scale_factor: ReadOnly[NumpyTimeScaleFactor]
-    """The multiplier relative to the unit.
-
-    An integer in `[1, 2147483647]`.
-    """
+    """The number of units in one tick, an integer in `[1, 2147483647]`."""
 
 
 class NumpyDatetime64(TypedDict, closed=True):
-    """`numpy.datetime64` data type metadata."""
+    """The object form of a `numpy.datetime64` data type declaration."""
 
     name: NumpyDatetime64DataTypeName
     """The data type's name, `"numpy.datetime64"`."""
@@ -555,40 +660,38 @@ class NumpyDatetime64(TypedDict, closed=True):
 
 
 NumpyDatetime64FillValue = NumpyTimeTicks | Literal["NaT"]
-"""Permitted JSON shape of the `fill_value` field for `numpy.datetime64`.
+"""The JSON form of a `numpy.datetime64` fill value.
 
-Either a JSON integer (count of `unit * scale_factor` since the epoch),
-or the string `"NaT"` (equivalent to the integer `-2**63`).
+Either a JSON integer or the string `"NaT"`. The integer is the count of ticks
+since the epoch. One tick is `scale_factor` units of `unit`. The integer `-2**63`
+means the same value as `"NaT"`. The canonical spelling of that value is `"NaT"`.
 """
 
 
 # numpy_timedelta64: https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/numpy.timedelta64/README.md
 
 NUMPY_TIMEDELTA64_DATA_TYPE_NAME: Final = "numpy.timedelta64"
-"""The `name` field value of the `numpy.timedelta64` data type."""
+"""The name of the `numpy.timedelta64` data type."""
 
 NumpyTimedelta64DataTypeName = Literal["numpy.timedelta64"]
-"""Literal type of the `name` field of the `numpy.timedelta64` data type."""
+"""The `Literal` type of the name of the `numpy.timedelta64` data type."""
 
 
 class NumpyTimedelta64Configuration(TypedDict, closed=True):
-    """Configuration for the `numpy.timedelta64` data type."""
+    """The length of one tick of a `numpy.timedelta64`, `scale_factor` units of `unit`."""
 
     unit: ReadOnly[NumpyTimeUnit]
-    """A string encoding a unit of time.
+    """The unit of time.
 
-    `"us"` and `"μs"` are equivalent spellings of microseconds; `"generic"`
-    means the unit is unspecified.
+    `"us"` and `"μs"` both mean microseconds. The canonical spelling is `"us"`.
+    `"generic"` means that the unit is unspecified.
     """
     scale_factor: ReadOnly[NumpyTimeScaleFactor]
-    """The multiplier relative to the unit.
-
-    An integer in `[1, 2147483647]`.
-    """
+    """The number of units in one tick, an integer in `[1, 2147483647]`."""
 
 
 class NumpyTimedelta64(TypedDict, closed=True):
-    """`numpy.timedelta64` data type metadata."""
+    """The object form of a `numpy.timedelta64` data type declaration."""
 
     name: NumpyTimedelta64DataTypeName
     """The data type's name, `"numpy.timedelta64"`."""
@@ -603,48 +706,49 @@ class NumpyTimedelta64(TypedDict, closed=True):
 
 
 NumpyTimedelta64FillValue = NumpyTimeTicks | Literal["NaT"]
-"""Permitted JSON shape of the `fill_value` field for `numpy.timedelta64`.
+"""The JSON form of a `numpy.timedelta64` fill value.
 
-Either a JSON integer (a count of `unit * scale_factor`), or the string
-`"NaT"` (equivalent to the integer `-2**63`).
+Either a JSON integer or the string `"NaT"`. The integer is a count of ticks.
+One tick is `scale_factor` units of `unit`. The integer `-2**63` means the same value
+as `"NaT"`. The canonical spelling of that value is `"NaT"`.
 """
 
 
 # struct: https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902f6d3de3eaef0e0febae6/data-types/struct/README.md
 
 STRUCT_DATA_TYPE_NAME: Final = "struct"
-"""The `name` field value of the `struct` data type."""
+"""The name of the `struct` data type."""
 
 StructDataTypeName = Literal["struct"]
-"""Literal type of the `name` field of the `struct` data type."""
+"""The `Literal` type of the name of the `struct` data type."""
 
 
 class StructField(TypedDict, closed=True):
-    """A single field entry inside a structured dtype."""
+    """One field of a `struct` data type, with its name and its data type."""
 
     name: ReadOnly[Annotated[str, MinLen(1)]]
-    """The field name: non-empty, and unique within the struct."""
+    """The field's name, non-empty and unique within the struct."""
     data_type: ReadOnly[ZarrV3DataTypeDeclaration]
-    """The field's data type.
+    """The field's data type, as a declaration.
 
-    Recursive: may be a bare-string primitive or a named-config envelope
-    including another `struct`.
+    The declaration is a bare name or an object, and may be another `struct`. Its
+    values must have a fixed size. A data type whose values vary in size, such as
+    `string`, is a problem.
     """
 
 
 class StructConfiguration(TypedDict, closed=True):
-    """Configuration for the `struct` data type."""
+    """The fields of a `struct` data type, in order."""
 
     fields: ReadOnly[Annotated[tuple[StructField, ...], MinLen(1)]]
     """The record's fields, in the order they are encoded.
 
-    At least one. The order is significant: it is the order in which the
-    `bytes` codec packs the fields' values.
+    At least one. The `bytes` codec packs the fields' values in this order.
     """
 
 
 class Struct(TypedDict, closed=True):
-    """`struct` data type metadata."""
+    """The object form of a `struct` data type declaration."""
 
     name: StructDataTypeName
     """The data type's name, `"struct"`."""
@@ -659,10 +763,11 @@ class Struct(TypedDict, closed=True):
 
 
 StructFillValue = Mapping[str, JSONValue]
-"""Permitted JSON shape of the `fill_value` field for `struct`.
+"""The JSON form of a `struct` fill value.
 
-A JSON object mapping each field name to that field's fill value. Field
-fill values are themselves shaped per the field's `data_type`, recursively.
+A JSON object with one member for each field, and no other member. Each member holds,
+under the field's name, the field's fill value in the JSON form of the field's data
+type.
 """
 
 

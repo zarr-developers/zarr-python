@@ -553,12 +553,12 @@ def chunks_param_from_rectilinear(
 ) -> list[int | list[int]]:
     """Convert rectilinear chunk grid metadata into a `chunks=` argument.
 
-    Explicit edge tuples become lists. Bare ints — the spec's step-size
+    Explicit edges become lists. Bare ints — the spec's step-size
     shorthand meaning "repeat to cover the axis" — pass through unchanged;
     wrapping one in a single-element list would instead declare exactly one
     chunk, which fails normalization whenever the axis needs more than one.
     """
-    return [list(dim) if isinstance(dim, tuple) else dim for dim in meta.chunk_shapes]
+    return [dim if isinstance(dim, int) else list(dim.expand()) for dim in meta.chunk_shapes]
 
 
 # The most chunks a drawn rectilinear grid declares along one axis, and over
@@ -723,8 +723,10 @@ def rectilinear_chunk_shape_declarations(
     (canonically, or with arbitrary grouping). Edge lists may sum beyond the
     extent.
 
-    Returns `(declaration, chunk_shapes)`: the JSON value to store, and the
-    `chunk_shapes` that parsing it must produce.
+    Returns `(declaration, chunk_shapes)`: the JSON value to store, and what
+    parsing it must produce, with explicit edges written one per chunk.
+    `RectilinearChunkGridMetadata(chunk_shapes=chunk_shapes)` equals the parsed
+    metadata; its `chunk_shapes` attribute holds the same edges run-length encoded.
     """
     chunk_shapes = _rectilinear_chunk_shapes(draw, shape)
     declaration: list[RectilinearDimSpecJSON] = [
@@ -1001,7 +1003,8 @@ def block_indices(
     ``Array.blocks`` addresses (the shard grid when sharding is used). For
     example ``(3, 3, 3, 1)`` for a length-10 axis with a regular chunk size of 3,
     or the explicit edges of a rectilinear axis; ``nchunks`` for an axis is
-    ``len(chunk_sizes[axis])``.
+    ``len(chunk_sizes[axis])``. Zero-length axes (``()``, zero chunks) are not
+    supported, since they have no block to select.
 
     The array-space translation uses the cumulative sum of those sizes, matching
     ``BlockIndexer``'s use of ``dim_grid.chunk_offset``. Because the sizes are

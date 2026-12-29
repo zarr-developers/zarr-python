@@ -1,5 +1,4 @@
-"""
-Blosc codec types.
+"""Types and definition of the `blosc` codec.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/codecs/blosc/index.html
 """
@@ -27,11 +26,9 @@ from zarr_metadata.v3._types.codec import (
 def _rules(configuration: BloscCodecConfiguration, nested: Nested) -> Iterator[ValidationProblem]:
     """Check `typesize` against `shuffle`.
 
-    For `noshuffle`, the spec says of `typesize` that "the value is
-    ignored", and the canonical form drops it. For either other shuffle,
-    `typesize` is required and must be positive. The type cannot express
-    whether `typesize` is required, so it does not express the bound
-    either. These rules check both.
+    For `noshuffle`, the spec says of `typesize` that "the value is ignored", and
+    nothing is checked. For either other shuffle, `typesize` is required and must be
+    at least 1. The configuration type expresses neither requirement.
     """
     shuffle = configuration["shuffle"]
     if shuffle != BLOSC_NO_SHUFFLE:
@@ -50,10 +47,10 @@ def _rules(configuration: BloscCodecConfiguration, nested: Nested) -> Iterator[V
 
 
 def _canonical(configuration: BloscCodecConfiguration) -> BloscCodecConfiguration:
-    """Remove `typesize` when `shuffle` is `noshuffle`, because it has no meaning there.
+    """Remove `typesize` when `shuffle` is `noshuffle`.
 
-    The spec says of that case that "the value is ignored", so two
-    configurations that differ only in `typesize` describe the same codec.
+    The spec says of that case that "the value is ignored". Two configurations that
+    differ only in `typesize` then describe the same codec.
     """
     if configuration["shuffle"] != BLOSC_NO_SHUFFLE or "typesize" not in configuration:
         return configuration
@@ -69,7 +66,12 @@ BLOSC_CODEC: Final = BytesBytesCodecDefinition(
     rules=_rules,
     canonical=_canonical,
 )
-"""The `blosc` codec."""
+"""The definition of the `blosc` codec, a bytes -> bytes codec of dynamic size.
+
+`typesize` is required and must be at least 1, unless `shuffle` is `"noshuffle"`.
+For `"noshuffle"` the spec says of `typesize` that "the value is ignored", and
+canonical form omits it.
+"""
 
 
 __all__ = [

@@ -34,14 +34,14 @@ PRIVATE = ZarrV2Context(data_types=[FLOAT_DATA_TYPE_V2], codecs=[ZLIB_CODEC_V2])
 @pytest.mark.parametrize(
     ("changes", "context", "dtype", "compressor", "filters", "locs"),
     [
-        ({}, None, AcceptedDeclaration, None, None, [("dtype",)]),
+        ({}, CORE_V2_CONTEXT, AcceptedDeclaration, None, None, [("dtype",)]),
         (
             {
                 "dtype": "<f4",
                 "compressor": {"id": "zlib", "level": 1},
                 "filters": [{"id": "delta", "dtype": "<f4"}],
             },
-            None,
+            CORE_V2_CONTEXT,
             AcceptedDeclaration,
             AcceptedDeclaration,
             (AcceptedDeclaration,),
@@ -49,7 +49,7 @@ PRIVATE = ZarrV2Context(data_types=[FLOAT_DATA_TYPE_V2], codecs=[ZLIB_CODEC_V2])
         ),
         (
             {"dtype": "<e2", "compressor": {"id": "x"}},
-            None,
+            CORE_V2_CONTEXT,
             UnclaimedDeclaration,
             UnclaimedDeclaration,
             None,
@@ -58,7 +58,7 @@ PRIVATE = ZarrV2Context(data_types=[FLOAT_DATA_TYPE_V2], codecs=[ZLIB_CODEC_V2])
         ({"dtype": "|u1"}, PRIVATE, UnclaimedDeclaration, None, None, [("dtype",)]),
         (
             {"dtype": [["a", "<f4"]], "filters": [], "fill_value": None},
-            None,
+            CORE_V2_CONTEXT,
             AcceptedDeclaration,
             None,
             (),
@@ -69,7 +69,7 @@ PRIVATE = ZarrV2Context(data_types=[FLOAT_DATA_TYPE_V2], codecs=[ZLIB_CODEC_V2])
 )
 def test_a_reading_holds_each_declaration_as_the_scope_read_it(
     changes: dict[str, Any],
-    context: ZarrV2Context | None,
+    context: ZarrV2Context,
     dtype: type,
     compressor: object,
     filters: object,

@@ -1,5 +1,6 @@
 import inspect
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 from unittest import mock
@@ -68,6 +69,7 @@ def test_config_defaults_set() -> None:
                     "path": "zarr.core.codec_pipeline.BatchedCodecPipeline",
                     "batch_size": 1,
                     "max_workers": None,
+                    "max_decompressed_nbytes": None,
                 },
                 "codecs": {
                     "blosc": "zarr.codecs.blosc.BloscCodec",
@@ -481,6 +483,8 @@ def test_deprecated_config(key: str) -> None:
     data type category
     """
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=re.escape(f"Configuration value {key!r} has been removed")
+    ):
         with zarr.config.set({key: "foo"}):
             pass

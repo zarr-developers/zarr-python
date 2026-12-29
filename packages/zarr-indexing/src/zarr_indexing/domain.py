@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from zarr_indexing._labels import canonical_labels, merge_labels
 from zarr_indexing.errors import BoundsCheckError
 
 if TYPE_CHECKING:
@@ -53,7 +54,15 @@ class IndexDomain:
     """Each dimension's upper bound, excluded: valid coordinates end at `exclusive_max - 1`."""
 
     labels: tuple[str, ...] | None = None
-    """Optional per-dimension names; carried through the wire format, never consulted by indexing."""
+    """Optional per-dimension names; `""` marks an unlabeled dimension.
+
+    Construction stores a `None` entry as `""`, and labels that name no dimension
+    at all as `None`. Indexing carries a kept dimension's label to the result, and
+    an `IndexDomain` key on a `LazyArray` matches dimensions by label. Labels may
+    repeat, as Zarr dimension names may; only looking a repeated label up is an
+    error.
+    """
+
     # Lazily-memoized shape. Excluded from init/repr/eq/hash: it is derived
     # state, not part of the domain's identity. The domain is frozen, so the
     # value is computed at most once (see `shape`). `None` is the unset
@@ -72,24 +81,23 @@ class IndexDomain:
                     f"inclusive_min must be <= exclusive_max for all dimensions. "
                     f"Dimension {i}: {lo} > {hi}"
                 )
-        if self.labels is not None and len(self.labels) != len(self.inclusive_min):
-            raise ValueError(
-                f"labels must have the same length as dimensions. "
-                f"Got {len(self.labels)} labels for {len(self.inclusive_min)} dimensions."
-            )
+        object.__setattr__(self, "labels", canonical_labels(self.labels, len(self.inclusive_min)))
 
     @classmethod
     def _unchecked(
-        cls, inclusive_min: tuple[int, ...], exclusive_max: tuple[int, ...]
+        cls,
+        inclusive_min: tuple[int, ...],
+        exclusive_max: tuple[int, ...],
+        labels: tuple[str, ...] | None = None,
     ) -> IndexDomain:
-        """Build an unlabeled domain from validated bounds.
+        """Build a domain from validated bounds and canonical labels.
 
         Skip __post_init__; internal callers must ensure equal bound lengths
         and inclusive_min <= exclusive_max in every dimension."""
         domain = object.__new__(cls)
         object.__setattr__(domain, "inclusive_min", inclusive_min)
         object.__setattr__(domain, "exclusive_max", exclusive_max)
-        object.__setattr__(domain, "labels", None)
+        object.__setattr__(domain, "labels", labels)
         object.__setattr__(domain, "_shape", None)
         return domain
 
@@ -142,6 +150,7 @@ class IndexDomain:
         Empty domains are still checked by their bounds: an empty `other`
         located outside this domain returns `False`, unlike empty-set
         containment. A rank mismatch returns `False` rather than raising.
+        Dimensions are compared by position and labels are ignored.
         """
         if other.ndim != self.ndim:
             return False
@@ -159,15 +168,20 @@ class IndexDomain:
     def intersect(self, other: IndexDomain) -> IndexDomain | None:
         """Return the overlap of this domain with `other`, or `None` if they are disjoint.
 
+        Dimensions are compared by position. A dimension labeled in only one of
+        the domains keeps that label.
+
         Raises
         ------
         ValueError
-            If the two domains have different ranks.
+            If the two domains have different ranks, or different labels for the
+            same dimension.
         """
         if other.ndim != self.ndim:
             raise ValueError(
                 f"Cannot intersect domains with different ranks: {self.ndim} vs {other.ndim}"
             )
+        labels = merge_labels(self.labels, other.labels)
         new_min = tuple(
             max(a, b) for a, b in zip(self.inclusive_min, other.inclusive_min, strict=True)
         )
@@ -176,7 +190,7 @@ class IndexDomain:
         )
         if any(lo >= hi for lo, hi in zip(new_min, new_max, strict=True)):
             return None
-        return IndexDomain(inclusive_min=new_min, exclusive_max=new_max)
+        return IndexDomain(inclusive_min=new_min, exclusive_max=new_max, labels=labels)
 
     def translate(self, offset: tuple[int, ...]) -> IndexDomain:
         """Return this domain shifted by `offset` per dimension; the shape is unchanged.
@@ -195,7 +209,7 @@ class IndexDomain:
             )
         new_min = tuple(lo + off for lo, off in zip(self.inclusive_min, offset, strict=True))
         new_max = tuple(hi + off for hi, off in zip(self.exclusive_max, offset, strict=True))
-        return IndexDomain(inclusive_min=new_min, exclusive_max=new_max)
+        return IndexDomain(inclusive_min=new_min, exclusive_max=new_max, labels=self.labels)
 
     def narrow(self, selection: Any) -> IndexDomain:
         """Apply a basic selection and return a narrowed domain.
@@ -250,6 +264,7 @@ class IndexDomain:
         return IndexDomain(
             inclusive_min=tuple(new_inclusive_min),
             exclusive_max=tuple(new_exclusive_max),
+            labels=self.labels,
         )
 
     # -- serialization ------------------------------------------------------
@@ -290,7 +305,7 @@ class IndexDomain:
         >>> IndexDomain.from_json(domain.to_json()) == domain
         True
         """
-        from zarr_indexing._wire import lower_bound, lower_labels
+        from zarr_indexing._wire import lower_bound
         from zarr_indexing.messages import NdselError, normalize_ndsel
 
         # The annotation says what a well-formed caller passes; this is a parser
@@ -308,7 +323,7 @@ class IndexDomain:
                 lower_bound(b, f"input_exclusive_max[{i}]")
                 for i, b in enumerate(body["input_exclusive_max"])
             ),
-            labels=lower_labels(body["input_labels"]),
+            labels=tuple(body["input_labels"]),
         )
 
 

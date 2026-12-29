@@ -220,14 +220,17 @@ async def test_make_store_path_store_path(
     assert store_path.read_only == ro
 
 
-@pytest.mark.parametrize("modes", [(True, "w"), (False, "x")])
+@pytest.mark.parametrize(
+    ("modes", "message"),
+    [((True, "w"), "Store is read-only but mode is 'w'"), ((False, "x"), "Invalid mode: x")],
+)
 async def test_store_path_invalid_mode_raises(
-    tmp_path: Path, modes: tuple[bool, Literal["w", "x"]]
+    tmp_path: Path, modes: tuple[bool, Literal["w", "x"]], message: str
 ) -> None:
     """
     Test that ValueErrors are raise for invalid mode.
     """
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         await StorePath.open(LocalStore(str(tmp_path), read_only=modes[0]), path="", mode=modes[1])  # type: ignore[arg-type]
 
 

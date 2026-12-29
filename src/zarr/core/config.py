@@ -121,6 +121,10 @@ config = Config(
                 "batch_size": 1,
                 # Only read by FusedCodecPipeline (BatchedCodecPipeline ignores it).
                 "max_workers": None,
+                # The most bytes that a compressor may decompress a chunk to, or None to
+                # limit it only where the metadata of the array says how large a chunk is.
+                # See zarr.core.decode_limit.
+                "max_decompressed_nbytes": None,
             },
             "codecs": {
                 "blosc": "zarr.codecs.blosc.BloscCodec",

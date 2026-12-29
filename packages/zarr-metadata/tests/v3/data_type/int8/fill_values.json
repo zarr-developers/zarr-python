@@ -1,6 +1,6 @@
 {
-  "zero": 0,
-  "min": -128,
-  "max": 127,
-  "negative": -1
+  "zero": {"data_type": "int8", "fill_value": 0},
+  "min": {"data_type": "int8", "fill_value": -128},
+  "max": {"data_type": "int8", "fill_value": 127},
+  "negative": {"data_type": "int8", "fill_value": -1}
 }
