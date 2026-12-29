@@ -596,6 +596,13 @@ def test_open_s3map_raises(endpoint_url: str) -> None:
         zarr.open(store=mapper, storage_options={"anon": True}, mode="w", shape=(3, 3))
 
 
+class _QuietHTTPHandler(http.server.SimpleHTTPRequestHandler):
+    """Serve a directory over HTTP without logging each request."""
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
 async def test_list_dir_http_yields_only_children(tmp_path: pathlib.Path) -> None:
     """list_dir over HTTP yields each direct child once, by bare name.
 
@@ -628,11 +635,7 @@ async def test_list_dir_http_yields_only_children(tmp_path: pathlib.Path) -> Non
         + "</body></html>"
     )
 
-    class QuietHandler(http.server.SimpleHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:
-            pass
-
-    handler = functools.partial(QuietHandler, directory=str(tmp_path))
+    handler = functools.partial(_QuietHTTPHandler, directory=str(tmp_path))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         store = FsspecStore.from_url(f"http://127.0.0.1:{server.server_port}/group")
