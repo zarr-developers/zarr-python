@@ -105,7 +105,9 @@ domain `[10, 20)` and `a[10:20][2:5]` has domain `[12, 15)`, while `a[10:20][0]`
 still names the first element because positional keys are normalized against
 the domain's origin. The literal frame is reachable through `view.transform`,
 and directly through the two literal keys: an `IndexDomain` restricts the view
-to those coordinates, and an `IndexTransform` composes onto it. A reversed view
+to those coordinates, and an `IndexTransform` composes onto it. Dimensions with
+labels, read by `from_zarr` or given by `with_dim_names`, match a labeled
+`IndexDomain` key by name, and `select_by_name` takes a region by name. A reversed view
 carries a negative origin, as in TensorStore, because a reversing map traverses
 the source frame backwards. The current main Zarr `Array` does not expose this
 wrapper as an `Array.lazy` attribute; use `LazyArray(array)` explicitly.
@@ -154,10 +156,12 @@ import math
 import operator
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, SupportsIndex, cast
 
 import numpy as np
 
+from zarr_indexing._labels import Labels, match_dimensions
+from zarr_indexing._selector import is_bool_scalar
 from zarr_indexing.boundary import (
     SelectionMode,
     normalize_positional_selection,
@@ -182,7 +186,9 @@ from zarr_indexing.transform import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Mapping
+
+    import numpy.typing as npt
 
     SelectFn = Callable[[Any, SelectionMode], "LazyArray"]
 
@@ -213,13 +219,16 @@ class ArrayLike(Protocol):
     def shape(self) -> tuple[int, ...]: ...
     @property
     def dtype(self) -> Any: ...
-    def __getitem__(self, key: Any) -> Any: ...
+    # Positional-only, because sources name this parameter differently: Zarr's
+    # arrays call it `selection`.
+    def __getitem__(self, key: Any, /) -> Any: ...
 
 
-# NumPy's dtype-specialized ``__getitem__`` overloads do not structurally match
-# the deliberately broad protocol above under strict type checking.  Accept an
-# ndarray explicitly so users do not have to erase its type with ``cast(Any, …)``.
-_WrappedArray = ArrayLike | np.ndarray[Any, Any]
+class ZarrArrayLike(ArrayLike, Protocol):
+    """The surface `LazyArray.from_zarr` needs from a Zarr array."""
+
+    @property
+    def metadata(self) -> Any: ...
 
 
 # --------------------------------------------------------------------------- #
@@ -503,7 +512,11 @@ class Partition:
         parent view's; a part placed by index arrays has a fresh zero-origin
         domain, and `out_selection` is the placement in both cases. The view
         retains the source grid and reader and can be read or indexed like any
-        other view. Named `view` rather than
+        other view. A part dimension has the label of the parent dimension it
+        is a subset of, and no label when it flattens several. A part
+        placed by index arrays has its own coordinates and can order its dimensions
+        differently, so an `IndexDomain` key for the parent view need not select the
+        same cells on it. Named `view` rather than
         `array` because `LazyArray.array` is the opposite thing — the raw
         wrapped source — and the two sat next to each other meaning inverses.
     out_selection
@@ -605,7 +618,8 @@ class LazyArray:
         with basic (integer/slice) indexing; `__setitem__` is not required, so
         a read-only source wraps as well as a writable one. Its partitioning,
         if it advertises one, is discovered here; use `with_parts` to choose
-        a different one.
+        a different one. Its dimensions start unnamed; use `from_zarr` to read
+        the names a Zarr array stores, or `with_dim_names` to give names.
         This conservative constructor selects `basic_reader`; use `from_numpy`
         for a NumPy array or `with_reader` to select another backend adapter.
 
@@ -623,7 +637,7 @@ class LazyArray:
 
     __slots__ = ("_array", "_part_owner", "_parts", "_reader", "_transform")
 
-    def __init__(self, array: _WrappedArray) -> None:
+    def __init__(self, array: ArrayLike) -> None:
         """Wrap `array` without reading it; parameters are documented on the class.
 
         Reject `numpy.matrix`, normalize the shape, and inspect partition metadata.
@@ -657,9 +671,20 @@ class LazyArray:
         return cls(array).with_reader(numpy_reader)
 
     @classmethod
+    def from_zarr(cls, array: ZarrArrayLike) -> LazyArray:
+        """Wrap a Zarr array and name its dimensions as the array does.
+
+        The names are `array.metadata.dimension_names`, which Zarr v3 metadata may
+        store. Zarr v2 metadata stores none, so a v2 array's view is unnamed until
+        `with_dim_names` names it. `array` must have the `metadata` attribute that
+        Zarr-Python 3 arrays have. This package does not import Zarr.
+        """
+        return cls(array).with_dim_names(getattr(array.metadata, "dimension_names", None))
+
+    @classmethod
     def _derive(
         cls,
-        array: _WrappedArray,
+        array: ArrayLike,
         transform: IndexTransform,
         parts: tuple[DimensionGrid, ...] | None,
         reader: Reader,
@@ -684,7 +709,7 @@ class LazyArray:
     # -- array-like surface -------------------------------------------------
 
     @property
-    def array(self) -> _WrappedArray:
+    def array(self) -> ArrayLike:
         """The wrapped array."""
         return self._array
 
@@ -714,6 +739,22 @@ class LazyArray:
         return self._transform.input_rank
 
     @property
+    def dim_names(self) -> tuple[str | None, ...] | None:
+        """The name of each dimension of this view, or `None` if none has a name.
+
+        In a tuple, `None` marks a dimension without a name. These are the labels of
+        `transform.domain`, spelled as `with_dim_names` accepts them. The attribute is
+        not called `dims` because some Xarray operations, such as `where`, broadcast an
+        object that has `dims` by name. To use the names in Xarray, pass them with
+        `xarray.DataArray(view, dims=view.dim_names)`. Give every dimension its own
+        name first: Xarray does not support several unnamed or repeated dimensions.
+        """
+        labels = self._transform.domain.labels
+        if labels is None:
+            return None
+        return tuple(None if label == "" else label for label in labels)
+
+    @property
     def size(self) -> int:
         """Total number of elements in this view (the product of `shape`)."""
         return math.prod(self.shape)
@@ -738,6 +779,30 @@ class LazyArray:
             self._parts,
             reader,
         )
+
+    def with_dim_names(
+        self, dim_names: list[str] | list[str | None] | tuple[str | None, ...] | None
+    ) -> LazyArray:
+        """Return the same view with its dimensions named by `dim_names`, in order.
+
+        `None` or `""` leaves a dimension unlabeled, and `dim_names=None` removes
+        every label. `from_zarr` gives a view the names its Zarr v3 array stores,
+        and this method replaces them. Zarr v2 stores none, so pass names you know,
+        or a convention such as Xarray's `array.attrs["_ARRAY_DIMENSIONS"]`.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> from zarr_indexing import IndexDomain
+        >>> view = LazyArray.from_numpy(np.arange(6).reshape(2, 3)).with_dim_names(["y", "x"])
+        >>> view[IndexDomain((2,), (3,), labels=("x",))].result()
+        array([[2],
+               [5]])
+        """
+        domain = self._transform.domain
+        domain = replace(domain, labels=cast("Labels", dim_names))
+        transform = replace(self._transform, domain=domain)
+        return LazyArray._derive(self._array, transform, self._parts, self._reader)
 
     # -- shape of the selection ---------------------------------------------
 
@@ -1072,6 +1137,15 @@ class LazyArray:
         the key's domain into the view's domain. These are the two ways
         TensorStore's `__getitem__` addresses a view, offered here without
         changing what a NumPy key means.
+
+        When the view and an `IndexDomain` key both have labels, the key's
+        dimensions match the view's by label, so a fully labeled key may list
+        them in any order or leave some out. Otherwise they match by position,
+        and an unlabeled view takes the key's labels, so name an unlabeled view
+        with `with_dim_names` first if its dimension order could differ. The view
+        keeps its own dimension order either way, including for assigned values.
+        An `IndexTransform` key always composes by position, and the result has
+        the labels of the key's domain.
         """
         if isinstance(selection, IndexDomain):
             return self._select_domain(selection)
@@ -1080,14 +1154,14 @@ class LazyArray:
         return self._select(selection, "basic")
 
     def _select_domain(self, domain: IndexDomain) -> LazyArray:
-        """Restrict the view to a literal sub-domain of its own domain."""
-        if domain.ndim != self._transform.input_rank:
-            raise ValueError(
-                f"domain rank {domain.ndim} does not match view rank {self._transform.input_rank}"
-            )
+        """Restrict the view to a literal sub-domain, matching dimensions by label."""
         own = self._transform.domain
-        for axis, (lo, hi) in enumerate(
-            zip(domain.inclusive_min, domain.exclusive_max, strict=True)
+        literal = [slice(None)] * own.ndim
+        for axis, lo, hi in zip(
+            match_dimensions(own.labels, own.ndim, domain.labels, domain.ndim),
+            domain.inclusive_min,
+            domain.exclusive_max,
+            strict=True,
         ):
             # Stricter than a literal slice, which admits an empty interval
             # anywhere: a domain key names coordinates of this view's domain.
@@ -1096,16 +1170,78 @@ class LazyArray:
                     f"domain [{lo}, {hi}) on dimension {axis} is outside the view's domain "
                     f"[{own.inclusive_min[axis]}, {own.exclusive_max[axis]})"
                 )
-        literal = tuple(
-            slice(lo, hi) for lo, hi in zip(domain.inclusive_min, domain.exclusive_max, strict=True)
+            literal[axis] = slice(lo, hi)
+        restricted = LazyArray._derive(
+            self._array, self._transform[tuple(literal)], self._parts, self._reader
         )
-        return LazyArray._derive(self._array, self._transform[literal], self._parts, self._reader)
+        if own.labels is None and domain.labels is not None:
+            # An unlabeled view takes the key's labels, as in TensorStore.
+            return restricted.with_dim_names(domain.labels)
+        return restricted
 
     def _select_transform(self, transform: IndexTransform) -> LazyArray:
         """Compose a literal transform onto the view, as TensorStore's `store[transform]`."""
         return LazyArray._derive(
             self._array, transform.compose(self._transform), self._parts, self._reader
         )
+
+    def select_by_name(self, region: Mapping[str, int | slice | npt.ArrayLike]) -> LazyArray:
+        """Build a view of a region given by dimension name, without reading source values.
+
+        Bounds and indices are coordinates of this view's domain, as in an `IndexDomain` key,
+        and a missing bound is that of the domain. A positive step counts from a slice's
+        start, and a negative one reverses the same region, counting from its last
+        coordinate. An integer drops its dimension. An array of indices picks them in order,
+        with repeats, and leaves its dimension without a name. A boolean array has one value
+        for each coordinate of its dimension, and picks those that are true. Several arrays
+        select their outer product. Dimensions that `region` does not name stay whole.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> view = LazyArray.from_numpy(np.arange(6).reshape(2, 3)).with_dim_names(["y", "x"])
+        >>> view.select_by_name({"x": slice(1, None), "y": 1}).result()
+        array([4, 5])
+        >>> view.select_by_name({"x": np.arange(-1, 4) % 3, "y": 0}).result()
+        array([2, 0, 1, 2, 0])
+        """
+        names = () if self.dim_names is None else self.dim_names
+        domain = self._transform.domain
+        gathered: list[Any] = [slice(None)] * self.ndim
+        rest: dict[int, int | slice] = {}
+        for name, wanted in region.items():
+            if names.count(name) != 1:
+                raise IndexError(f"{name!r} names {names.count(name)} of the dimensions {names}")
+            axis = names.index(name)
+            if isinstance(wanted, slice):
+                rest[axis] = wanted
+            elif is_bool_scalar(wanted):
+                raise IndexError(f"dimension {name!r} takes a boolean array, not a boolean scalar")
+            elif np.ndim(wanted) == 0:
+                rest[axis] = operator.index(cast("SupportsIndex", wanted))
+            else:
+                indices = np.asarray(wanted)
+                if indices.dtype == np.bool_:
+                    coordinates = np.arange(domain.inclusive_min[axis], domain.exclusive_max[axis])
+                    indices = coordinates[indices]
+                # An empty list has no integers to give it an integer dtype.
+                gathered[axis] = indices if indices.size > 0 else indices.astype(np.intp)
+        transform = self._transform
+        if any(isinstance(wanted, np.ndarray) for wanted in gathered):
+            transform = transform.select(tuple(gathered), "orthogonal")
+        view = LazyArray._derive(self._array, transform, self._parts, self._reader)
+
+        low, high = list(transform.domain.inclusive_min), list(transform.domain.exclusive_max)
+        cut: list[int | slice] = [slice(None)] * self.ndim
+        for axis, wanted in rest.items():
+            if isinstance(wanted, slice):
+                low[axis] = low[axis] if wanted.start is None else wanted.start
+                high[axis] = high[axis] if wanted.stop is None else wanted.stop
+                cut[axis] = slice(None, None, wanted.step)
+            else:
+                low[axis], high[axis] = wanted, wanted + 1
+                cut[axis] = 0
+        return view._select_domain(IndexDomain(tuple(low), tuple(high)))[tuple(cut)]
 
     def __setitem__(self, selection: Any, values: Any) -> None:
         """Select a basic view and synchronously write its values."""
@@ -1328,7 +1464,7 @@ class LazyArray:
 
     def __repr__(self) -> str:
         wrapped = type(self._array).__name__
-        described = [f"{wrapped} shape={self.shape} dtype={self.dtype}"]
+        described = [f"{wrapped} shape={self.shape} dtype={self.dtype} dim_names={self.dim_names}"]
         if not _is_identity_transform(self._transform, self._base_shape):
             described.append(f"view={self._transform.selection_repr}")
         return f"<LazyArray {' '.join(described)}>"

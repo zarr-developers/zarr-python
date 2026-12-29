@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import math
 import pickle
 import re
-from collections.abc import (
-    Mapping,
-)
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Final, NotRequired, cast
 
 import pytest
@@ -21,7 +21,7 @@ from zarr_metadata import (
     JSONValue,
     ValidationProblem,
 )
-from zarr_metadata._json import refine_json
+from zarr_metadata._json import is_object, refine_json
 from zarr_metadata.definition import (
     AcceptedDeclaration,
     Context,
@@ -34,7 +34,13 @@ from zarr_metadata.definition import (
     configuration_of,
     resolve,
 )
-from zarr_metadata.definition._definition import resolve_refined
+from zarr_metadata.definition._definition import (
+    canonicalize,
+    item_at,
+    resolve_refined,
+    with_defaults,
+    without_defaults,
+)
 from zarr_metadata.model import (
     UNSET,
     ZarrV3ArrayMetadata,
@@ -54,10 +60,12 @@ from zarr_metadata.v3.chunk_grid.regular import REGULAR_CHUNK_GRID
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC, GzipCodecConfiguration
 from zarr_metadata.v3.data_type.int8 import INT8_DATA_TYPE
 from zarr_metadata.v3.data_type.raw import RAW_BYTES_DATA_TYPE
+from zarr_metadata.v3.data_type.struct import STRUCT_DATA_TYPE
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
     ArrayArrayCodecDefinition,
+    ArrayExtraFieldDefinition,
     BytesBytesCodecDefinition,
     ChunkGridDefinition,
     ChunkKeyEncodingDefinition,
@@ -474,7 +482,7 @@ def test_error_a_declaration_built_by_hand_of_no_kind(build: Callable[[], object
 
 
 def test_error_a_declaration_nothing_claims_built_by_hand_without_a_name() -> None:
-    with pytest.raises(TypeError, match="a declaration nothing in scope claims is named"):
+    with pytest.raises(TypeError, match="a declaration nothing in the context claims is named"):
         UnclaimedDeclaration(json=5, name=None, read_as=CodecDefinition)  # pyright: ignore[reportArgumentType]
 
 
@@ -760,12 +768,43 @@ def test_error_the_configuration_is_not_an_object() -> None:
 
 def test_error_must_understand_false_is_refused() -> None:
     # The envelope's problem is reported with the declaration. The configuration
-    # was read, so a later layer can still check the codec.
+    # was read, so a later layer can still check the data type.
     resolved, found = resolve(
-        {"name": "crc32c", "must_understand": False}, CodecDefinition, CONTEXT
+        {"name": "int8", "must_understand": False}, DataTypeDefinition, CONTEXT
     )
     assert isinstance(resolved, AcceptedDeclaration)
+    assert resolved.must_understand
     assert _locs(found) == [(("must_understand",), "invalid_value")]
+
+
+def _by_model(member: str, declaration: dict[str, JSONValue]) -> list[object]:
+    """The problems the array reader finds in `declaration`, written at `member` of a default array document, located from the declaration."""
+    listed = member in ("codecs", "storage_transformers")
+    document: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    document[member] = [declaration] if listed else declaration
+    at = (member, 0) if listed else (member,)
+    return [
+        (problem.loc[len(at) :], problem.kind)
+        for problem in read_array_metadata_v3(document).problems
+        if problem.loc[: len(at)] == at
+    ]
+
+
+# One interpretation of the spec, applied by two readers: reading a declaration
+# here, and the model's validator. If only one of them changes, one of the two
+# tests below fails.
+@pytest.mark.parametrize(
+    ("member", "kind"),
+    [("codecs", CodecDefinition), ("storage_transformers", StorageTransformerDefinition)],
+)
+def test_must_understand_false_is_read_wherever_the_model_reads_it(
+    member: str, kind: type[Definition[Any]]
+) -> None:
+    # The spec supports the member on a codec and on a storage transformer.
+    declaration: dict[str, JSONValue] = {"name": "acme.example", "must_understand": False}
+    resolved, problems = resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)
+    assert _locs(problems) == _by_model(member, declaration) == []
+    assert not resolved.must_understand
 
 
 @pytest.mark.parametrize(
@@ -774,27 +813,166 @@ def test_error_must_understand_false_is_refused() -> None:
         ("data_type", DataTypeDefinition),
         ("chunk_grid", ChunkGridDefinition),
         ("chunk_key_encoding", ChunkKeyEncodingDefinition),
-        ("codecs", CodecDefinition),
-        ("storage_transformers", StorageTransformerDefinition),
     ],
 )
 def test_error_must_understand_false_is_refused_wherever_the_model_refuses_it(
     member: str, kind: type[Definition[Any]]
 ) -> None:
-    # One interpretation of the spec, applied by two readers: reading a declaration
-    # here, and the model's validator. If only one of them changes, this fails.
+    # The spec does not support the member on these three kinds.
     declaration: dict[str, JSONValue] = {"name": "acme.example", "must_understand": False}
-    listed = member in ("codecs", "storage_transformers")
-    document: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    document[member] = [declaration] if listed else declaration
-    at = (member, 0) if listed else (member,)
-    by_model = [
-        (problem.loc[len(at) :], problem.kind)
-        for problem in read_array_metadata_v3(document).problems
-        if problem.loc[: len(at)] == at
+    resolved, problems = resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)
+    assert _locs(problems) == _by_model(member, declaration)
+    assert _locs(problems) == [(("must_understand",), "invalid_value")]
+    assert resolved.must_understand
+
+
+@pytest.mark.parametrize(
+    ("declaration", "kind", "must_understand"),
+    [
+        ({"name": "crc32c", "must_understand": False}, CodecDefinition, False),
+        ({"name": "acme.unknown", "must_understand": False}, CodecDefinition, False),
+        ({"name": "acme.unknown", "must_understand": False}, StorageTransformerDefinition, False),
+        (
+            {"name": "gzip", "configuration": {"level": 99}, "must_understand": False},
+            CodecDefinition,
+            False,
+        ),
+        ({"name": "crc32c", "must_understand": True}, CodecDefinition, True),
+        ({"name": "crc32c"}, CodecDefinition, True),
+        ("crc32c", CodecDefinition, True),
+        ({"name": "acme.unknown", "must_understand": 0}, CodecDefinition, True),
+        ({"name": "int8", "must_understand": False}, DataTypeDefinition, True),
+        ({"acme": {"must_understand": False}}, ArrayExtraFieldDefinition, False),
+        ({"acme": {"must_understand": True}}, ArrayExtraFieldDefinition, True),
+        ({"acme": {"a": 1}}, ArrayExtraFieldDefinition, True),
+    ],
+    ids=[
+        "accepted-codec",
+        "unclaimed-codec",
+        "unclaimed-storage-transformer",
+        "refused-codec",
+        "true",
+        "absent",
+        "bare-name",
+        "not-a-boolean",
+        "a-kind-that-must-be-understood",
+        "extra-field-waived",
+        "extra-field-true",
+        "extra-field-absent",
+    ],
+)
+def test_a_declaration_says_whether_a_reader_must_understand_it(
+    declaration: JSONValue, kind: type[Definition[Any]], must_understand: bool
+) -> None:
+    # An accepted, an unclaimed and a refused declaration each have
+    # `must_understand`. It can be False only for a codec, a storage
+    # transformer and an extra field.
+    resolved, _ = resolve(declaration, kind, CONTEXT)
+    assert resolved.must_understand == must_understand
+
+
+ACME_CACHE = StorageTransformerDefinition(name="acme.cache", configuration=AcmeLevelConfiguration)
+"""A storage transformer with one member, `level`."""
+IGNORING = CONTEXT.union(ZarrV3Context(storage_transformers=[ACME_CACHE]))
+"""`CONTEXT`, with a definition of the storage transformer `acme.cache`."""
+IGNORABLE_SHARD: dict[str, JSONValue] = {
+    "name": "sharding_indexed",
+    "configuration": {
+        "chunk_shape": [1],
+        "codecs": [
+            {"name": "bytes", "must_understand": False},
+            {"name": "acme.unknown", "must_understand": False},
+        ],
+        "index_codecs": [
+            {"name": "bytes", "configuration": {"endian": "little"}},
+            {"name": "crc32c", "must_understand": False},
+        ],
+    },
+}
+"""A shard a reader must understand, that holds three codecs it may ignore: two the context claims and one it does not."""
+MAY_BE_IGNORED: Final[tuple[tuple[str, dict[str, JSONValue], type[Definition[Any]]], ...]] = (
+    ("claimed-codec", {"name": "crc32c", "must_understand": False}, CodecDefinition),
+    (
+        "claimed-codec-configured",
+        {"name": "gzip", "configuration": {"level": 5}, "must_understand": False},
+        CodecDefinition,
+    ),
+    ("unclaimed-codec", {"name": "acme.unknown", "must_understand": False}, CodecDefinition),
+    (
+        "claimed-storage-transformer",
+        {"name": "acme.cache", "configuration": {"level": 1}, "must_understand": False},
+        StorageTransformerDefinition,
+    ),
+    (
+        "unclaimed-storage-transformer",
+        {"name": "acme.unknown", "configuration": {"a": 1}, "must_understand": False},
+        StorageTransformerDefinition,
+    ),
+)
+"""Declarations that say a reader may ignore them, each in the simplest spelling, with an id and the kind to read it as in `IGNORING`."""
+
+
+@pytest.mark.parametrize(
+    ("declaration", "kind"),
+    [case[1:] for case in MAY_BE_IGNORED],
+    ids=[case[0] for case in MAY_BE_IGNORED],
+)
+def test_a_declaration_that_may_be_ignored_is_written_with_the_member(
+    declaration: dict[str, JSONValue], kind: type[Definition[Any]]
+) -> None:
+    # `must_understand: false` changes what a reader that does not know the
+    # declaration does, so every spelling keeps it.
+    resolved, problems = resolve(declaration, kind, IGNORING)
+    assert not isinstance(resolved, RefusedDeclaration)
+    assert problems == ()
+    assert not resolved.must_understand
+    assert resolved.to_json() == declaration
+    assert canonical_of(resolved, problems) == declaration
+    wordier = {"configuration": {}, **declaration}
+    assert canonicalize(wordier, kind, IGNORING) == (declaration, ())
+
+
+def test_a_declaration_is_written_with_the_member_of_each_declaration_it_holds() -> None:
+    # A codec inside another keeps the member too, in the outer
+    # declaration's configuration and in each spelling of the outer one.
+    resolved, problems = resolve(IGNORABLE_SHARD, CodecDefinition, IGNORING)
+    assert isinstance(resolved, AcceptedDeclaration)
+    assert problems == ()
+    assert resolved.must_understand
+    assert [inner.must_understand for inner in resolved.nested.values()] == [
+        False,
+        False,
+        True,
+        False,
     ]
-    assert _locs(resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)[1]) == by_model
-    assert by_model == [(("must_understand",), "invalid_value")]
+    assert json.loads(json.dumps(resolved.to_json())) == IGNORABLE_SHARD
+    assert json.loads(json.dumps(canonical_of(resolved, problems))) == IGNORABLE_SHARD
+    configuration = cast("Mapping[str, Any]", resolved.configuration)
+    assert [codec.get("must_understand") for codec in configuration["codecs"]] == [False, False]
+    assert [codec.get("must_understand") for codec in configuration["index_codecs"]] == [
+        None,
+        False,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "kind"),
+    [case[1:] for case in MAY_BE_IGNORED],
+    ids=[case[0] for case in MAY_BE_IGNORED],
+)
+def test_a_declaration_that_may_be_ignored_is_not_the_one_that_must_be_understood(
+    declaration: dict[str, JSONValue], kind: type[Definition[Any]]
+) -> None:
+    # `must_understand` takes part in equality, in every spelling of the rest
+    # of the declaration.
+    resolved, _ = resolve(declaration, kind, IGNORING)
+    understood = {key: value for key, value in declaration.items() if key != "must_understand"}
+    assert resolved != resolve(understood, kind, IGNORING)[0]
+    assert resolved != resolve({**declaration, "must_understand": True}, kind, IGNORING)[0]
+    again, _ = resolve(dict(reversed(declaration.items())), kind, IGNORING)
+    assert resolved == again
+    assert hash(resolved) == hash(again)
+    assert pickle.loads(pickle.dumps(resolved)) == resolved
 
 
 def _ruled_by(
@@ -860,16 +1038,30 @@ def test_error_null_is_not_a_declaration() -> None:
     assert (configuration, _locs(found)) == (None, [((), "invalid_type")])
 
 
-def test_error_a_value_that_is_not_json() -> None:
-    # The JSON is stored as `UNSET`, because no document can hold a value
-    # that is not JSON. Its name still identifies the definition that claims it.
+@pytest.mark.parametrize("level", [math.nan, b"9"], ids=["not-finite", "bytes"])
+def test_error_a_level_gzip_does_not_read(level: object) -> None:
+    # Its name still identifies the definition that claims it, which
+    # reports the level. A number that is not finite is JSON, so the
+    # refusal holds the declaration as written; a value that is not JSON
+    # is stored as `UNSET`, because no document can hold it.
     resolved, found = resolve(
-        {"name": "gzip", "configuration": {"level": math.nan}}, CodecDefinition, CONTEXT
+        {"name": "gzip", "configuration": {"level": level}}, CodecDefinition, CONTEXT
     )
-    assert resolved == RefusedDeclaration(
-        json=UNSET, name="gzip", read_as=CodecDefinition, definition=GZIP_CODEC
-    )
-    assert _locs(found) == [(("configuration", "level"), "invalid_value")]
+    assert isinstance(resolved, RefusedDeclaration)
+    assert (resolved.name, resolved.definition) == ("gzip", GZIP_CODEC)
+    held = resolved.json
+    if isinstance(level, float):
+        assert is_object(held)
+        configuration = held["configuration"]
+        assert is_object(configuration)
+        assert (held["name"], set(held), math.isnan(cast("float", configuration["level"]))) == (
+            "gzip",
+            {"name", "configuration"},
+            True,
+        )
+    else:
+        assert held is UNSET
+    assert [loc for loc, _ in _locs(found)] == [("configuration", "level")]
 
 
 def test_error_a_value_that_is_not_a_declaration() -> None:
@@ -913,14 +1105,14 @@ def test_error_a_nested_declaration_in_extra_items_is_judged_where_it_sits() -> 
 
 
 def test_error_a_nested_envelope_s_problem_is_its_own_and_the_rules_are_asked() -> None:
-    # A nested `must_understand` of false is reported at its location, as
-    # in a document, and the stack is still read.
-    unread = {"name": "crc32c", "must_understand": False}
+    # A nested envelope member that is not one is reported at its location,
+    # as in a document, and the stack is still read.
+    unread = {"name": "crc32c", "typo": 1}
     resolved, found = resolve(
         {"name": "acme.stack", "configuration": {"codecs": [unread]}}, CodecDefinition, CONTEXT
     )
     assert isinstance(resolved, AcceptedDeclaration)
-    assert _locs(found) == [(("configuration", "codecs", 0, "must_understand"), "invalid_value")]
+    assert _locs(found) == [(("configuration", "codecs", 0, "typo"), "unknown_key")]
     # The stack's rules still run. One rule refuses the array -> bytes
     # codec it holds, which is a problem of the stack itself.
     resolved, found = resolve(
@@ -931,8 +1123,54 @@ def test_error_a_nested_envelope_s_problem_is_its_own_and_the_rules_are_asked() 
     assert isinstance(resolved, RefusedDeclaration)
     assert _locs(found) == [
         (("configuration", "codecs", 1), "invalid_value"),
-        (("configuration", "codecs", 0, "must_understand"), "invalid_value"),
+        (("configuration", "codecs", 0, "typo"), "unknown_key"),
     ]
+
+
+def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_that_is_not_json() -> None:
+    # The stack's rule reads each nested declaration's name. A nested
+    # declaration that holds a value of no JSON type is refused at its
+    # location, and the rule does not run: it would read a declaration that
+    # is not there. So the bytes codec beside it is not reported.
+    unread = {"name": "gzip", "configuration": {"level": b"5"}}
+    declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [
+        (("configuration", "codecs", 0, "configuration", "level"), "invalid_type")
+    ]
+
+
+def test_error_a_container_rule_is_asked_of_a_nested_declaration_holding_a_non_finite_number() -> (
+    None
+):
+    # The readers do not check that a number is finite, so the nested
+    # declaration is read, and the stack's rule runs: it refuses the bytes codec beside it. The nested
+    # codec's kind refuses its level, which is not an integer.
+    unread = {"name": "gzip", "configuration": {"level": math.nan}}
+    declaration = {"name": "acme.stack", "configuration": {"codecs": [unread, "bytes"]}}
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [
+        (("configuration", "codecs", 1), "invalid_value"),
+        (("configuration", "codecs", 0, "configuration", "level"), "invalid_type"),
+    ]
+
+
+def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_whose_configuration_is_not_an_object() -> (
+    None
+):
+    # The stack's rule reads each nested declaration's name and
+    # configuration, so a nested declaration whose configuration is not an
+    # object keeps the rule from running: the bytes codec beside it is not
+    # reported.
+    declaration = {
+        "name": "acme.stack",
+        "configuration": {"codecs": [{"name": "gzip", "configuration": 5}, "bytes"]},
+    }
+    resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert _locs(found) == [(("configuration", "codecs", 0, "configuration"), "invalid_type")]
 
 
 def test_error_a_container_rule_is_not_asked_of_a_malformed_nested_declaration() -> None:
@@ -1093,8 +1331,8 @@ class _HugeFormat(_ClaimsWithNoFormat):
     ],
 )
 def test_error_resolve_refuses_what_is_not_a_scope(context: object) -> None:
-    """`resolve` reads a declaration in a scope, which it takes with no default. `None`, which a model reader would take, or any other value that is not a scope raises `TypeError` naming it, rather than failing part way."""
-    with pytest.raises(TypeError, match="a declaration is read in a scope"):
+    """`resolve` reads a declaration in a scope, which it takes with no default. `None`, or any other value that is not a scope raises `TypeError` naming it, rather than failing part way."""
+    with pytest.raises(TypeError, match="a declaration is read in a context"):
         resolve({"name": "bytes"}, CodecDefinition, context)  # pyright: ignore[reportArgumentType]
 
 
@@ -1123,16 +1361,23 @@ def test_read_configuration_leaves_out_a_member_a_nested_declaration_s_envelope_
     assert _locs(problems) == [(("codecs", 0, "x"), "unknown_key")]
 
 
-def test_error_read_configuration_refuses_a_nested_declaration_that_need_not_be_understood() -> (
-    None
-):
-    # A `must_understand` of false is not an unknown key, so the
-    # configuration is not returned.
+def test_error_read_configuration_refuses_a_nested_declaration_that_must_be_understood() -> None:
+    # A data type must be understood. A `must_understand` of false on one is
+    # not an unknown key, so the configuration is not returned.
+    typed, problems = STRUCT_DATA_TYPE.read_configuration(
+        {"fields": [{"name": "a", "data_type": {"name": "int8", "must_understand": False}}]}
+    )
+    assert typed is None
+    assert _locs(problems) == [(("fields", 0, "data_type", "must_understand"), "invalid_value")]
+
+
+def test_read_configuration_reads_a_nested_codec_that_may_be_ignored() -> None:
+    # A nested codec may say `must_understand: false`, like a codec in a document.
     typed, problems = ACME_STACK.read_configuration(
         {"codecs": [{"name": "crc32c", "must_understand": False}]}
     )
-    assert typed is None
-    assert _locs(problems) == [(("codecs", 0, "must_understand"), "invalid_value")]
+    assert problems == ()
+    assert typed == {"codecs": ({"name": "crc32c", "must_understand": False},)}
 
 
 def test_read_configuration_is_the_check_and_then_the_rules() -> None:
@@ -1185,6 +1430,14 @@ NOSHUFFLE: Final = {"cname": "lz4", "clevel": 5, "shuffle": "noshuffle", "blocks
 CRC32C: Final = {"name": "crc32c"}
 
 
+def _shard_of(codec: JSONValue, *, index_first: bool = False, chunk_shape: int = 2) -> JSONValue:
+    """A shard that holds `codec`, with its `index_codecs` written before its `codecs` when `index_first`."""
+    members: dict[str, JSONValue] = {"codecs": [codec], "index_codecs": [LE, CRC32C]}
+    if index_first:
+        members = dict(reversed(members.items()))
+    return {"name": "sharding_indexed", "configuration": {"chunk_shape": [chunk_shape], **members}}
+
+
 @pytest.mark.parametrize(
     ("one", "other", "kind", "equal"),
     [
@@ -1230,6 +1483,12 @@ CRC32C: Final = {"name": "crc32c"}
                 "configuration": {"index_codecs": [LE], **dict(reversed(SHARD.items()))},
                 "name": "sharding_indexed",
             },
+            CodecDefinition,
+            True,
+        ),
+        (
+            _shard_of(_shard_of(LE)),
+            _shard_of(_shard_of(LE, index_first=True), index_first=True),
             CodecDefinition,
             True,
         ),
@@ -1321,6 +1580,7 @@ CRC32C: Final = {"name": "crc32c"}
         "unclaimed-another-configuration",
         "another-name",
         "members-holding-declarations-in-another-order",
+        "members-holding-declarations-in-another-order-two-deep",
         "declarations-in-another-order",
         "members-in-another-order",
         "blosc-typesize-noshuffle",
@@ -1346,6 +1606,20 @@ def test_two_declarations_are_equal_when_they_read_the_same(
     assert (canonical_of(first, ()) == canonical_of(second, ())) is equal
     if equal:
         assert hash(first) == hash(second)
+
+
+def test_two_refused_declarations_are_equal_whatever_order_their_members_are_in() -> None:
+    """A refused declaration is compared by what was written and by the declarations it holds, in the order of their locations, not of the members that hold them."""
+    # A shard of inner chunks with no elements is refused, and still holds its codecs.
+    first, _ = resolve(_shard_of(LE, chunk_shape=0), CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)
+    second, _ = resolve(
+        _shard_of(LE, chunk_shape=0, index_first=True), CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
+    )
+    assert isinstance(first, RefusedDeclaration)
+    assert isinstance(second, RefusedDeclaration)
+    assert list(first.nested) != list(second.nested)
+    assert first == second
+    assert hash(first) == hash(second)
 
 
 def test_a_declaration_copied_or_pickled_is_read_by_a_definition_equal_to_its_own() -> None:
@@ -1577,14 +1851,46 @@ def test_error_a_bad_name_is_a_problem_when_the_declaration_is_not_json_too() ->
     # On both paths the name is refused before any definition is consulted.
     # A declaration whose configuration is not JSON reports its name problem as
     # the JSON path does, and no definition is asked to claim it.
-    declaration = {"name": "Acme", "configuration": {"x": float("nan")}}
+    declaration = {"name": "Acme", "configuration": {"x": b"x"}}
     resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert resolved.definition is None
     assert [(p.loc, p.kind) for p in problems] == [
         (("name",), "invalid_value"),
-        (("configuration", "x"), "invalid_value"),
+        (("configuration", "x"), "invalid_type"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("envelope", "name_problem"),
+    [({}, "missing_key"), ({"name": 3}, "invalid_type"), ({"name": None}, "invalid_type")],
+    ids=["no-name", "a-number", "null"],
+)
+def test_error_a_declaration_with_no_name_reports_a_configuration_that_is_not_json(
+    envelope: dict[str, object], name_problem: str
+) -> None:
+    """A declaration whose name is missing or not a string is refused for its name, and each value in its configuration that is not JSON is still reported, as for a name that is spelled badly. Otherwise one problem would hide the other."""
+    declaration = {**envelope, "configuration": {"x": b"x", "y": 1}}
+    resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert resolved.name is None
+    assert [(p.loc, p.kind) for p in problems] == [
+        (("name",), name_problem),
+        (("configuration", "x"), "invalid_type"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{1: {"x": b"x"}}, {"a": 1, "b": b"x"}, {}, b"x"],
+    ids=["a-key-that-is-not-a-string", "two-keys", "no-key", "not-an-object"],
+)
+def test_error_a_value_that_is_not_an_extension_member_has_one_problem(value: object) -> None:
+    """An extension field is an object with one string key. A value of any other shape is refused with that one problem, at the member, whatever else it holds: what it holds is not looked at, because it is not known which part would be the member."""
+    resolved, problems = resolve(value, ArrayExtraFieldDefinition, CORE_CONTEXT, ("f",))
+    assert isinstance(resolved, RefusedDeclaration)
+    assert [(p.loc, p.kind) for p in problems] == [(("f",), "invalid_type")]
+    assert "expected a member, as an object with one string key" in problems[0].message
 
 
 @pytest.mark.parametrize("name", ["Acme", "acme/x", "", "x"])
@@ -1603,7 +1909,7 @@ def test_error_a_declaration_without_a_name_is_missing_one() -> None:
     resolved, problems = resolve({"configuration": {}}, CodecDefinition, CORE_CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert [(p.loc, p.kind, p.message) for p in problems] == [
-        (("name",), "missing_key", "missing required key")
+        (("name",), "missing_key", "missing required key 'name'")
     ]
 
 
@@ -1759,7 +2065,7 @@ def test_a_declaration_holding_declarations_is_copied_and_pickled_whole() -> Non
         "bare",
         "read",
         "refused",
-        "envelope",
+        "may-be-ignored",
         "unclaimed",
         "ill-named",
         "nested-refused",
@@ -1798,14 +2104,12 @@ def test_error_a_declaration_its_caller_found_not_to_be_json_is_refused_unread()
 
 
 def test_error_a_refined_declaration_is_not_read_in_a_scope_of_the_other_format() -> None:
-    with pytest.raises(TypeError, match="got a v2 scope"):
+    with pytest.raises(TypeError, match="got a v2 context"):
         resolve_refined("gzip", "gzip", (), CodecDefinition, CORE_V2_CONTEXT)
 
 
-V2_IN_A_V3_SCOPE = "a v2 codec is a declaration of a Zarr v2 document, read in a scope of that format, got a v3 scope"
-V3_IN_A_V2_SCOPE = (
-    "a codec is a declaration of a Zarr v3 document, read in a scope of that format, got a v2 scope"
-)
+V2_IN_A_V3_SCOPE = "a v2 codec is a declaration of a Zarr v2 document, read in a context of that format, got a v3 context"
+V3_IN_A_V2_SCOPE = "a codec is a declaration of a Zarr v3 document, read in a context of that format, got a v2 context"
 
 
 @pytest.mark.parametrize(
@@ -1824,3 +2128,121 @@ def test_error_resolve_refuses_a_kind_of_the_other_format_whatever_the_declarati
     """`resolve` with a kind of one format and a scope of the other raises one `TypeError`, before it reads the declaration. So the message is the same for a declaration with a name that a scope could look up and for a value with no name."""
     with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
         resolve(declaration, kind, context)
+
+
+@pytest.mark.parametrize(
+    ("canonical", "configuration", "expected"),
+    [
+        (without_defaults(checksum=False), {"level": 3, "checksum": False}, {"level": 3}),
+        (without_defaults(checksum=False), {"level": 3, "checksum": True}, None),
+        (without_defaults(checksum=False), {"level": 3}, None),
+        (without_defaults(checksum=False), {"level": 3, "checksum": 0}, None),
+        (without_defaults(a="x", b=None), {"a": "x", "b": None, "c": 1}, {"c": 1}),
+        (without_defaults(a=1), {"a": 1.0}, None),
+    ],
+    ids=[
+        "drops-the-default",
+        "keeps-another-value",
+        "keeps-absent",
+        "zero-is-not-false",
+        "drops-each-default",
+        "an-integer-is-not-a-float",
+    ],
+)
+def test_without_defaults_drops_each_member_written_with_its_default(
+    canonical: Callable[[Mapping[str, JSONValue]], Mapping[str, JSONValue]],
+    configuration: dict[str, JSONValue],
+    expected: dict[str, JSONValue] | None,
+) -> None:
+    """`without_defaults` removes each member written with the value its absence means, and leaves every other member as written. It compares a value as JSON, so `0` is not `False` and `1.0` is not `1`. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither. `expected` is None where the configuration is already canonical."""
+    before = copy.deepcopy(configuration)
+    for given in (configuration, MappingProxyType(configuration)):
+        assert dict(canonical(given)) == (configuration if expected is None else expected)
+        assert configuration == before
+
+
+@pytest.mark.parametrize(
+    ("canonical", "configuration", "expected"),
+    [
+        (with_defaults(level=1), {}, {"level": 1}),
+        (with_defaults(level=1), {"level": 5}, {"level": 5}),
+        (with_defaults(level=0, preset=None), {"level": 2}, {"level": 2, "preset": None}),
+        (with_defaults(level=0, preset=None), {"level": 2, "preset": 1, "x": 0}, None),
+        (
+            with_defaults(level=0, preset=None),
+            {"x": 0, "preset": 1, "level": 2},
+            {"level": 2, "preset": 1, "x": 0},
+        ),
+    ],
+    ids=[
+        "writes-the-default",
+        "keeps-a-written-value",
+        "writes-each-absent-default",
+        "returns-what-is-already-canonical",
+        "orders-the-members",
+    ],
+)
+def test_with_defaults_writes_each_absent_member_with_its_default(
+    canonical: Callable[[Mapping[str, JSONValue]], Mapping[str, JSONValue]],
+    configuration: dict[str, JSONValue],
+    expected: dict[str, JSONValue] | None,
+) -> None:
+    """`with_defaults` writes each absent member with the value its absence means, and leaves every written member as written. The members with a default come first, in the order of the defaults. It takes a mapping or the read-only view a definition hands its `canonical`, and changes neither. `expected` is None where the configuration is already canonical: it is then returned as it is, which tells the caller that nothing was written."""
+    before = copy.deepcopy(configuration)
+    for given in (configuration, MappingProxyType(configuration)):
+        found = canonical(given)
+        if expected is None:
+            assert found is given
+        else:
+            assert dict(found) == expected
+            assert list(found) == list(expected)
+        assert configuration == before
+
+
+def test_declared_defaults_are_values() -> None:
+    """Two canonical forms built from the same defaults, given in the same order, are equal and hash equal, so two definitions that hold them are the same definition. The order counts because `with_defaults` writes the members in it, so equal forms write a configuration the same way. They survive a pickle, a copy, and `dataclasses.replace`, which keeps the form in step with its new defaults. A canonical form that drops defaults is not one that writes them, and `0` and `False` are two defaults."""
+    assert without_defaults(a=0, b="x") == without_defaults(a=0, b="x")
+    assert hash(without_defaults(a=0, b="x")) == hash(without_defaults(a=0, b="x"))
+    assert without_defaults(a=0) != without_defaults(a=False)
+    assert without_defaults(a=0) != with_defaults(a=0)
+    assert with_defaults(a=1, b=2) != with_defaults(b=2, a=1)
+    assert list(with_defaults(b=2, a=1)({"c": 0, "a": 5})) == ["b", "a", "c"]
+    for canonical in (without_defaults(a=0, b="x"), with_defaults(a=None)):
+        for again in (pickle.loads(pickle.dumps(canonical)), copy.deepcopy(canonical)):
+            assert again == canonical
+            assert hash(again) == hash(canonical)
+    replaced = dataclasses.replace(cast("Any", without_defaults(a=0)), defaults=(("a", 1),))
+    assert replaced == without_defaults(a=1)
+    assert replaced({"a": 1}) == {}
+
+
+@pytest.mark.parametrize("build", [without_defaults, with_defaults])
+def test_error_a_declared_default_that_is_not_a_scalar_is_refused(
+    build: Callable[..., object],
+) -> None:
+    """A default is a string, a number, a boolean or null. Any other value raises `TypeError` where the definition is written, because a default that is a list or an object could be changed after the definition is built. The value checks its own defaults, so `dataclasses.replace` raises the same error."""
+    refused = r"takes a string, a number, a boolean or null for 'a', got \[1\]"
+    with pytest.raises(TypeError, match=refused):
+        build(a=cast("Any", [1]))
+    with pytest.raises(TypeError, match=refused):
+        dataclasses.replace(cast("Any", build(a=0)), defaults=(("a", [1]),))
+
+
+@pytest.mark.parametrize(
+    ("path", "item"),
+    [
+        ((), {"a": ({"b": 1}, 2)}),
+        (("a",), ({"b": 1}, 2)),
+        (("a", 0, "b"), 1),
+        (("a", 1), 2),
+        (("a", 2), UNSET),
+        (("a", -1), UNSET),
+        (("b",), UNSET),
+        (("a", "b"), UNSET),
+        ((0,), UNSET),
+        (("a", 1, "b"), UNSET),
+    ],
+)
+def test_item_at_follows_a_location_into_json(path: tuple[str | int, ...], item: object) -> None:
+    """`item_at` returns the item at a location, and `UNSET` when the location does not lead into the value: a key an object lacks, an index outside an array, or a step into a scalar."""
+    assert item_at({"a": ({"b": 1}, 2)}, path) == item

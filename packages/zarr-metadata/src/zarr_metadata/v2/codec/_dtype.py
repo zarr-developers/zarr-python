@@ -29,12 +29,22 @@ _DTYPE_CONTEXT: Final = ZarrV2Context(
         replace(TIMEDELTA64_DATA_TYPE_V2, rules=time_rules("m", unit_required=False)),
     ]
 )
-"""The scope a dtype parameter is read in: the data types that zarr-python 2.x writes, `DATA_TYPES_V2`, whatever scope the array is read in, because numcodecs reads the parameter with NumPy. A time type may leave out its unit here, as in `<M8`: numcodecs writes `np.dtype("M8").str` for a NumPy time type without a unit, and runs it. The v2 spec requires the unit only of an array's dtype."""
+"""The context that a codec's dtype parameter is read in.
+
+It holds the data types of `DATA_TYPES_V2`, the ones that zarr-python 2.x writes. The
+context the array is read in does not change it, because numcodecs reads the parameter
+with NumPy. A time type may omit its unit here, as in `<M8`. numcodecs writes
+`np.dtype("M8").str` for a NumPy time type without a unit, and runs it. The v2 spec
+requires the unit only of an array's dtype.
+"""
 
 
 @dataclass(frozen=True, slots=True)
 class _DtypeParameter:
-    """The rule that `dtype_parameter` returns. It is a value rather than a closure, so a scope that holds it can be pickled."""
+    """The rule that `dtype_parameter` returns.
+
+    It is a dataclass and not a closure, to let a context that holds it be pickled.
+    """
 
     keys: tuple[str, ...]
     float_only: bool
@@ -59,20 +69,50 @@ class _DtypeParameter:
 
 
 def dtype_parameter(*keys: str, float_only: bool = False) -> _DtypeParameter:
-    """Return a rule that checks that each of `keys`, when present and not null, is a typestr that an array's dtype could be, by the rules of its family in `DATA_TYPES_V2`. So `<f3` and `|f4` are refused. numcodecs writes `np.dtype(x).str` there, and a struct cannot be an element type. A time type may leave out its unit, as in `<M8`, because numcodecs writes and runs it.
+    """Return a rule that checks the dtype parameters of a codec.
 
-    The parameter is checked against the core v2 data types, not against
-    the scope the array is read in. So a scope that widens a family, such
-    as one that reads `<f16`, does not widen what a codec's dtype
-    parameter may be.
+    Each parameter that is present and not null must be a typestr that an array's dtype
+    could be, by the rules of its family in `DATA_TYPES_V2`. `<f3` and `|f4` are
+    refused. numcodecs writes `np.dtype(x).str` there, and a struct cannot be an element
+    type. A time type may omit its unit, as in `<M8`, because numcodecs writes and runs
+    it.
 
-    With `float_only`, each value must name a float type, as `quantize` requires.
+    The parameter is checked against the core v2 data types, not against the context the
+    array is read in. A context that widens a family, such as one that reads `<f16`,
+    does not widen what a codec's dtype parameter may be.
+
+    Parameters
+    ----------
+    *keys : str
+        The names of the parameters to check.
+    float_only : bool, optional
+        If True, each value must also name a float type. `quantize` requires this.
+        Defaults to False.
+
+    Returns
+    -------
+    _DtypeParameter
+        The rule. It yields a `ValidationProblem` for each parameter that fails.
     """
     return _DtypeParameter(keys, float_only)
 
 
 def canonical_typestr(written: str) -> str:
-    """Return `written`, a dtype parameter that `dtype_parameter` accepts, in the canonical spelling of its data type, which is how an array's dtype compares. This is how NumPy writes it: `<i1` is `|i1`, and `<M8[μs]` is `<M8[us]`."""
+    """Return a dtype parameter in the canonical spelling of its data type.
+
+    The canonical spelling is how NumPy writes the typestr: `<i1` becomes `|i1`, and
+    `<M8[μs]` becomes `<M8[us]`. An array's dtype is compared in the same spelling.
+
+    Parameters
+    ----------
+    written : str
+        A dtype parameter that `dtype_parameter` accepts.
+
+    Returns
+    -------
+    str
+        The canonical typestr, or `written` when its canonical form is not a string.
+    """
     canonical, _ = canonicalize(written, ZarrV2DataTypeDefinition, _DTYPE_CONTEXT)
     return canonical if isinstance(canonical, str) else written
 

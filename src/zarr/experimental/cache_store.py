@@ -408,6 +408,26 @@ class CacheStore(WrapperStore[Store]):
         async with self._state.lock:
             self._remove_from_tracking(key)
 
+    async def clear(self) -> None:
+        """Clear the source store and both caches."""
+        await super().clear()
+        await self.clear_cache()
+
+    async def delete_dir(self, prefix: str) -> None:
+        """Delete a source directory and invalidate its cached entries."""
+        await super().delete_dir(prefix)
+        await self._cache.delete_dir(prefix)
+        if prefix != "" and not prefix.endswith("/"):
+            prefix += "/"
+        async with self._state.lock:
+            for key in list(self._state.range_cache):
+                if key.startswith(prefix):
+                    self._invalidate_range_entries(key)
+            for entry_key in list(self._state.key_sizes):
+                if isinstance(entry_key, str) and entry_key.startswith(prefix):
+                    self._state.current_size -= self._state.key_sizes[entry_key]
+                    self._remove_from_tracking(entry_key)
+
     def cache_info(self) -> dict[str, Any]:
         """Return information about the cache state."""
         return {

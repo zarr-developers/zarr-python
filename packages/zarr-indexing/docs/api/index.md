@@ -16,6 +16,9 @@ links:
   `plan_chunks` and `GridPartition`. Start with
   [Coordinates are addresses](../guide/index.md#coordinates-are-addresses) if
   literal coordinates are unfamiliar.
+- **Read many selections, as in training on patches:** see
+  [Training on patches](../examples/training_on_patches.md), then open
+  [`zarr_indexing.iteration`](iteration.md).
 
 The modules are layered: the transform algebra at the bottom, chunk resolution
 and the wire format built on top of it.
@@ -53,6 +56,11 @@ and the wire format built on top of it.
   `with_parts()`, which determine the boxes a read is broken into. Device
   sources require an explicit custom reader that transfers into the supplied
   system-memory output
+- [`zarr_indexing.iteration`](iteration.md) — `iter_values`, `iter_filled` and
+  `read_stacked`, which read many views and load each chunk they share once,
+  `iter_by_chunk`, which orders views by chunk without reading,
+  `plan_selection`, for selections that are read repeatedly, and
+  `select_together`, which selects one region of several arrays by dimension name
 - [`zarr_indexing.reader`](reader.md) — `Reader`, the backend execution boundary
   that obtains the values described by a complete transform; `basic_reader`
   serves conservative duck arrays and `numpy_reader` is selected explicitly by

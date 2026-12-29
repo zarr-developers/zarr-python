@@ -1,4 +1,10 @@
 {
-  "int": 12345,
-  "nat": "NaT"
+  "int": {
+    "data_type": {"name": "numpy.datetime64", "configuration": {"unit": "ns", "scale_factor": 1}},
+    "fill_value": 12345
+  },
+  "nat": {
+    "data_type": {"name": "numpy.datetime64", "configuration": {"unit": "ns", "scale_factor": 1}},
+    "fill_value": "NaT"
+  }
 }

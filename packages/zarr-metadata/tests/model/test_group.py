@@ -373,8 +373,8 @@ def test_a_consolidated_document_is_read_from_where_it_sits() -> None:
         (problem.loc[:4], len(problem.loc) + 1)
         for problem in read_consolidated_metadata_v3(member).problems
     ] == [
-        (("metadata", "g", "acme_extra", "a"), JSON_DEPTH),
         (("metadata", "g", "attributes", "a"), JSON_DEPTH),
+        (("metadata", "g", "acme_extra", "a"), JSON_DEPTH),
         (("metadata", "h", "fill_value", "a"), JSON_DEPTH),
         (("metadata", "h", "codecs", 1), JSON_DEPTH),
     ]

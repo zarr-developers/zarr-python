@@ -762,6 +762,58 @@ def sorted_run_ends(
     return a[run_starts].astype(np.intp, copy=False), run_ends
 
 
+# Below this many items per 16-bit pass, NumPy's stable sort of the full-width indices is
+# faster than radix-sorting them.
+_RADIX_SORT_MIN_ITEMS_PER_PASS = 128
+
+
+def argsort_chunk_indices(
+    chunk_indices: npt.NDArray[np.intp], nchunks: int
+) -> npt.NDArray[np.intp]:
+    """Return the indices that sort `chunk_indices`, each in `range(nchunks)`.
+
+    NumPy sorts integers of at most 16 bits with a radix sort, several times faster than
+    its default sort, so the indices are sorted 16 bits at a time, lowest bits first.
+    With more than 2**16 chunks, each index is first offset by the smallest one, so the
+    number of passes follows the range of chunks the selection touches rather than the
+    size of the grid. For a few indices the plain stable sort is faster and is used
+    instead. Either way the sort is stable, so items that share a chunk keep their
+    order. That order is an implementation detail: the value stored for a repeated index
+    is unspecified.
+    """
+    lowest = 0
+    n_passes = _radix_passes(nchunks - 1)
+    # finding the range costs a few percent of a pass, so only look when it can save one
+    # and the radix sort may still run
+    if n_passes > 1 and chunk_indices.size >= _RADIX_SORT_MIN_ITEMS_PER_PASS:
+        smallest, largest = int(chunk_indices.min()), int(chunk_indices.max())
+        n_passes = _radix_passes(largest)
+        # offsetting costs a subtraction per pass, so only offset when it saves a pass
+        if _radix_passes(largest - smallest) < n_passes:
+            lowest = smallest
+            n_passes = _radix_passes(largest - smallest)
+    if chunk_indices.size < _RADIX_SORT_MIN_ITEMS_PER_PASS * n_passes:
+        return np.argsort(chunk_indices, kind="stable")
+    low_digit = chunk_indices.astype(np.uint16)
+    if lowest:
+        # the low 16 bits of an offset depend only on the low 16 bits of the index and
+        # of `lowest`, and uint16 subtraction wraps
+        low_digit -= np.uint16(lowest & 0xFFFF)
+    order = np.argsort(low_digit, kind="stable")
+    for shift in range(16, 16 * n_passes, 16):
+        offsets = chunk_indices[order]
+        if lowest:
+            offsets -= lowest
+        digit = (offsets >> shift).astype(np.uint16)
+        order = order[np.argsort(digit, kind="stable")]
+    return order
+
+
+def _radix_passes(largest: int) -> int:
+    """Return how many 16-bit radix passes sort non-negative integers up to `largest`."""
+    return max(1, -(largest.bit_length() // -16))
+
+
 @dataclass(frozen=True)
 class IntArrayDimIndexer:
     """Integer array selection against a single dimension."""
@@ -831,7 +883,7 @@ class IntArrayDimIndexer:
             dim_sel_chunk_sorted = dim_sel_chunk[::-1]
         else:
             # sort indices to group by chunk
-            dim_out_sel = np.argsort(dim_sel_chunk)
+            dim_out_sel = argsort_chunk_indices(dim_sel_chunk, nchunks)
             dim_sel = np.take(dim_sel, dim_out_sel)
             dim_sel_chunk_sorted = dim_sel_chunk[dim_out_sel]
 
@@ -1103,38 +1155,34 @@ class BlockIndexer(Indexer):
         for dim_sel, dim_len, dim_grid in zip(selection_normalized, shape, dim_grids, strict=True):
             dim_numchunks = dim_grid.nchunks
 
+            # Block indices are converted to Python integers before any offset is computed
+            # from them: the product of a NumPy integer and a chunk size can overflow.
             if is_integer(dim_sel):
-                if dim_sel < 0:
-                    dim_sel = dim_numchunks + dim_sel
+                block = int(dim_sel)
+                if block < 0:
+                    block += dim_numchunks
 
-                if dim_sel < 0 or dim_sel >= dim_numchunks:
+                if block < 0 or block >= dim_numchunks:
                     raise BoundsCheckError(
                         f"block index out of bounds for dimension with {dim_numchunks} chunk(s)"
                     )
 
-                start = dim_grid.chunk_offset(dim_sel)
-                stop = start + dim_grid.chunk_size(dim_sel)
+                start = dim_grid.chunk_offset(block)
+                stop = start + dim_grid.chunk_size(block)
                 slice_ = slice(start, stop)
 
             elif is_slice(dim_sel):
-                start = dim_sel.start if dim_sel.start is not None else 0
-                stop = dim_sel.stop if dim_sel.stop is not None else dim_numchunks
-
                 if dim_sel.step not in {1, None}:
                     raise IndexError(
                         "unsupported selection item for block indexing; "
                         f"expected integer or slice with step=1, got {type(dim_sel)!r}"
                     )
 
-                # Can't reuse wraparound_indices because it expects a numpy array
-                # We have integers here.
-                if start < 0:
-                    start = dim_numchunks + start
-                if stop < 0:
-                    stop = dim_numchunks + stop
-
-                start = dim_grid.chunk_offset(start) if start < dim_numchunks else dim_len
-                stop = dim_grid.chunk_offset(stop) if stop < dim_numchunks else dim_len
+                # Bounds outside the blocks are moved to the nearest end, as for any slice. One
+                # that starts past the last block is rejected below.
+                first, last, _ = dim_sel.indices(dim_numchunks)
+                start = dim_grid.chunk_offset(first) if first < dim_numchunks else dim_len
+                stop = dim_grid.chunk_offset(last) if last < dim_numchunks else dim_len
                 slice_ = slice(start, stop)
 
             else:
@@ -1346,7 +1394,7 @@ class CoordinateIndexer(Indexer):
         # group points by chunk
         if np.any(np.diff(chunks_raveled_indices) < 0):
             # optimisation, only sort if needed
-            sel_sort = np.argsort(chunks_raveled_indices)
+            sel_sort = argsort_chunk_indices(chunks_raveled_indices, product(cdata_shape))
             selection_broadcast = tuple(dim_sel[sel_sort] for dim_sel in selection_broadcast)
             chunks_raveled_indices = chunks_raveled_indices[sel_sort]
         else:
@@ -1522,7 +1570,8 @@ def check_fields(fields: Fields | None, dtype: np.dtype[Any]) -> np.dtype[Any]:
         raise IndexError(
             f"'fields' argument must be a string or list of strings; found {type(fields)!r}"
         )
-    if fields:
+    # an empty string names a field (one that cannot exist); an empty sequence names none
+    if isinstance(fields, str) or fields:
         if dtype.names is None:
             raise IndexError("invalid 'fields' argument, array does not have any fields")
         try:
@@ -1540,12 +1589,12 @@ def check_fields(fields: Fields | None, dtype: np.dtype[Any]) -> np.dtype[Any]:
         return dtype
 
 
-def check_no_multi_fields(fields: Fields | None) -> Fields | None:
-    if isinstance(fields, list):
-        if len(fields) == 1:
-            return fields[0]
-        elif len(fields) > 1:
+def check_no_multi_fields(fields: Fields | None) -> str | None:
+    if isinstance(fields, list | tuple):
+        if len(fields) > 1:
             raise IndexError("multiple fields are not supported for this operation")
+        # an empty sequence selects no fields, i.e. the whole record
+        return fields[0] if fields else None
     return fields
 
 

@@ -78,6 +78,8 @@ from zarr_metadata.v3.data_type.int8 import INT8_DATA_TYPE
 from zarr_metadata.v3.data_type.numpy_datetime64 import NUMPY_DATETIME64_DATA_TYPE
 from zarr_metadata.v3.data_type.numpy_timedelta64 import NUMPY_TIMEDELTA64_DATA_TYPE
 from zarr_metadata.v3.data_type.struct import STRUCT_DATA_TYPE
+from zarr_metadata.v3.data_type.variable_length_bytes import VARIABLE_LENGTH_BYTES_DATA_TYPE
+from zarr_metadata.v3.data_type.zarr_python_raw_bytes import ZARR_PYTHON_RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ZARR_PYTHON_CONTEXT,
@@ -546,7 +548,7 @@ def test_a_refused_nested_draw_is_a_value_error() -> None:
         CAST_VALUE_CODEC: DEFAULT_STRATEGIES[CAST_VALUE_CODEC],
         _ACME_INT: refused,
     }
-    with pytest.raises(ValueError, match="read in the strategies. scope, is refused"):
+    with pytest.raises(ValueError, match="read in the strategies. context, is refused"):
         find(
             declarations(CAST_VALUE_CODEC, strategies=strategies),
             lambda _field: True,
@@ -582,7 +584,7 @@ def test_scale_offset_takes_a_data_type_the_package_does_not_define(data: st.Dat
 
 def test_a_definition_no_v3_scope_holds_is_a_type_error() -> None:
     zlib = CORE_V2_CONTEXT.codecs["zlib"]
-    with pytest.raises(TypeError, match="which no slot of a Zarr v3 scope holds"):
+    with pytest.raises(TypeError, match="which no slot of a Zarr v3 context holds"):
         declarations(zlib, st.just({}))
 
 
@@ -780,6 +782,11 @@ _FILL_VALUE_SPELLINGS: list[tuple[DataTypeDefinition[Any], FillValueSpelling]] =
     ),
     (BYTES_DATA_TYPE, "array"),
     (BYTES_DATA_TYPE, "base64"),
+    # No spec registers these two; zarr-python reads both spellings of their fill values.
+    (VARIABLE_LENGTH_BYTES_DATA_TYPE, "array"),
+    (VARIABLE_LENGTH_BYTES_DATA_TYPE, "base64"),
+    (ZARR_PYTHON_RAW_BYTES_DATA_TYPE, "array"),
+    (ZARR_PYTHON_RAW_BYTES_DATA_TYPE, "base64"),
     (NUMPY_DATETIME64_DATA_TYPE, "number"),
     (NUMPY_DATETIME64_DATA_TYPE, "NaT"),
     (NUMPY_TIMEDELTA64_DATA_TYPE, "number"),
