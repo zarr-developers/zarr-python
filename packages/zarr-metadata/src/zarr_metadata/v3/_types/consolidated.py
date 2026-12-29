@@ -1,7 +1,8 @@
-"""The types of v3 consolidated metadata: the envelope that the core spec fixes, and the entries as the reference implementation writes them.
+"""The types of v3 consolidated metadata.
 
-This module holds types only and imports no definition.
-`zarr_metadata.v3.consolidated` re-exports its names, and holds the
+These are the envelope that the core spec fixes, and the listed documents as the
+reference implementation writes them. Only types are defined here, and no definition
+is imported. `zarr_metadata.v3.consolidated` re-exports these names. It also holds the
 definition that reads a group's `consolidated_metadata` member.
 """
 
@@ -16,44 +17,43 @@ from zarr_metadata.v3.group import ZarrV3GroupMetadataJSON
 
 
 class ZarrV3ConsolidatedMetadataEnvelopeJSON(TypedDict, closed=True):
-    """
-    The `consolidated_metadata` member of a v3 group document, as the core spec fixes it.
+    """The `consolidated_metadata` member of a v3 group document, as the core spec fixes it.
 
-    The spec allows this one additional field on a group, for historical
-    reasons, and fixes its envelope: `kind` is `"inline"`,
-    `must_understand` is false, and `metadata` is an object. The spec
-    leaves the entries of `metadata` to the reference implementation, so
-    here they are any JSON. `ZarrV3ConsolidatedMetadataJSON` types the
-    entries as the reference implementation writes them: an array or group
-    document at each path.
+    The spec allows this one extra field on a group, for historical reasons. It fixes
+    the envelope: `kind` is `"inline"`, `must_understand` is false and `metadata` is an
+    object. The spec leaves the members of `metadata` to the reference implementation.
+    Here they are any JSON. `ZarrV3ConsolidatedMetadataJSON` types them as v3 array and
+    group documents. `CONSOLIDATED_METADATA_EXTRA_FIELD` reads a group's member as this
+    type.
 
     See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816
     """
 
     kind: Literal["inline"]
-    """How the entries are carried, `"inline"`: in the group's own document."""
+    """How the documents are carried. Always `"inline"`, in the group's own document."""
     must_understand: Literal[False]
-    """Always `false`: a reader that does not recognize consolidated metadata may ignore it."""
+    """Always `false`. A reader that does not recognize consolidated metadata may ignore it."""
     metadata: Mapping[str, JSONValue]
-    """The entries, by each node's path from the group, as any JSON."""
+    """The listed documents, by each node's path from the group, as any JSON."""
 
 
 class ZarrV3ConsolidatedMetadataJSON(TypedDict, closed=True):
-    """
-    Inline consolidated metadata embedded in a v3 group.
+    """The `consolidated_metadata` member that the reference implementation writes.
 
-    The `metadata` map contains only v3 array and group entries. V2 entries
-    are excluded from this interoperability convention by design. The v3 core
-    specification acknowledges `consolidated_metadata` as a historical
-    additional field and fixes this envelope, but leaves the entries to the
-    reference implementation:
-      https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816
+    It has the members of `ZarrV3ConsolidatedMetadataEnvelopeJSON`. Each member of
+    `metadata` is typed as a v3 array or group document. A v2 document is not allowed. A
+    listed group may carry its own `consolidated_metadata` member. No specification
+    defines the listed documents. `CONSOLIDATED_METADATA_EXTRA_FIELD` reads a group's
+    member as the envelope type, not as this one. `ZarrV3ConsolidatedMetadata` reads the
+    listed documents.
+
+    See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816
     """
 
     kind: Literal["inline"]
-    """How the entries are carried, `"inline"`: in the group's own document."""
+    """How the documents are carried. Always `"inline"`, in the group's own document."""
     must_understand: Literal[False]
-    """Always `false`: a reader that does not recognize consolidated metadata may ignore it."""
+    """Always `false`. A reader that does not recognize consolidated metadata may ignore it."""
     metadata: Mapping[str, ZarrV3ArrayMetadataJSON | ZarrV3GroupMetadataJSON]
     """The metadata document of each node below the group, by its path from the group.
 
@@ -62,15 +62,13 @@ class ZarrV3ConsolidatedMetadataJSON(TypedDict, closed=True):
 
 
 ZARR_V3_CONSOLIDATED_METADATA_KEY: Final = "consolidated_metadata"
-"""The key under which consolidated metadata is embedded in a v3 group document.
+"""The name of the member of a v3 group document that holds consolidated metadata.
 
-Unlike the v2 `.zmetadata` file, this is not a store key: consolidated metadata
-is carried as an additional field inside the group's own `zarr.json`. The core
-spec names the field and its envelope ("For historical reasons, group metadata
-documents may contain an additional field named ``consolidated_metadata``");
-the entry format, like the v2 counterpart, is a reference-implementation
-convention.
-  https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816
+It is a member of the group's own `zarr.json`, not a store key. The v2 counterpart,
+`.zmetadata`, is a store key. The core spec names the member and fixes its envelope.
+The form of the listed documents is a convention of the reference implementation.
+
+See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L802-L816
 """
 
 

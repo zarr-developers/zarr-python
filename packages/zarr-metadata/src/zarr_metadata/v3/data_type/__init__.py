@@ -1,25 +1,31 @@
-"""Zarr v3 data type spec types.
+"""Zarr v3 data type metadata types.
 
 Each v3 data type has its own submodule:
 
-- Core primitives: `bool`, `int8`/`16`/`32`/`64`, `uint8`/`16`/`32`/`64`,
+- Core spec: `bool`, `int8`/`16`/`32`/`64`, `uint8`/`16`/`32`/`64`,
   `float16`/`32`/`64`, `complex64`/`128`, `raw` (for `r<N>`)
-- zarr-extensions: `bytes`, `string`, `fixed_length_utf32`,
-  `numpy_datetime64`, `numpy_timedelta64`, `struct`
-- zarr-python, registered by no specification: `null_terminated_bytes`,
-  `variable_length_bytes`, `zarr_python_raw_bytes` (for `raw_bytes`)
+- zarr-extensions: `bytes`, `string`, `fixed_length_utf32`, `numpy_datetime64`,
+  `numpy_timedelta64`, `struct`
+- zarr-python, defined by no specification: `null_terminated_bytes`,
+  `variable_length_bytes`, `zarr_python_raw_bytes` (for the data type named
+  `raw_bytes`)
 
-Import a data type's types and its definition from its submodule, or from
-this package, which re-exports every name its submodules export:
+Import a data type's names from its submodule or from this package. For a data
+type `<X>` they are:
 
-- `<X>DataTypeName` -- the literal type of the dtype's `data_type` string
-  (or, for named-config dtypes, the literal value of their `name` field)
-- `<X>FillValue` -- the permitted JSON shape of the `fill_value` field
-- the envelope and configuration TypedDicts of named-config dtypes
-  (`fixed_length_utf32`, `null_terminated_bytes`, `numpy_datetime64`,
-  `numpy_timedelta64`, `struct`, `raw_bytes`), the branded
-  `HexFloat<N>` / `Base64Bytes` types, and their validator functions
-- `<X>_DATA_TYPE`, the definition
+- `<X>_DATA_TYPE` is the definition.
+- `<X>DataTypeName` is the type of the data type's name. Where the name is one
+  fixed string, `<X>_DATA_TYPE_NAME` is that string.
+- `<X>FillValue` is the type of the JSON that a `fill_value` of the data type may
+  take.
+- `<X>` and `<X>Configuration` are the types of the declaration in object form and
+  of its `configuration` member. Only a data type with a configuration has them:
+  `fixed_length_utf32`, `null_terminated_bytes`, `numpy_datetime64`,
+  `numpy_timedelta64`, `struct` and zarr-python's `raw_bytes`.
+- `HexFloat16`, `HexFloat32`, `HexFloat64` and `Base64Bytes` are `NewType`s of
+  `str` for fill values written as hex or base64 strings. `hex_float16`,
+  `hex_float32`, `hex_float64` and `base64_bytes` check a string and return it as
+  that type.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 """

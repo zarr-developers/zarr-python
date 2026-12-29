@@ -1,18 +1,23 @@
 """Types, models and readers for Zarr v2 and v3 metadata documents.
 
-This namespace is a convenience: it re-exports the names most code needs,
-with Zarr v3 first. Each name also has one home module, where its
-documentation lives:
+A convenience namespace that re-exports the names most code needs. Each name has one
+home module, where its documentation lives:
 
-- `zarr_metadata.v3` and `zarr_metadata.v2`: the JSON types of each
-  document, extension and data type;
-- `zarr_metadata.model`: the document models and their readers;
-- `zarr_metadata.definition`: definitions, scopes and the declaration reader
-  that both formats share;
-- `zarr_metadata.problems`: the problems every reader reports;
-- `zarr_metadata.typed_json`: `check`, the type checker for JSON;
-- `zarr_metadata.json_schema`: JSON Schema output;
+- `zarr_metadata.v3` and `zarr_metadata.v2`: the JSON types of each document, extension
+  and data type.
+- `zarr_metadata.model`: the document models and their readers.
+- `zarr_metadata.definition`: definitions, contexts and the declaration reader that both
+  formats share.
+- `zarr_metadata.problems`: the problems every reader reports.
+- `zarr_metadata.typed_json`: `check`, the type checker for JSON.
+- `zarr_metadata.json_schema`: JSON Schema output.
 - `zarr_metadata.pydantic`: the optional pydantic field types.
+
+For Zarr v3, the namespace holds the models and the JSON types of the documents,
+codecs, chunk grids, chunk key encodings and data types. For Zarr v2, it holds the
+models, the JSON types of the documents, the store keys, `ZarrV2CodecMetadata` and
+`ZarrV2DataTypeMetadata`. The types of the individual v2 codecs and data types are in
+`zarr_metadata.v2`.
 """
 
 from importlib.metadata import version

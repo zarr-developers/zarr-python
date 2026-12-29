@@ -55,7 +55,11 @@ from zarr.core.chunk_grids import (
     normalize_chunks_nd,
     resolve_outer_and_inner_chunks,
 )
-from zarr.core.chunk_key_encodings import ChunkKeyEncodingParams
+from zarr.core.chunk_key_encodings import (
+    ChunkKeyEncoding,
+    ChunkKeyEncodingParams,
+    DefaultChunkKeyEncoding,
+)
 from zarr.core.common import JSON, ChunksLike, ZarrFormat, ceildiv
 from zarr.core.dtype import (
     DateTime64,
@@ -461,6 +465,104 @@ async def test_chunks_initialized(
         observed = sorted(await _shards_initialized(arr.async_array))
         expected = sorted(keys)
         assert observed == expected
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("separator", [".", "/"])
+@pytest.mark.parametrize("path", ["", "foo"])
+async def test_chunks_initialized_large_grid(
+    zarr_format: ZarrFormat, separator: Literal[".", "/"], path: str
+) -> None:
+    """
+    Finding the stored chunks of an array with very many chunks depends on the number of
+    stored chunks, not on the size of the chunk grid.
+    """
+    arr = zarr.create_array(
+        MemoryStore(),
+        name=path,
+        shape=(2**40, 2**40),
+        chunks=(1, 3),
+        dtype="i1",
+        zarr_format=zarr_format,
+        chunk_key_encoding={
+            "name": "default" if zarr_format == 3 else "v2",
+            "separator": separator,
+        },
+    )
+    assert arr.nchunks_initialized == 0
+    arr[2**39, 6] = 1
+    arr[5, 0] = 1
+    arr[5, 2**40 - 1] = 1
+    coords = [(5, 0), (5, (2**40 - 1) // 3), (2**39, 2)]
+    expected = tuple(arr.metadata.encode_chunk_key(c) for c in coords)
+    assert await _shards_initialized(arr.async_array) == expected
+    assert arr.nchunks_initialized == 3
+    assert arr.info_complete()._count_chunks_initialized == 3
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+async def test_chunks_initialized_ignores_other_keys(zarr_format: ZarrFormat) -> None:
+    """
+    Keys under the array's prefix that are not keys of its chunks are not counted.
+    """
+    store = MemoryStore()
+    arr = zarr.create_array(
+        store, name="foo", shape=(10,), chunks=(2,), dtype="i1", zarr_format=zarr_format
+    )
+    arr[2:4] = 1
+    prefix = "c/" if zarr_format == 3 else ""
+    # out of bounds, negative, other spellings of 1, wrong number of dimensions, not a number
+    for name in ("5", "-1", "01", "+1", "1_0", " 1", "1/0", "x", ""):
+        await store.set(f"foo/{prefix}{name}", cpu.Buffer.from_bytes(b""))
+    assert await _shards_initialized(arr.async_array) == (arr.metadata.encode_chunk_key((1,)),)
+    assert arr.nchunks_initialized == 1
+
+
+@pytest.mark.parametrize(
+    ("zarr_format", "chunk_key_encoding"),
+    [
+        (2, {"name": "v2", "separator": "."}),
+        (2, {"name": "v2", "separator": "/"}),
+        (3, {"name": "default", "separator": "/"}),
+        (3, {"name": "default", "separator": "."}),
+        (3, {"name": "v2", "separator": "."}),
+        (3, {"name": "v2", "separator": "/"}),
+    ],
+)
+@pytest.mark.parametrize("shape", [(), (4,), (4, 6)])
+async def test_chunks_initialized_chunk_key_encodings(
+    zarr_format: ZarrFormat, chunk_key_encoding: ChunkKeyEncodingParams, shape: tuple[int, ...]
+) -> None:
+    """
+    Stored chunks are found for every chunk key encoding, including for 0-d arrays, whose
+    only chunk has a placeholder key.
+    """
+    arr = zarr.create_array(
+        MemoryStore(),
+        name="foo",
+        shape=shape,
+        chunks=tuple(2 for _ in shape),
+        dtype="i1",
+        zarr_format=zarr_format,
+        chunk_key_encoding=chunk_key_encoding,
+    )
+    assert arr.nchunks_initialized == 0
+    arr[...] = 1
+    assert arr.nchunks_initialized == arr.nchunks
+    assert await _shards_initialized(arr.async_array) == tuple(arr._iter_shard_keys())
+
+
+async def test_chunks_initialized_without_key_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A chunk key encoding does not have to implement `decode_chunk_key`.
+    """
+    monkeypatch.setattr(
+        DefaultChunkKeyEncoding, "decode_chunk_key", ChunkKeyEncoding.decode_chunk_key
+    )
+    arr = zarr.create_array(MemoryStore(), shape=(10,), chunks=(2,), dtype="i1")
+    arr[2:4] = 1
+    arr[8:] = 1
+    assert await _shards_initialized(arr.async_array) == ("c/1", "c/4")
 
 
 def test_nbytes_stored() -> None:

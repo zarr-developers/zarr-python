@@ -1,7 +1,25 @@
 {
   "all_fields": {
-    "x": 0.0,
-    "y": 1.0,
-    "when": 0
+    "data_type": {
+      "name": "struct",
+      "configuration": {
+        "fields": [
+          {"name": "x", "data_type": "float32"},
+          {"name": "y", "data_type": "float32"},
+          {
+            "name": "when",
+            "data_type": {
+              "name": "numpy.datetime64",
+              "configuration": {"unit": "ns", "scale_factor": 1}
+            }
+          }
+        ]
+      }
+    },
+    "fill_value": {
+      "x": 0.0,
+      "y": 1.0,
+      "when": 0
+    }
   }
 }

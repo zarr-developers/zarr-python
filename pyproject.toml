@@ -47,8 +47,8 @@ requires-python = ">=3.12"
 dependencies = [
     'packaging>=24.0',
     'numpy>=2',
-    # 0.16.6 and 0.17.1 refuse to unpickle untrusted data (GHSA-jqc8-qjfv-5m6r); 0.17.0 does not.
-    'numcodecs>=0.16.6,!=0.17.0',
+    # 0.18.0 fixes memory-safety bugs in decoding that Zarr cannot guard against from outside.
+    'numcodecs>=0.18.0',
     'google-crc32c>=1.5',
     'typing_extensions>=4.14',
     'donfig>=0.8',
@@ -116,12 +116,12 @@ test = [
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "numpydoc==1.11.0",
-    "hypothesis==6.170.27",
+    "hypothesis==6.170.36",
     "pytest-reportlog==1.0.0",
     "pytest-xdist==3.8.0",
     "pytest-benchmark==5.3.1",
-    "pytest-codspeed==5.0.4",
-    "uv==0.13.12",
+    "pytest-codspeed==5.1.0",
+    "uv==0.13.13",
 ]
 remote-tests = [
     {include-group = "test"},
@@ -129,7 +129,7 @@ remote-tests = [
     "obstore>=0.5.1",
     "botocore",
     "s3fs>=2023.10.0",
-    "moto[s3,server]==5.2.6",
+    "moto[s3,server]==5.2.7",
     "requests==2.34.2",
 ]
 release = [
@@ -137,13 +137,13 @@ release = [
 ]
 docs = [
     # Doc building
-    "mkdocs-material[imaging]==9.8.2",
+    "mkdocs-material==9.8.2",
     "mkdocs==1.6.1",
     "mkdocstrings==1.0.8",
     "mkdocstrings-python==2.0.11",
     "mike==2.2.0",
     "mkdocs-redirects==1.2.3",
-    "markdown-exec[ansi]==1.14.0",
+    "markdown-exec[ansi]==1.14.1",
     "griffe-inherited-docstrings==1.1.4",
     "ruff==0.17.6",
     # Changelog generation
@@ -161,6 +161,13 @@ dev = [
     "universal-pathlib",
     "mypy==2.4.1",
 ]
+
+[tool.uv]
+# numpydoc declares a dependency on sphinx for its Sphinx extension, but we only use its
+# docstring parser (`numpydoc.docscrape`), which does not import sphinx. Leaving sphinx out
+# also keeps docutils out of uv.lock: no sphinx release supporting Python 3.12 allows
+# docutils>=0.23.1, the first version without CVE-2026-144963 and CVE-2026-144966.
+exclude-dependencies = ["sphinx"]
 
 [tool.coverage.report]
 exclude_also = [
@@ -252,7 +259,7 @@ dependency-groups = ["remote-tests"]
 extra-dependencies = [
     'packaging==24.*',
     'numpy==2.0.*',
-    'numcodecs==0.16.*',
+    'numcodecs==0.18.*',
     'fsspec==2023.10.0',
     's3fs==2023.10.0',
     'universal_pathlib==0.2.0',

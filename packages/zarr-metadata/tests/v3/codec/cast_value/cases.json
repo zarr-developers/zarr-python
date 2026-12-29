@@ -3,12 +3,12 @@
     "name": "cast_value",
     "configuration": {"data_type": "uint8"}
   },
-  "named_config_dtype": {
+  "object_dtype": {
     "name": "cast_value",
     "configuration": {
       "data_type": {
-        "name": "numpy.datetime64",
-        "configuration": {"unit": "ns", "scale_factor": 1}
+        "name": "int16",
+        "configuration": {}
       }
     }
   },
@@ -51,7 +51,7 @@
       "scalar_map": {
         "encode": [
           ["NaN", 0],
-          ["+Infinity", 0],
+          ["Infinity", 0],
           ["-Infinity", 0]
         ]
       }
