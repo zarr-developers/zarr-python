@@ -14,7 +14,8 @@ from hypothesis.stateful import (
 )
 from obstore.store import LocalStore, MemoryStore, S3Store
 
-from zarr.core.buffer import Buffer, cpu
+from zarr.abc.store import ByteRequest, OffsetByteRequest, RangeByteRequest, SuffixByteRequest
+from zarr.core.buffer import Buffer, cpu, default_buffer_prototype
 from zarr.core.sync import _collect_aiterator
 from zarr.storage import ObjectStore
 from zarr.testing.stateful import ZarrHierarchyStateMachine
@@ -98,6 +99,27 @@ class TestObjectStore(StoreTests[ObjectStore[LocalStore], cpu.Buffer]):
         # Test two memory stores cannot be equal
         second_memory_store = ObjectStore(MemoryStore())
         assert new_memory_store != second_memory_store
+
+    @pytest.mark.parametrize(
+        "byte_range",
+        [None, RangeByteRequest(1, 3), OffsetByteRequest(1), SuffixByteRequest(3)],
+    )
+    async def test_get_partial_values_missing_key(
+        self, store: ObjectStore[LocalStore], byte_range: ByteRequest | None
+    ) -> None:
+        """A missing key reads as None and does not affect the other requests."""
+        await store.set("a", self.buffer_cls.from_bytes(b"0123"))
+        first, missing, last = await store.get_partial_values(
+            default_buffer_prototype(),
+            [("a", byte_range), ("missing", byte_range), ("a", None)],
+        )
+        expected = await store.get("a", default_buffer_prototype(), byte_range)
+        assert expected is not None
+        assert first is not None
+        assert first.to_bytes() == expected.to_bytes()
+        assert missing is None
+        assert last is not None
+        assert last.to_bytes() == b"0123"
 
     def test_pickle_uses_outer_unpickler(self, store: ObjectStore[LocalStore]) -> None:
         """Test that a restricted unpickler sees every class that is loaded, see GHSA-2q52."""
