@@ -25,10 +25,13 @@ from zarr_metadata import (
 from zarr_metadata._json import JSON_DEPTH, value_at
 from zarr_metadata.definition import (
     AcceptedDeclaration,
+    ConstantFillValue,
     EmptyConfiguration,
     Nested,
     canonical_fill_value,
+    default_fill_value,
     fill_value_problems,
+    named_fill_value,
     resolve,
 )
 from zarr_metadata.model import (
@@ -165,9 +168,29 @@ def test_error_a_fill_value_of_the_wrong_json_type(
     assert _problems(data_type, fill_value) == [((), "invalid_type")]
 
 
-def test_error_a_fill_value_that_is_not_json() -> None:
-    # A float's NaN is written as the string "NaN"; the number NaN is not JSON.
-    assert _problems("float32", math.nan) == [((), "invalid_value")]
+@pytest.mark.parametrize(
+    ("data_type", "fill_value", "at"),
+    [
+        ("float16", -math.inf, ()),
+        ("float32", math.nan, ()),
+        ("float64", math.inf, ()),
+        ("complex64", [0.0, math.nan], (1,)),
+        ("complex128", [math.inf, 0.0], (0,)),
+        (STRUCT, {"a": 0, "b": math.nan}, ("b",)),
+    ],
+)
+def test_error_a_non_finite_float_fill_value_written_as_a_number(
+    data_type: JSONValue, fill_value: object, at: tuple[str | int, ...]
+) -> None:
+    # A float's NaN is written as the string "NaN", not as the number, and
+    # so is each component of a complex value and each float field.
+    assert _problems(data_type, fill_value) == [(at, "invalid_value")]
+
+
+def test_a_fill_value_of_a_data_type_nothing_reads_may_be_any_number() -> None:
+    # Nothing interprets it, so a non-finite number is as good as any JSON.
+    resolved, _ = resolve("acme.unread", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
+    assert fill_value_problems(resolved, [math.nan, math.inf]) == ()
 
 
 @pytest.mark.parametrize(
@@ -482,6 +505,71 @@ def test_error_a_canonical_spelling_that_is_not_json_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
+    ("data_type", "value", "named"),
+    [
+        ("float16", math.nan, "NaN"),
+        ("float32", math.inf, "Infinity"),
+        ("float64", -math.inf, "-Infinity"),
+        ("complex64", [math.nan, 1.5], ("NaN", 1.5)),
+        ("complex128", ["0x7ff8000000000000", -math.inf], ("0x7ff8000000000000", "-Infinity")),
+        # Nothing to write by name: a finite number, a name, a hex string.
+        ("float32", 1.5, UNSET),
+        ("float32", "NaN", UNSET),
+        ("float64", "0x7ff8000000000000", UNSET),
+        ("complex64", [1.0, "Infinity"], UNSET),
+        (STRUCT, {"a": 1, "b": math.nan}, {"a": 1, "b": "NaN"}),
+        (STRUCT, {"a": 1, "b": 1.5}, UNSET),
+        # A type that writes no number by name, and one nothing in scope reads.
+        ("int8", 1, UNSET),
+        ("acme.decimal", math.nan, UNSET),
+        # A fill value that is not JSON, or not of the type's shape.
+        ("float32", b"x", UNSET),
+        ("float32", [math.nan], UNSET),
+    ],
+)
+def test_a_fill_value_s_named_spelling_writes_each_number_its_type_names(
+    data_type: JSONValue, value: object, named: object
+) -> None:
+    resolved, _ = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
+    written = named_fill_value(resolved, value)
+    if named is UNSET:
+        assert written is UNSET
+        return
+    assert _alike(written, named), written
+    # The named spelling is a valid fill value of the type.
+    assert fill_value_problems(resolved, written) == ()
+
+
+def _names_raising(configuration: EmptyConfiguration, nested: Nested, value: object) -> JSONValue:
+    raise ValueError("no")
+
+
+def _names_not_json(configuration: EmptyConfiguration, nested: Nested, value: object) -> JSONValue:
+    return cast("JSONValue", {1, 2})
+
+
+def test_error_a_named_spelling_that_raises_says_which_data_type_raised_it() -> None:
+    context = CORE_AND_EXTENSIONS_CONTEXT.union(
+        ZarrV3Context(data_types=[dataclasses.replace(ACME_POINT, fill_value_named=_names_raising)])
+    )
+    resolved, _ = resolve("acme.point", DataTypeDefinition, context)
+    with pytest.raises(ValueError, match="no") as raised:
+        named_fill_value(resolved, {"x": 1})
+    assert raised.value.__notes__ == ["raised by the fill_value_named of 'acme.point'"]
+
+
+def test_error_a_named_spelling_that_is_not_json_is_refused() -> None:
+    context = CORE_AND_EXTENSIONS_CONTEXT.union(
+        ZarrV3Context(
+            data_types=[dataclasses.replace(ACME_POINT, fill_value_named=_names_not_json)]
+        )
+    )
+    resolved, _ = resolve("acme.point", DataTypeDefinition, context)
+    with pytest.raises(TypeError, match="'acme.point': its fill_value_named gives JSON or UNSET"):
+        named_fill_value(resolved, {"x": 1})
+
+
+@pytest.mark.parametrize(
     ("name", "low", "high"),
     [
         ("int8", -(2**7), 2**7 - 1),
@@ -522,3 +610,34 @@ def test_a_complex_fill_value_keeps_what_its_component_rules_found() -> None:
     (found,) = rules({}, {}, (1.0, 0))
     assert (found.loc, found.message, found.kind) == ((1, "x"), "expected >= 1", "invalid_value")
     assert (found.input, dict(found.ctx)) == (0, {"ge": 1})
+
+
+def _not_json_default(configuration: object, nested: object) -> object:
+    return object()
+
+
+def test_error_a_default_fill_value_that_is_not_json_is_a_type_error() -> None:
+    """A data type whose `fill_value_default` gives a value that is not JSON is the extension author's bug, a `TypeError` naming the data type."""
+    definition = DataTypeDefinition(
+        name="acme.odd",
+        configuration=EmptyConfiguration,
+        fill_value_default=cast("Any", _not_json_default),
+    )
+    data_type, _ = resolve("acme.odd", DataTypeDefinition, ZarrV3Context(data_types=[definition]))
+    with pytest.raises(TypeError, match="'acme.odd': its fill_value_default gives JSON or UNSET"):
+        default_fill_value(data_type)
+
+
+def test_error_a_constant_fill_value_that_is_not_json_is_a_type_error() -> None:
+    """A `ConstantFillValue` holds JSON, which it checks when built, so a value that is not JSON fails where it is written rather than when the data type is used."""
+    with pytest.raises(TypeError, match="ConstantFillValue holds JSON, got <object object"):
+        ConstantFillValue(cast("Any", object()))
+
+
+def test_constant_fill_values_are_equal_when_written_the_same_way() -> None:
+    """Two `ConstantFillValue`s are equal, and hash equal, when their values are written the same way, so two data types that differ only in their default are not the same definition. `0`, `False` and `0.0` are three defaults."""
+    defaults = [ConstantFillValue(0), ConstantFillValue(False), ConstantFillValue(0.0)]
+    assert len(set(defaults)) == 3
+    assert ConstantFillValue((0.0, 0.0)) == ConstantFillValue((0.0, 0.0))
+    assert hash(ConstantFillValue("")) == hash(ConstantFillValue(""))
+    assert ConstantFillValue(0) != 0

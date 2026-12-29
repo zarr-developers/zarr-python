@@ -116,6 +116,21 @@ The following sections provide details on breaking changes in Zarr-Python 3.
    `zarr.core.common.ShapeLike` input rather than separate arguments for each dimension.
    Use `resize((10,10))` in place of `resize(10,10)`.
 
+4. Indexing a single element returns a 0-dimensional array - a selection that picks out one
+   element returned a NumPy scalar in Zarr-Python 2. In Zarr-Python 3 it returns a
+   0-dimensional `numpy.ndarray`, which follows the
+   [Python array API standard](https://data-apis.org/array-api/latest/API_specification/generated/array_api.array.__getitem__.html),
+   where `__getitem__` returns an array. Arrays whose shape is `()` changed in the other
+   direction: reading one returned a 0-dimensional `numpy.ndarray` in Zarr-Python 2 and
+   returns a NumPy scalar in Zarr-Python 3. Call `item()` on the result for a Python scalar,
+   or index it with `()` for a NumPy scalar:
+
+   ```diff
+   - value = arr[0]         # numpy.float64
+   + value = arr[0].item()  # float
+   + value = arr[0][()]     # numpy.float64
+   ```
+
 ### The Group class
 
 1. Disallow direct construction - use [`zarr.open_group`][] or [`zarr.create_group`][]

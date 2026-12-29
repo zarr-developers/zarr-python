@@ -1,24 +1,40 @@
-"""Zarr v3 metadata types, and the front door to the v3 definitions.
+"""The JSON types of Zarr v3 metadata, and every v3 definition and context.
 
-This module holds the JSON of any declaration (a bare name or a
-`ZarrV3NamedConfigJSON` envelope) and the node name and path
-types. Each document type is in the submodule for its node: `array`,
-`group` and `consolidated`. The extensions are in `codec`, `data_type`,
-`chunk_grid` and `chunk_key_encoding`, and the v3 kinds and scopes are in
-`definition`.
+The types defined for this module are the JSON of a declaration
+(`ZarrV3DeclarationJSON`: a bare name or a `ZarrV3NamedConfigJSON` object), the JSON of
+an extra field (`ZarrV3ExtensionField`), the node type (`ZarrV3NodeType`), and the node
+name and path (`NodeName`, `NodePath`).
 
-This module also exports every v3 definition (`BYTES_CODEC`,
-`FLOAT64_DATA_TYPE`, `REGULAR_CHUNK_GRID`, ...), the scopes `CORE_CONTEXT`,
-`CORE_AND_EXTENSIONS_CONTEXT` and `ZARR_PYTHON_CONTEXT`, and the scope class `ZarrV3Context`, so that one
-import builds or updates a scope. Each is the same object as in its own
-submodule, where a definition's configuration types and constants are.
+The other names live in submodules:
+
+- `array`, `group` and `consolidated` hold the document types of each node.
+- `codec`, `data_type`, `chunk_grid` and `chunk_key_encoding` hold the extensions: each
+  definition, with its configuration types and constants.
+- `definition` holds the kinds, the declaration aliases, `ZarrV3Kind`,
+  `ZarrV3ContextSlots`, `ZarrV3Context` and the contexts this package provides.
+
+This module also exports every v3 definition (`BYTES_CODEC`, `FLOAT64_DATA_TYPE`,
+`REGULAR_CHUNK_GRID`, ...), the contexts `CORE_CONTEXT`, `CORE_AND_EXTENSIONS_CONTEXT`
+and `ZARR_PYTHON_CONTEXT`, and the context class `ZarrV3Context`. One import is then
+enough to build or update a context. Each is the same object as in its submodule. The
+kinds, the declaration aliases, `ZarrV3Kind` and `ZarrV3ContextSlots` are only in
+`zarr_metadata.v3.definition`.
+
+The deprecated names `CORE` and `CORE_AND_EXTENSIONS` resolve to `CORE_CONTEXT` and
+`CORE_AND_EXTENSIONS_CONTEXT` as module attributes and emit a `DeprecationWarning`.
 """
 
 from typing import TYPE_CHECKING
 
 from zarr_metadata._common import ZarrV3NamedConfigJSON
 from zarr_metadata._renamed import renamed_scope
-from zarr_metadata.v3._common import ZarrV3DeclarationJSON, ZarrV3ExtensionField
+from zarr_metadata.v3._common import (
+    ZARR_V3_NODE_TYPE,
+    ZarrV3DeclarationJSON,
+    ZarrV3ExtensionField,
+    ZarrV3NodeType,
+    is_zarr_v3_node_type,
+)
 from zarr_metadata.v3._core import RENAMED_SCOPES
 from zarr_metadata.v3._hierarchy import NodeName, NodePath
 from zarr_metadata.v3.chunk_grid.rectilinear import RECTILINEAR_CHUNK_GRID
@@ -111,6 +127,7 @@ __all__ = [
     "VLEN_UTF8_CODEC",
     "ZARR_PYTHON_CONTEXT",
     "ZARR_PYTHON_RAW_BYTES_DATA_TYPE",
+    "ZARR_V3_NODE_TYPE",
     "ZSTD_CODEC",
     "NodeName",
     "NodePath",
@@ -118,6 +135,8 @@ __all__ = [
     "ZarrV3DeclarationJSON",
     "ZarrV3ExtensionField",
     "ZarrV3NamedConfigJSON",
+    "ZarrV3NodeType",
+    "is_zarr_v3_node_type",
 ]
 
 
@@ -125,5 +144,14 @@ if not TYPE_CHECKING:
     # Hidden from type checkers, which would otherwise read every missing
     # name of this module as a scope.
     def __getattr__(name: str) -> object:
-        """`CORE` and `CORE_AND_EXTENSIONS`, the scopes' names before they ended in `_CONTEXT`, with a `DeprecationWarning`."""
+        """Return the context that a deprecated name refers to.
+
+        The deprecated names are `CORE` and `CORE_AND_EXTENSIONS`. Emits a
+        `DeprecationWarning`.
+
+        Raises
+        ------
+        AttributeError
+            If `name` is not a deprecated name.
+        """
         return renamed_scope(__name__, name, RENAMED_SCOPES)

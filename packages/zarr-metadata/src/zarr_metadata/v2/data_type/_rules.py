@@ -1,26 +1,34 @@
-"""Rules that several v2 dtype families share: the sizes and byte orders a family allows, the unit of a time type, and a base64 fill value of the item's size."""
+"""Rules that several v2 data type families share.
+
+The rules cover the sizes and byte orders a family allows, the unit of a time type,
+and a base64 fill value of the item's size.
+"""
 
 from __future__ import annotations
 
-import base64
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from zarr_metadata._json import ValidationProblem, shown
-from zarr_metadata._numpy import NUMPY_TIME_UNITS, base64_bytes
+from zarr_metadata._json import ValidationProblem
+from zarr_metadata._numpy import NUMPY_TIME_UNITS, base64_decoded, base64_problems
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from zarr_metadata.definition._definition import Nested
-    from zarr_metadata.v2.data_type.fixed_width import ZarrV2Base64FillValue
-    from zarr_metadata.v2.data_type.scalar import ZarrV2ScalarConfiguration
-    from zarr_metadata.v2.data_type.time import ZarrV2TimeConfiguration
+    from zarr_metadata.v2._types.data_type import (
+        ZarrV2Base64FillValue,
+        ZarrV2ScalarConfiguration,
+        ZarrV2TimeConfiguration,
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class _Sized:
-    """The rules of a family whose types are `sizes` bytes wide. This is a value rather than a closure, so a scope that holds it can be pickled."""
+    """The rules of a family whose types are `sizes` bytes wide.
+
+    It is a dataclass and not a closure, to let a context that holds it be pickled.
+    """
 
     sizes: tuple[int, ...] | None
     orderless: frozenset[int] | None
@@ -52,21 +60,33 @@ class _Sized:
 def sized(
     sizes: tuple[int, ...] | None, orderless: frozenset[int] | None, *, unit: int = 1
 ) -> _Sized:
-    """Return the rules of a family whose types are `sizes` bytes wide. If `sizes` is None, any width is allowed.
+    """Return the rules of a family whose types are `sizes` bytes wide.
 
-    `orderless` is the set of sizes at which the type has no byte order,
-    which NumPy writes as `|`. This is one byte for an integer, every size
-    for bytes and void, and no size for a float. None means every size.
-    At any other size, the typestr must state which end comes first, `<`
-    or `>`. `unit` is the number of bytes that one unit of the size takes:
-    one, or four for `U`, whose size counts code points.
+    Parameters
+    ----------
+    sizes : tuple of int or None
+        The sizes the family allows. None allows any size.
+    orderless : frozenset of int or None
+        The sizes at which the type has no byte order, which NumPy writes as `|`. None
+        means every size. At any other size the typestr must state its byte order, `<`
+        or `>`. An integer has no byte order at one byte, bytes and void at every size,
+        and a float at no size.
+    unit : int, optional
+        The number of bytes that one unit of the size takes. Defaults to 1. It is 4 for
+        `U`, whose size counts code points.
+
+    Returns
+    -------
+    _Sized
+        The rules. They yield a problem for a size that is not in `sizes`, and for a
+        byte order of `|` at a size that is not in `orderless`.
     """
     return _Sized(sizes, orderless, unit)
 
 
 @dataclass(frozen=True, slots=True)
 class _OrderlessAt:
-    """The canonical spelling for a family whose types have no byte order at `sizes` bytes."""
+    """The canonical spelling for a family with no byte order at `sizes` bytes."""
 
     sizes: frozenset[int] | None
 
@@ -78,13 +98,28 @@ class _OrderlessAt:
 
 
 def orderless_at(sizes: frozenset[int] | None) -> _OrderlessAt:
-    """Return the canonical spelling for a family whose types have no byte order at `sizes` bytes. At those sizes the byte order is `|`, as NumPy writes it. None means every size."""
+    """Return the canonical spelling for a family with no byte order at `sizes` bytes.
+
+    Parameters
+    ----------
+    sizes : frozenset of int or None
+        The sizes at which the type has no byte order. None means every size.
+
+    Returns
+    -------
+    _OrderlessAt
+        A `canonical` that writes the byte order as `|` at those sizes. NumPy writes it
+        the same way. Any other configuration is returned unchanged.
+    """
     return _OrderlessAt(sizes)
 
 
 @dataclass(frozen=True, slots=True)
 class _TimeRules:
-    """The rules that `time_rules` returns. This is a value rather than a closure, so a scope that holds it can be pickled."""
+    """The rules that `time_rules` returns.
+
+    It is a dataclass and not a closure, to let a context that holds it be pickled.
+    """
 
     code: Literal["M", "m"]
     unit_required: bool
@@ -122,13 +157,26 @@ class _TimeRules:
 
 
 def time_rules(code: Literal["M", "m"], *, unit_required: bool = True) -> _TimeRules:
-    """Return the rules of the time family whose type code is `code`: eight bytes with a byte order, and a NumPy time unit in brackets.
+    """Return the rules of the time family whose type code is `code`.
 
-    The v2 spec requires the unit of an array's dtype
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L147-L150).
-    With `unit_required` False, the unit may be left out, as in `<M8`.
-    numcodecs writes a codec's dtype parameter that way for a NumPy time
-    type without a unit.
+    A time type is eight bytes wide, with a byte order of `<` or `>` and a NumPy time
+    unit in brackets.
+
+    Parameters
+    ----------
+    code : {"M", "m"}
+        The type code of the family.
+    unit_required : bool, optional
+        Whether the typestr must state a unit. Defaults to True. The v2 spec requires
+        the unit of an array's dtype
+        (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L147-L150).
+        With False, the unit may be omitted, as in `<M8`. numcodecs writes a codec's
+        dtype parameter that way for a NumPy time type without a unit.
+
+    Returns
+    -------
+    _TimeRules
+        The rules.
     """
     return _TimeRules(code, unit_required)
 
@@ -136,19 +184,32 @@ def time_rules(code: Literal["M", "m"], *, unit_required: bool = True) -> _TimeR
 def sized_base64_rules(
     value: ZarrV2Base64FillValue, size: int | None, *, exact: bool
 ) -> Iterator[ValidationProblem]:
-    """Check that a fill value that is not null is standard-alphabet base64 of exactly `size` bytes, or of at most `size` bytes when `exact` is False. Any size passes when `size` is None, which happens only when the item size is unknown."""
+    """Check that a fill value is standard-alphabet base64 of the item's size.
+
+    Parameters
+    ----------
+    value : str or None
+        The fill value. Null passes.
+    size : int or None
+        The item's size in bytes. None means the size is unknown, and any size passes.
+    exact : bool
+        If True, the value must decode to exactly `size` bytes. If False, it may decode
+        to at most `size` bytes.
+
+    Yields
+    ------
+    ValidationProblem
+        A problem if `value` is not base64, or decodes to a number of bytes that `size`
+        does not allow.
+    """
     if value is None:
         return
-    try:
-        base64_bytes(value)
-    except ValueError:
-        yield ValidationProblem(
-            (), f"expected standard-alphabet base64, got {shown(value)}", "invalid_value"
-        )
+    held = base64_decoded(value)
+    if held is None:
+        yield from base64_problems(value)
         return
     if size is None:
         return
-    held = base64.b64decode(value)
     if (len(held) != size) if exact else (len(held) > size):
         bound = "" if exact else "at most "
         yield ValidationProblem(

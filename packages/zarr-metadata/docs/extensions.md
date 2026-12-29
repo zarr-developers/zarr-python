@@ -17,7 +17,7 @@ A definition is a value, not a class to subclass. It has:
 - a `name`,
 - a `TypedDict` for the configuration's JSON,
 - a `rules` function, when the type cannot express every rule. The function
-  yields the spec violations in a configuration.
+  yields the problems in a configuration.
 
 A v3 codec definition also says:
 
@@ -33,7 +33,7 @@ from typing_extensions import TypedDict
 
 from zarr_metadata import ValidationProblem
 from zarr_metadata.definition import Nested
-from zarr_metadata.v3.definition import CORE_AND_EXTENSIONS_CONTEXT, CodecDefinition, ZarrV3Context
+from zarr_metadata.v3.definition import CORE_AND_EXTENSIONS_CONTEXT, BytesBytesCodecDefinition, ZarrV3Context
 
 
 class AcmeLz4Configuration(TypedDict, closed=True):
@@ -51,10 +51,9 @@ def acme_lz4_rules(
         )
 
 
-ACME_LZ4 = CodecDefinition(
+ACME_LZ4 = BytesBytesCodecDefinition(
     name="acme.lz4",
     configuration=AcmeLz4Configuration,
-    kind="bytes_bytes",
     size="dynamic",
     rules=acme_lz4_rules,
 )
@@ -69,9 +68,9 @@ names `acme.lz4` is then checked against this definition.
 **The `TypedDict`**
 
 - It must be a `typing_extensions.TypedDict`.
-- It must say how undeclared keys are handled: `closed=True`,
+- It must say how undeclared members are handled: `closed=True`,
   `extra_items=`, or `closed=False`. An open-by-default `TypedDict` is
-  refused, because it would accept a misspelled key silently.
+  refused, because it would accept a misspelled member silently.
 
 **Its members** must be JSON shapes:
 
@@ -82,9 +81,17 @@ names `acme.lz4` is then checked against this definition.
 - a `TypedDict` or `Mapping[str, V]`,
 - a `NewType` or a type alias.
 
-A number may carry bounds from annotated-types: `Gt`, `Ge`, `Lt`, `Le` or
-`Interval`. Any other `Annotated` metadata is refused when the definition
-is built.
+`Annotated` may add:
+
+- bounds on a number, from annotated-types: `Gt`, `Ge`, `Lt`, `Le` or
+  `Interval`,
+- a step on an integer: `MultipleOf`,
+- bounds on the length of an array or a string: `MinLen`, `MaxLen` or
+  `Len`. For example, `Annotated[tuple[int, ...], MinLen(1)]` is never
+  empty.
+- a note, as a string or a `Doc`.
+
+Any other `Annotated` metadata is refused when the definition is built.
 
 **The rules function**
 
@@ -95,22 +102,50 @@ is built.
 - Show values in messages with `zarr_metadata.problems.shown`. Then they
   read like the package's own messages.
 
-**Pickling.** Define each function at module top level. A model holds the
-definitions that read it, so the model can be pickled only if they can.
+**Pickling.** Define each function at module top level. A model holds its
+context. The model can be pickled only if every definition in that
+context can.
 
 ## Other kinds of definition
 
-Other kinds declare more:
+Other kinds declare more.
 
-- A data type declares its fill value (`fill_value`, `fill_value_rules`,
-  `fill_value_canonical`). It also declares how its values are stored
-  (`storage`).
-- A chunk grid declares which shapes it fits (`shape_rules`) and its chunk
-  lengths (`chunk_lengths`).
-- A codec declares:
-    - what it checks about the chunk it receives (`chunk_rules`),
-    - what it hands on (`transition`),
-    - any pipelines it contains (`pipelines`).
+A data type declares:
+
+- its fill value: `fill_value`, `fill_value_rules` and
+  `fill_value_canonical`,
+- how it writes a non-finite number in a fill value: `fill_value_named`,
+  such as `"NaN"` for a float. The repair readers use it.
+- the fill value an array gets when `create_default` is given none:
+  `fill_value_default`, such as `ConstantFillValue(0)`,
+- how its values are stored: `storage`,
+- the array -> bytes codec an array gets when `create_default` is given no
+  codecs: `array_bytes_codec_default`, such as `vlen-utf8` for `string`.
+  The default, `bytes`, encodes values of a fixed size. A data type whose
+  values vary in size declares its own.
+- what kind of numbers its values are: `number_class`, one of
+  `"integral"`, `"floating_point"`, `"complex"` or `"non_numeric"`. The
+  codecs that are defined only for some kinds of numbers read it.
+  `cast_value` and `scale_offset` refuse a data type that declares
+  complex or non-numeric values. Both accept a data type that does not
+  declare it.
+
+A chunk grid declares:
+
+- which shapes it fits: `shape_rules`,
+- its chunk lengths: `chunk_lengths`.
+
+A codec is defined by the class of its kind: `ArrayArrayCodecDefinition`,
+`ArrayBytesCodecDefinition` or `BytesBytesCodecDefinition`. A codec that
+receives an array declares:
+
+- what it checks about the chunk it receives: `chunk_rules`,
+- its simplest spelling for that chunk: `chunk_canonical`. For example,
+  `bytes` drops an `endian` when each value takes one byte.
+- any pipelines it contains: `pipelines`,
+- what it hands on, for an array -> array codec: `transition`.
+
+A bytes -> bytes codec receives bytes. It declares none of these.
 
 The [`zarr_metadata.v3.definition`](api/v3/definition.md) docstring
 describes each of these.

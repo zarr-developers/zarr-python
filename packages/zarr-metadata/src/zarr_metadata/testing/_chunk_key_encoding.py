@@ -1,4 +1,4 @@
-"""Strategies for each chunk key encoding this package defines."""
+"""Hypothesis strategies for each chunk key encoding this package defines."""
 
 from __future__ import annotations
 
@@ -41,6 +41,10 @@ CHUNK_KEY_ENCODING_STRATEGIES: Final[
         configurations=lambda _strategies: _V2_SEPARATORS
     ),
 }
-"""A strategy for each chunk key encoding: a `separator`, or none, which means the encoding's default."""
+"""The strategy for each chunk key encoding of this package, keyed by its definition.
+
+Each draws a configuration with a `separator`, or with none. A configuration without a
+`separator` means the encoding's default separator.
+"""
 
 __all__ = ["CHUNK_KEY_ENCODING_STRATEGIES"]

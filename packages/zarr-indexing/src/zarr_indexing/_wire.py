@@ -111,11 +111,6 @@ def lower_index_array(raw: Any, where: str) -> np.ndarray[Any, np.dtype[np.intp]
     return np.asarray(arr, dtype=np.intp)
 
 
-def lower_labels(labels: list[str]) -> tuple[str, ...] | None:
-    """All-empty labels collapse to `None` so a label-free domain round-trips."""
-    return None if all(label == "" for label in labels) else tuple(labels)
-
-
 def emit_labels(labels: tuple[str, ...] | None, rank: int) -> list[str]:
     """Emit canonical labels: `[""]*rank` when the domain is unlabeled."""
     return [""] * rank if labels is None else list(labels)

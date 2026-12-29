@@ -7,6 +7,7 @@ import math
 import pickle
 from collections import UserDict
 from collections.abc import Callable
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypeGuard, cast, get_args, get_origin, get_type_hints
 
 import pytest
@@ -24,6 +25,10 @@ from zarr_metadata._json import (
 )
 from zarr_metadata.definition import (
     AcceptedDeclaration,
+    ConstantFillValue,
+    EmptyConfiguration,
+    Nested,
+    RefusedDeclaration,
     UnclaimedDeclaration,
     canonical_of,
     configuration_of,
@@ -42,6 +47,10 @@ from zarr_metadata.model import (
     ZarrV3ArrayMetadataUpdate,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
+    default_array_metadata_v2,
+    default_array_metadata_v3,
+    default_group_metadata_v2,
+    default_group_metadata_v3,
     is_node_name_v3,
     is_node_path_v3,
     read_array_metadata_v2,
@@ -51,19 +60,26 @@ from zarr_metadata.model import (
     read_group_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError, ValidationProblem
+from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context
+from zarr_metadata.v3._definition import variable_length
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
+    ZARR_PYTHON_CONTEXT,
+    ArrayBytesCodecDefinition,
     ArrayExtraFieldDefinition,
     CodecDefinition,
+    DataTypeDefinition,
+    ZarrV3Context,
 )
 
 if TYPE_CHECKING:
     from zarr_metadata.typed_json import JSONValue
     from zarr_metadata.v2.codec import ZarrV2CodecMetadata
     from zarr_metadata.v3 import ZarrV3NamedConfigJSON
+    from zarr_metadata.v3.definition import ZarrV3CodecDeclaration
 
 # --- public exports --------------------------------------------------------
 
@@ -350,13 +366,396 @@ def test_v3_create_default_is_valid_empty_array() -> None:
     assert ZarrV3ArrayMetadata.from_json(m.to_json()) == m
 
 
-def test_v3_create_default_applies_overrides() -> None:
-    """V3 create_default applies keyword overrides over the defaults."""
-    m = ZarrV3ArrayMetadata.create_default(shape=(4, 4), attributes={"a": 1})
-    assert m.shape == (4, 4)
-    assert m.attributes == {"a": 1}
-    # un-overridden fields keep their defaults
-    assert m.data_type.to_json() == "uint8"
+_LITTLE_BYTES: dict[str, Any] = {"name": "bytes", "configuration": {"endian": "little"}}
+
+
+def _grid(*chunk_shape: int) -> dict[str, Any]:
+    return {"name": "regular", "configuration": {"chunk_shape": chunk_shape}}
+
+
+_BUILD_AND_READ: dict[object, tuple[Callable[..., Any], Callable[..., Any]]] = {
+    ZarrV3ArrayMetadata: (default_array_metadata_v3, read_array_metadata_v3),
+    ZarrV3GroupMetadata: (default_group_metadata_v3, read_group_metadata_v3),
+    ZarrV2ArrayMetadata: (default_array_metadata_v2, read_array_metadata_v2),
+    ZarrV2GroupMetadata: (default_group_metadata_v2, read_group_metadata_v2),
+}
+
+
+def _default_document(model: object, arguments: dict[str, Any]) -> dict[str, Any]:
+    build, _ = _BUILD_AND_READ[model]
+    return dict(build(**arguments))
+
+
+def _acme_vlen_text(configuration: EmptyConfiguration, nested: Nested) -> "ZarrV3CodecDeclaration":
+    """The `acme.vlen-text` codec, alone."""
+    return {"name": "acme.vlen-text"}
+
+
+_ACME_TEXT_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
+    ZarrV3Context(
+        data_types=[
+            DataTypeDefinition(
+                name="acme.text",
+                configuration=EmptyConfiguration,
+                fill_value_default=ConstantFillValue(""),
+                array_bytes_codec_default=_acme_vlen_text,
+                storage=variable_length,
+            ),
+            DataTypeDefinition(
+                name="acme.bare-text",
+                configuration=EmptyConfiguration,
+                fill_value_default=ConstantFillValue(""),
+                storage=variable_length,
+            ),
+        ],
+        codecs=[
+            ArrayBytesCodecDefinition(
+                name="acme.vlen-text",
+                configuration=EmptyConfiguration,
+                size="dynamic",
+            )
+        ],
+    )
+)
+"""A scope with an extension's data types whose values vary in size: `acme.text`, which declares its array -> bytes codec `acme.vlen-text`, and `acme.bare-text`, which declares none."""
+
+
+_UINT8_IS_7_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.copy(
+    update={
+        "data_types": {
+            **CORE_AND_EXTENSIONS_CONTEXT.data_types,
+            "uint8": dataclasses.replace(
+                CORE_AND_EXTENSIONS_CONTEXT.data_types["uint8"],
+                fill_value_default=ConstantFillValue(7),
+            ),
+        }
+    }
+)
+
+_V2_UINT_IS_7_CONTEXT = CORE_V2_CONTEXT.copy(
+    update={
+        "data_types": {
+            **CORE_V2_CONTEXT.data_types,
+            "uint": dataclasses.replace(
+                CORE_V2_CONTEXT.data_types["uint"], fill_value_default=ConstantFillValue(7)
+            ),
+        }
+    }
+)
+
+_UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
+    data_types=[DataTypeDefinition(name="uint8", configuration=EmptyConfiguration)]
+)
+
+
+@pytest.mark.parametrize(
+    ("model", "context", "overrides", "expected"),
+    [
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {},
+            {"chunk_grid": _grid(), "fill_value": 0, "codecs": (_LITTLE_BYTES,)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"shape": (4, 0)},
+            {"chunk_grid": _grid(4, 1)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "bool"},
+            {"fill_value": False},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "float32"},
+            {"fill_value": 0.0},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "complex64"},
+            {"fill_value": (0.0, 0.0)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "r16"},
+            {"fill_value": (0, 0)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {
+                "data_type": {
+                    "name": "numpy.datetime64",
+                    "configuration": {"unit": "s", "scale_factor": 1},
+                }
+            },
+            {"fill_value": "NaT"},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {
+                "data_type": {
+                    "name": "struct",
+                    "configuration": {
+                        "fields": (
+                            {"name": "a", "data_type": "int16"},
+                            {"name": "b", "data_type": "bool"},
+                        )
+                    },
+                }
+            },
+            {"fill_value": {"a": 0, "b": False}, "codecs": (_LITTLE_BYTES,)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "string"},
+            {"fill_value": "", "codecs": ({"name": "vlen-utf8"},)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "bytes"},
+            {"fill_value": "", "codecs": ({"name": "vlen-bytes"},)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            ZARR_PYTHON_CONTEXT,
+            {"data_type": "variable_length_bytes"},
+            {"fill_value": "", "codecs": ({"name": "vlen-bytes"},)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            _ACME_TEXT_CONTEXT,
+            {"data_type": "acme.text"},
+            {"fill_value": "", "codecs": ({"name": "acme.vlen-text"},)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            ZARR_PYTHON_CONTEXT,
+            {"data_type": {"name": "raw_bytes", "configuration": {"length_bytes": 2}}},
+            {"fill_value": "AAA="},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"shape": (4,), "chunk_grid": _grid(2), "data_type": "bool", "fill_value": True},
+            {"chunk_grid": _grid(2), "fill_value": True},
+        ),
+        (ZarrV3ArrayMetadata, ZarrV3Context(), {}, {"fill_value": 0, "codecs": (_LITTLE_BYTES,)}),
+        (ZarrV3ArrayMetadata, _UINT8_IS_7_CONTEXT, {}, {"fill_value": 7}),
+        (ZarrV3ArrayMetadata, _UINT8_WITHOUT_DEFAULT_CONTEXT, {}, {"fill_value": 0}),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"extra_fields": {"acme": {"must_understand": False}}, "attributes": {"a": [1]}},
+            {"acme": {"must_understand": False}, "attributes": {"a": (1,)}},
+        ),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {}, {"chunks": (), "fill_value": 0}),
+        (ZarrV2ArrayMetadata, ZarrV2Context(), {}, {"fill_value": 0}),
+        (ZarrV2ArrayMetadata, _V2_UINT_IS_7_CONTEXT, {}, {"fill_value": 7}),
+        (ZarrV2ArrayMetadata, ZarrV2Context(), {"dtype": "|b1"}, {"fill_value": None}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"shape": (0, 3)}, {"chunks": (1, 3)}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"shape": (4,), "chunks": (2,)}, {"chunks": (2,)}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|b1"}, {"fill_value": False}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "<c8"}, {"fill_value": (0.0, 0.0)}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|V2"}, {"fill_value": "AAA="}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "<U2"}, {"fill_value": ""}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "<M8[s]"}, {"fill_value": "NaT"}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|O"}, {"fill_value": None}),
+        (
+            ZarrV2ArrayMetadata,
+            CORE_V2_CONTEXT,
+            {"dtype": "|b1", "fill_value": True},
+            {"fill_value": True},
+        ),
+    ],
+)
+def test_default_array_metadata_derives_the_members_not_given(
+    model: Any,  # noqa: ANN401
+    context: Any,  # noqa: ANN401
+    overrides: dict[str, Any],
+    expected: dict[str, Any],
+) -> None:
+    """A default document derives each member that depends on another, when it is not given itself: the chunk grid (v3) or chunks (v2) from `shape`, one chunk covering the array with a length of 1 for a dimension of length 0; the fill value from the data type's default, `null` for a v2 dtype with none; and, in v3, the codecs from the array -> bytes codec the data type declares, such as `vlen-utf8` for `string` or an extension's own codec, and `bytes` for a data type that declares none. A member given is kept. The document writes the members in the order it always has."""
+    document = _default_document(model, {"context": context, **overrides})
+    assert model.create_default(context=context, **overrides).to_json() == document
+    assert {key: document[key] for key in expected} == expected
+    assert [type(document[key]) for key in expected] == [type(expected[key]) for key in expected]
+    order = (
+        ["zarr_format", "node_type", "shape", "fill_value", "data_type", "chunk_grid", "codecs"]
+        if model is ZarrV3ArrayMetadata
+        else ["zarr_format", "shape", "chunks", "dtype", "fill_value", "order"]
+    )
+    assert [key for key in document if key in order] == order
+
+
+@pytest.mark.parametrize(
+    ("model", "context", "default"),
+    [
+        (ZarrV3ArrayMetadata, CORE_AND_EXTENSIONS_CONTEXT, {"data_type": "uint8"}),
+        (ZarrV3ArrayMetadata, ZarrV3Context(), {"data_type": "uint8"}),
+        (ZarrV3ArrayMetadata, _UINT8_IS_7_CONTEXT, {"data_type": "uint8"}),
+        (ZarrV3ArrayMetadata, _UINT8_WITHOUT_DEFAULT_CONTEXT, {"data_type": "uint8"}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|u1"}),
+        (ZarrV2ArrayMetadata, ZarrV2Context(), {"dtype": "|u1"}),
+    ],
+)
+def test_giving_the_default_data_type_changes_nothing(
+    model: Any,  # noqa: ANN401
+    context: Any,  # noqa: ANN401
+    default: dict[str, Any],
+) -> None:
+    without = {"context": context}
+    assert _default_document(model, {**without, **default}) == _default_document(model, without)
+
+
+def test_the_default_data_type_has_its_fill_value_however_it_is_spelled() -> None:
+    document = default_array_metadata_v3(context=ZarrV3Context(), data_type={"name": "uint8"})
+    assert (document["data_type"], document["fill_value"]) == ({"name": "uint8"}, 0)
+
+
+@pytest.mark.parametrize("model", _BUILD_AND_READ)
+def test_a_default_document_is_the_callers_to_change(model: Any) -> None:  # noqa: ANN401
+    attributes = {"a": {"b": 1}}
+    first = _default_document(model, {"attributes": attributes})
+    pristine = copy.deepcopy(first)
+    mutate_nested_containers(first)
+    assert attributes == {"a": {"b": 1}}
+    assert _default_document(model, {"attributes": attributes}) == pristine
+    shown = model.create_default(attributes=attributes).attributes
+    assert json.dumps(_default_document(model, {"attributes": shown})) == json.dumps(pristine)
+
+
+@pytest.mark.parametrize("not_json", [{1}, {1: "x"}, b"x"])
+@pytest.mark.parametrize("model", _BUILD_AND_READ)
+def test_a_default_document_with_a_value_that_is_not_json_is_the_callers_to_change(
+    model: Any,  # noqa: ANN401
+    not_json: object,
+) -> None:
+    attributes = {"a": not_json, "b": {"c": [1, {"d": 2}]}, "e": MappingProxyType({"f": [3]})}
+    pristine = {"a": copy.deepcopy(not_json), "b": {"c": [1, {"d": 2}]}, "e": {"f": [3]}}
+    document = _default_document(model, {"attributes": attributes})
+    assert document["attributes"] == {"a": not_json, "b": {"c": (1, {"d": 2})}, "e": {"f": (3,)}}
+    mutate_nested_containers(document)
+    assert attributes == pristine
+
+
+def test_a_default_document_copies_the_levels_a_reader_walks() -> None:
+    given: dict[str, Any] = {"a": b"x"}
+    for _ in range(2000):
+        given = {"a": given}
+    held = _default_document(ZarrV3ArrayMetadata, {"attributes": given})["attributes"]
+    copied_levels = 0
+    while held is not given:
+        copied_levels += 1
+        held, given = held["a"], given["a"]
+    assert copied_levels == JSON_DEPTH - 1
+
+
+@pytest.mark.parametrize(
+    ("model", "members", "problems"),
+    [
+        (
+            ZarrV3ArrayMetadata,
+            {"dimension_names": ("x",)},
+            [(("dimension_names",), "invalid_value")],
+        ),
+        (ZarrV3ArrayMetadata, {"shape": (-1,)}, [(("shape", 0), "invalid_value")]),
+        (ZarrV3ArrayMetadata, {"data_type": 1}, [(("data_type",), "invalid_type")]),
+        (ZarrV3ArrayMetadata, {"attributes": {"a": {1}}}, [(("attributes", "a"), "invalid_type")]),
+        (ZarrV3GroupMetadata, {"attributes": {"a": {1}}}, [(("attributes", "a"), "invalid_type")]),
+        (
+            ZarrV3GroupMetadata,
+            {"consolidated_metadata": None},
+            [(("consolidated_metadata",), "invalid_type")],
+        ),
+        (ZarrV2GroupMetadata, {"attributes": {"a": {1}}}, [(("attributes", "a"), "invalid_type")]),
+        (ZarrV2ArrayMetadata, {"chunks": (2,)}, [(("chunks",), "invalid_value")]),
+        (ZarrV2ArrayMetadata, {"shape": (-1,)}, [(("shape",), "invalid_value")]),
+        (ZarrV2ArrayMetadata, {"dtype": 1}, [(("dtype",), "invalid_type")]),
+        (
+            ZarrV2ArrayMetadata,
+            {"dtype": (("a", "foo"),)},
+            [(("dtype", 0, 1), "invalid_value"), (("fill_value",), "invalid_type")],
+        ),
+    ],
+)
+def test_a_default_document_may_have_problems(
+    model: Any,  # noqa: ANN401
+    members: dict[str, Any],
+    problems: list[tuple[tuple[str | int, ...], str]],
+) -> None:
+    document = _default_document(model, members)
+    assert document == {**_default_document(model, {}), **members}
+    _, read = _BUILD_AND_READ[model]
+    assert [(p.loc, p.kind) for p in read(document).problems] == problems
+
+
+@pytest.mark.parametrize(
+    ("model", "members", "missing"),
+    [
+        (ZarrV3ArrayMetadata, {"data_type": "acme.unknown"}, "fill_value"),
+        (ZarrV3ArrayMetadata, {"data_type": UNSET}, "data_type"),
+        (ZarrV2ArrayMetadata, {"dtype": UNSET}, "dtype"),
+    ],
+)
+def test_error_a_default_document_is_never_without_a_required_member(
+    model: Any,  # noqa: ANN401
+    members: dict[str, Any],
+    missing: str,
+) -> None:
+    with pytest.raises(MetadataValidationError) as raised:
+        _default_document(model, members)
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [((missing,), "missing_key")]
+
+
+@pytest.mark.parametrize("model", _BUILD_AND_READ)
+def test_error_a_default_document_takes_no_unknown_member(model: Any) -> None:  # noqa: ANN401
+    with pytest.raises(TypeError, match="unknown member 'shapes'"):
+        _default_document(model, {"shapes": ()})
+
+
+def test_error_create_default_needs_a_fill_value_for_a_data_type_without_a_default() -> None:
+    """A data type that nothing in scope claims has no default fill value, so `create_default` needs one given: the fill value is reported missing."""
+    with pytest.raises(MetadataValidationError) as raised:
+        ZarrV3ArrayMetadata.create_default(data_type="acme.unknown")
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [(("fill_value",), "missing_key")]
+
+
+def test_error_create_default_derives_bytes_for_a_data_type_that_declares_no_codec() -> None:
+    """A data type that declares no array -> bytes codec gets `bytes`, which refuses a data type whose values vary in size. The note names the codecs filled in, since the caller did not write them."""
+    with pytest.raises(MetadataValidationError) as raised:
+        ZarrV3ArrayMetadata.create_default(context=_ACME_TEXT_CONTEXT, data_type="acme.bare-text")
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [(("codecs", 0), "invalid_value")]
+    (note,) = getattr(raised.value, "__notes__", [])
+    assert 'codecs = [{"name": "bytes", "configuration": {"endian": "little"}}]' in note
+
+
+def test_error_create_default_reports_a_member_dropped_and_derives_nothing_from_it() -> None:
+    """A member given as `UNSET` is left out and derives nothing, so the members derived from it keep their defaults, and the only problem is the member dropped. `data_type` is not typed to take `UNSET`, since a document needs it, but an untyped caller can pass it."""
+    dropped = cast("dict[str, Any]", {"data_type": UNSET})
+    with pytest.raises(MetadataValidationError) as raised:
+        ZarrV3ArrayMetadata.create_default(**dropped)
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [(("data_type",), "missing_key")]
+
+
+def test_error_create_default_names_the_members_it_filled_in() -> None:
+    """When the document has a problem, the error notes each member `create_default` filled in, since a default may not fit a member given: here, `dimension_names` given without `shape`."""
+    with pytest.raises(MetadataValidationError) as raised:
+        ZarrV3ArrayMetadata.create_default(dimension_names=("x",))
+    notes = getattr(raised.value, "__notes__", [])
+    assert len(notes) == 1
+    assert notes[0].startswith("create_default filled in the members not given: shape = [], ")
+    assert "dimension_names" not in notes[0]
 
 
 @pytest.mark.parametrize(
@@ -378,7 +777,7 @@ def test_v3_create_default_applies_overrides() -> None:
             },
         ),
         (ZarrV2ArrayMetadata, {"fill_value": 3, "attributes": {"k": "v"}}),
-        (ZarrV2ArrayMetadata, {"dimension_separator": UNSET}),
+        (ZarrV2ArrayMetadata, {"dimension_separator": "/"}),
         (ZarrV2GroupMetadata, {"attributes": {"k": "v"}}),
         (ZarrV2GroupMetadata, {"attributes": UNSET}),
     ],
@@ -388,17 +787,19 @@ def test_v3_create_default_applies_overrides() -> None:
         "v3-group",
         "v3-group-consolidated-model",
         "v2-array",
-        "v2-array-unset",
+        "v2-array-optional-member",
         "v2-group",
         "v2-group-unset",
     ],
 )
-def test_create_default_takes_the_members_update_takes(
+def test_create_default_takes_the_members_replace_takes(
     model: object, members: dict[str, Any]
 ) -> None:
-    """Every model's `create_default` takes the same keyword members as its `update`, including `UNSET` to drop a member and, for a v3 group, a `ZarrV3ConsolidatedMetadata` as `consolidated_metadata`. Applying them at creation gives the same model as applying them afterwards."""
+    """Every model's `create_default` takes the same keyword members as its `replace`, including `UNSET` to drop a member and, for a v3 group, a `ZarrV3ConsolidatedMetadata` as `consolidated_metadata`. For members that no other member is derived from, applying them at creation gives the same model as applying them afterwards: `replace` derives nothing, so a `shape` or data type given to it keeps the grid and fill value of the model it is called on."""
     kind = cast("Any", model)
-    assert kind.create_default(**members) == kind.create_default().update(**members)
+    created = kind.create_default(**members)
+    assert created == kind.create_default().replace(**members)
+    assert created.to_json() == _default_document(model, members)
 
 
 def test_v2_create_default_is_valid_empty_array() -> None:
@@ -415,64 +816,56 @@ def test_v2_create_default_is_valid_empty_array() -> None:
     assert ZarrV2ArrayMetadata.from_json(m.to_json()) == m
 
 
-def test_v2_create_default_applies_overrides() -> None:
-    """V2 create_default applies keyword overrides over the defaults."""
-    m = ZarrV2ArrayMetadata.create_default(shape=(8,), attributes={"k": "v"})
-    assert m.shape == (8,)
-    assert m.attributes == {"k": "v"}
-    assert m.dtype.to_json() == "|u1"  # default dtype unchanged
+# --- V3 replace ------------------------------------------------------------
 
+# Cluster 3: replace same-shape pairs across versions — parametrized
 
-# --- V3 update -------------------------------------------------------------
-
-# Cluster 3: update same-shape pairs across versions — parametrized
-
-UPDATE_NEW_INSTANCE_PARAMS = [
+REPLACE_NEW_INSTANCE_PARAMS = [
     pytest.param(ZarrV3ArrayMetadata, id="v3"),
     pytest.param(ZarrV2ArrayMetadata, id="v2"),
 ]
 
 
-@pytest.mark.parametrize("model_cls", UPDATE_NEW_INSTANCE_PARAMS)
-def test_update_returns_new_instance(
+@pytest.mark.parametrize("model_cls", REPLACE_NEW_INSTANCE_PARAMS)
+def test_replace_returns_new_instance(
     model_cls: type[ZarrV3ArrayMetadata | ZarrV2ArrayMetadata],
 ) -> None:
-    """update returns a new instance with the field replaced, leaving the original unchanged."""
+    """`replace` returns a new instance with the field replaced, leaving the original unchanged."""
     base = model_cls.create_default(shape=(10,))
-    updated = base.update(shape=(20,))
+    updated = base.replace(shape=(20,))
     assert updated.shape == (20,)
     assert base.shape == (10,)  # original unchanged
     assert isinstance(updated, model_cls)
 
 
-UPDATE_NO_ARGS_PARAMS = [
+REPLACE_NO_ARGS_PARAMS = [
     pytest.param(ZarrV3ArrayMetadata, id="v3"),
     pytest.param(ZarrV2ArrayMetadata, id="v2"),
 ]
 
 
-@pytest.mark.parametrize("model_cls", UPDATE_NO_ARGS_PARAMS)
-def test_update_no_args_returns_equal_model(
+@pytest.mark.parametrize("model_cls", REPLACE_NO_ARGS_PARAMS)
+def test_replace_no_args_returns_equal_model(
     model_cls: type[ZarrV3ArrayMetadata | ZarrV2ArrayMetadata],
 ) -> None:
-    """update with no arguments returns a model equal to the original."""
+    """`replace` with no arguments returns a model equal to the original."""
     base = model_cls.create_default()
-    updated = base.update()
+    updated = base.replace()
     assert updated == base
 
 
-# V3-only update tests — kept direct (extra_fields is v3-specific)
+# V3-only replace tests — kept direct (extra_fields is v3-specific)
 
 
-def test_update_can_add_an_extension_member() -> None:
-    """update can add a member the spec does not define, which the model holds in extra_fields."""
+def test_replace_can_add_an_extension_member() -> None:
+    """`replace` can add a member the spec does not define, which the model holds in extra_fields."""
     base = ZarrV3ArrayMetadata.create_default()
-    updated = base.update(extra_fields={"my_ext": {"must_understand": False}})
+    updated = base.replace(extra_fields={"my_ext": {"must_understand": False}})
     assert _written_extra_fields(updated) == {"my_ext": {"must_understand": False}}
 
 
-def test_update_reads_every_member_in_the_models_own_scope() -> None:
-    """`update` reads the new document in the scope the model was read in, so a name that scope leaves unclaimed stays unclaimed. Use `with_context` to read it in another scope.
+def test_replace_reads_every_member_in_the_models_own_scope() -> None:
+    """`replace` reads the new document in the scope the model was read in, so a name that scope leaves unclaimed stays unclaimed. Use `with_context` to read it in another scope.
 
     `zstd` is an extension, so `CORE_CONTEXT` leaves it unclaimed and unchecked.
     """
@@ -480,15 +873,15 @@ def test_update_reads_every_member_in_the_models_own_scope() -> None:
     zstd: ZarrV3NamedConfigJSON = {"name": "zstd", "configuration": {"level": 3, "checksum": False}}
     base = ZarrV3ArrayMetadata.create_default(context=CORE_CONTEXT, codecs=(little, zstd))
     assert isinstance(base.codecs[1], UnclaimedDeclaration)
-    kept = base.update(attributes={"k": 1})
+    kept = base.replace(attributes={"k": 1})
     assert kept.codecs[1] == base.codecs[1]
     assert kept.context == CORE_CONTEXT
-    given = base.with_context(CORE_AND_EXTENSIONS_CONTEXT).update(codecs=(little, zstd))
+    given = base.with_context(CORE_AND_EXTENSIONS_CONTEXT).replace(codecs=(little, zstd))
     assert isinstance(given.codecs[1], AcceptedDeclaration)
 
 
-def test_update_leaves_out_a_member_given_as_unset() -> None:
-    """`update` removes each member that a document may omit when it is given as `UNSET`: `dimension_names`, `attributes`, and a member the spec does not define."""
+def test_replace_leaves_out_a_member_given_as_unset() -> None:
+    """`replace` removes each member that a document may omit when it is given as `UNSET`: `dimension_names`, `attributes`, and a member the spec does not define."""
     base = ZarrV3ArrayMetadata.create_default(
         shape=(2,),
         dimension_names=("x",),
@@ -496,9 +889,9 @@ def test_update_leaves_out_a_member_given_as_unset() -> None:
         extra_fields={"my_ext": {"must_understand": False}},
     )
     for updated, member in (
-        (base.update(dimension_names=UNSET), "dimension_names"),
-        (base.update(attributes=UNSET), "attributes"),
-        (base.update(extra_fields={"my_ext": UNSET}), "my_ext"),
+        (base.replace(dimension_names=UNSET), "dimension_names"),
+        (base.replace(attributes=UNSET), "attributes"),
+        (base.replace(extra_fields={"my_ext": UNSET}), "my_ext"),
     ):
         written = updated.to_json()
         assert member not in written
@@ -617,8 +1010,36 @@ _NOSHUFFLE = {"cname": "lz4", "clevel": 5, "shuffle": "noshuffle", "blocksize": 
             "default",
             {"name": "default", "configuration": {"separator": "/"}},
         ),
+        (
+            "codecs",
+            [{"name": "cast_value", "configuration": {"data_type": "uint16"}}, _LITTLE],
+            [
+                {
+                    "name": "cast_value",
+                    "configuration": {"data_type": "uint16", "rounding": "nearest-even"},
+                },
+                _LITTLE,
+            ],
+        ),
+        (
+            "data_type",
+            {"name": "numpy.datetime64", "configuration": {"unit": "us", "scale_factor": 1}},
+            {"name": "numpy.datetime64", "configuration": {"unit": "μs", "scale_factor": 1}},
+        ),
+        (
+            "data_type",
+            {"name": "numpy.timedelta64", "configuration": {"unit": "us", "scale_factor": 10}},
+            {"name": "numpy.timedelta64", "configuration": {"unit": "μs", "scale_factor": 10}},
+        ),
     ],
-    ids=["blosc-typesize-noshuffle", "zstd-checksum-false", "default-separator"],
+    ids=[
+        "blosc-typesize-noshuffle",
+        "zstd-checksum-false",
+        "default-separator",
+        "cast-value-rounding",
+        "datetime64-microseconds",
+        "timedelta64-microseconds",
+    ],
 )
 def test_two_models_are_one_array_when_their_declarations_read_the_same(
     member: str, left: object, right: object
@@ -629,6 +1050,59 @@ def test_two_models_are_one_array_when_their_declarations_read_the_same(
     assert models[0] == models[1]
     assert hash(models[0]) == hash(models[1])
     assert models[0].to_json() != models[1].to_json()
+
+
+_BIG = {"name": "bytes", "configuration": {"endian": "big"}}
+_TO_UINT8 = {"name": "cast_value", "configuration": {"data_type": "uint8"}}
+_TO_FLOAT32 = {"name": "cast_value", "configuration": {"data_type": "float32"}}
+
+
+def _shard_of(*codecs: object) -> dict[str, object]:
+    return {
+        "name": "sharding_indexed",
+        "configuration": {
+            "chunk_shape": [1],
+            "codecs": list(codecs),
+            "index_codecs": [_LITTLE, {"name": "crc32c"}],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("data_type", "left", "right", "same"),
+    [
+        ("uint8", [_LITTLE], [{"name": "bytes"}], True),
+        ("uint8", [_LITTLE], [_BIG], True),
+        ("uint16", [_LITTLE], [_BIG], False),
+        ("uint8", [_TO_FLOAT32, _LITTLE], [_TO_FLOAT32, _BIG], False),
+        ("uint16", [_TO_UINT8, _LITTLE], [_TO_UINT8, {"name": "bytes"}], True),
+        ("uint8", [_shard_of(_LITTLE)], [_shard_of({"name": "bytes"})], True),
+        ("uint16", [_shard_of(_LITTLE)], [_shard_of(_BIG)], False),
+    ],
+    ids=[
+        "one-byte-endian-or-none",
+        "one-byte-either-endian",
+        "two-bytes-either-endian",
+        "cast-to-four-bytes",
+        "cast-to-one-byte",
+        "shard-of-one-byte",
+        "shard-of-two-bytes",
+    ],
+)
+def test_two_models_are_one_array_when_each_codec_means_the_same_for_its_chunk(
+    data_type: str, left: object, right: object, same: bool
+) -> None:
+    """A codec is compared for the chunk it receives, as `codec_for_chunk` writes it: the `endian` of a `bytes` codec tells two arrays apart only where a value takes several bytes. `refines` agrees with `==`, and `to_json` writes each codec as given."""
+    document = ZarrV3ArrayMetadata.create_default(shape=(2,), data_type=data_type).to_json()
+    models = [
+        ZarrV3ArrayMetadata.from_json({**document, "codecs": codecs}) for codecs in (left, right)
+    ]
+    assert (models[0] == models[1]) is same
+    assert models[0].refines(models[1]) is same
+    assert models[1].refines(models[0]) is same
+    assert models[0].to_json() != models[1].to_json()
+    if same:
+        assert hash(models[0]) == hash(models[1])
 
 
 @pytest.mark.parametrize(
@@ -678,7 +1152,7 @@ def test_two_v2_models_are_one_array_when_their_documents_are_written_alike(
 ) -> None:
     """A v2 model compares by what its document means. For a float type, a fill value written as an integer or as a float is the same value, `0.0` and `-0.0` are different values, and `NaN` equals `NaN`."""
     model = ZarrV2ArrayMetadata.create_default(shape=(2,), chunks=(2,), dtype="<f4")
-    models = [model.update(fill_value=cast("JSONValue", value)) for value in (left, right)]
+    models = [model.replace(fill_value=cast("JSONValue", value)) for value in (left, right)]
     assert (models[0] == models[1]) is same
     if same:
         assert hash(models[0]) == hash(models[1])
@@ -697,12 +1171,12 @@ def test_a_model_pickles_and_copies_with_its_definitions() -> None:
         assert configuration_of(again.codecs[1], GZIP_CODEC) == {"level": 1}
 
 
-def test_update_replaces_a_member_rather_than_merging_into_it() -> None:
-    """update replaces each member it is given whole, and keeps the others."""
+def test_replace_replaces_a_member_rather_than_merging_into_it() -> None:
+    """`replace` replaces each member it is given whole, and keeps the others."""
     base = ZarrV3ArrayMetadata.create_default(
         extra_fields={"a": {"must_understand": False, "x": 1}, "b": {"must_understand": False}}
     )
-    updated = base.update(extra_fields={"a": {"must_understand": False}})
+    updated = base.replace(extra_fields={"a": {"must_understand": False}})
     assert _written_extra_fields(updated) == {
         "a": {"must_understand": False},
         "b": {"must_understand": False},
@@ -1019,30 +1493,34 @@ def test_declaration_rejects_unknown_envelope_member() -> None:
     assert [(problem.loc, problem.kind) for problem in problems] == [(("typo",), "unknown_key")]
 
 
-@pytest.mark.parametrize("field", ["codecs", "storage_transformers"])
-def test_every_extension_point_rejects_must_understand_false(field: str) -> None:
-    """No extension point may be declared ignorable.
+def test_canonical_array_metadata_preserves_optional_unknown_extensions() -> None:
+    codec: ZarrV3NamedConfigJSON = {
+        "name": "acme.codec",
+        "configuration": {"a": 1},
+        "must_understand": False,
+    }
+    transformer: ZarrV3NamedConfigJSON = {"name": "acme.cache", "must_understand": False}
+    model = ZarrV3ArrayMetadata.create_default(
+        codecs=("bytes", codec), storage_transformers=(transformer,)
+    )
 
-    Ignoring a codec gives wrong bytes as surely as ignoring a data type
-    gives wrong values, so `must_understand` is a property of the kind of
-    metadata rather than a per-occurrence choice. The spec names only the
-    three required points; this package reads that as an oversight.
-    """
-    doc: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    doc[field] = ({"name": "optional", "must_understand": False},)
-    assert [problem.loc for problem in read_array_metadata_v3(doc).problems] == [
-        (field, 0, "must_understand")
-    ]
+    canonical = model.canonicalize().to_json()
+    assert canonical["codecs"][-1] == codec
+    assert canonical.get("storage_transformers") == (transformer,)
+    assert model != model.replace(storage_transformers=({"name": "acme.cache"},))
 
 
 @pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
-def test_required_extension_points_reject_must_understand_false(field: str) -> None:
-    """Core extension points needed to locate or decode chunks cannot be ignored."""
-    doc: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    doc[field] = {"name": "optional", "must_understand": False}
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems] == [
-        ((field, "must_understand"), "invalid_value")
-    ]
+def test_error_required_extension_points_reject_must_understand_false(field: str) -> None:
+    """Core extension points needed to locate or decode chunks cannot be ignored, whether or not a definition claims the name. The spec does not support `must_understand: false` there."""
+    doc: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    written = doc[field]
+    named = {"name": written} if isinstance(written, str) else dict(written)
+    for declaration in ({"name": "optional"}, named):
+        doc[field] = {**declaration, "must_understand": False}
+        assert [
+            (problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems
+        ] == [((field, "must_understand"), "invalid_value")]
 
 
 def test_v3_codecs_cannot_be_empty() -> None:
@@ -1168,9 +1646,10 @@ JSON_VALIDATE_CASES: list[Expect[object, frozenset[tuple[str | int, ...]]]] = [
     Expect(None, frozenset(), id="none"),
     Expect({"a": [1, {"b": None}], "c": "x"}, frozenset(), id="nested-containers"),
     Expect((1, 2, 3), frozenset(), id="tuple-array"),
-    Expect(float("nan"), frozenset({()}), id="nan"),
-    Expect(float("inf"), frozenset({()}), id="inf"),
-    Expect(float("-inf"), frozenset({()}), id="negative-inf"),
+    # The readers do not check that a number is finite; that is for the code
+    # that parses the text. (NaN is left out: it does not equal itself.)
+    Expect(float("inf"), frozenset(), id="inf"),
+    Expect(float("-inf"), frozenset(), id="negative-inf"),
     Expect(object(), frozenset({()}), id="object"),
     Expect(b"abc", frozenset({()}), id="bytes"),
     Expect(bytearray(b"abc"), frozenset({()}), id="bytearray"),
@@ -1351,7 +1830,7 @@ V3_DOC_CASES: list[Expect[Callable[[], object], frozenset[tuple[str | int, ...]]
     ),
     Expect(
         _mutate(_build_v3, _set("shape", [1, "x"])),
-        frozenset({("shape",)}),
+        frozenset({("shape", 1)}),
         id="shape-non-int-item",
     ),
     Expect(
@@ -1800,22 +2279,26 @@ def test_array_v3_from_json_materializes_abstract_containers() -> None:
 
 
 def test_from_key_value_rejects_non_standard_json_constant() -> None:
-    """A JavaScript NaN constant outside the attributes is located, not decoded as a fill value."""
-    doc = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    """A NaN constant, which `json.loads` reads, is not a float fill value: the spec writes it by its name."""
+    doc = dict(ZarrV3ArrayMetadata.create_default(data_type="float32").to_json())
     doc["fill_value"] = float("nan")
     raw = json.dumps(doc)
 
-    with pytest.raises(MetadataValidationError, match="fill_value: non-finite float nan"):
+    with pytest.raises(
+        MetadataValidationError,
+        match="fill_value: expected a non-finite value written by its name",
+    ):
         ZarrV3ArrayMetadata.from_key_value({"zarr.json": raw.encode()})
 
 
 @pytest.mark.parametrize(
     ("members", "problems"),
     [
-        ({"fill_value": math.nan}, [(("fill_value",), "invalid_value")]),
-        # The default fill value, 0, is not a boolean. A data type requires
-        # a fill value of that type.
-        ({"data_type": "bool"}, [(("fill_value",), "invalid_type")]),
+        # A float's non-finite fill value is written by its name.
+        ({"data_type": "float32", "fill_value": math.nan}, [(("fill_value",), "invalid_value")]),
+        # A fill value given, 0, is not a boolean. A data type requires a
+        # fill value of that type.
+        ({"data_type": "bool", "fill_value": 0}, [(("fill_value",), "invalid_type")]),
         # Values of more than one byte require an `endian`.
         (
             {"data_type": "int16", "codecs": ({"name": "bytes"},)},
@@ -1855,49 +2338,81 @@ def test_error_create_default_refuses_a_document_with_a_problem(
     ],
     ids=["fill-value-out-of-range", "shape-without-its-grid"],
 )
-def test_error_update_refuses_a_document_with_a_problem(
+def test_error_replace_refuses_a_document_with_a_problem(
     members: ZarrV3ArrayMetadataUpdate, problems: list[tuple[tuple[str | int, ...], str]]
 ) -> None:
     base = ZarrV3ArrayMetadata.create_default(shape=(4,))
     with pytest.raises(MetadataValidationError) as raised:
-        base.update(**members)
+        base.replace(**members)
     assert [(p.loc, p.kind) for p in raised.value.problems] == problems
 
 
-def test_error_update_refuses_to_leave_out_a_member_a_document_holds() -> None:
+def test_error_replace_refuses_to_leave_out_a_member_a_document_holds() -> None:
     base = ZarrV3ArrayMetadata.create_default(shape=(4,))
     with pytest.raises(MetadataValidationError) as raised:
-        base.update(shape=UNSET)  # pyright: ignore[reportArgumentType]
+        base.replace(shape=UNSET)  # pyright: ignore[reportArgumentType]
     assert [(p.loc, p.kind) for p in raised.value.problems] == [(("shape",), "missing_key")]
 
 
 @pytest.mark.parametrize(
-    ("shape", "kind"),
+    ("shape", "loc", "kind"),
     [
-        (5, "invalid_type"),
-        (None, "invalid_type"),
-        (("a",), "invalid_type"),
-        ((-1,), "invalid_value"),
+        (5, ("shape",), "invalid_type"),
+        (None, ("shape",), "invalid_type"),
+        (("a",), ("shape", 0), "invalid_type"),
+        ((-1,), ("shape", 0), "invalid_value"),
     ],
     ids=["a-number", "null", "not-integers", "negative"],
 )
-def test_error_create_default_reports_a_shape_it_cannot_read(shape: object, kind: str) -> None:
+def test_error_create_default_reports_a_shape_it_cannot_read(
+    shape: object, loc: tuple[str | int, ...], kind: str
+) -> None:
     """A shape that cannot be read is reported the way the read reports it, rather than as a failure to derive a grid from it."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV3ArrayMetadata.create_default(shape=shape)  # pyright: ignore[reportArgumentType]
-    assert [(p.loc, p.kind) for p in raised.value.problems] == [(("shape",), kind)]
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [(loc, kind)]
+
+
+@pytest.mark.parametrize(
+    ("model", "members", "problems"),
+    [
+        (ZarrV3ArrayMetadata, {"data_type": 5}, [(("data_type",), "invalid_type")]),
+        (ZarrV3ArrayMetadata, {"data_type": "r12"}, [(("data_type",), "invalid_value")]),
+        (
+            ZarrV3ArrayMetadata,
+            {"data_type": {"name": "fixed_length_utf32", "configuration": {"length_bytes": 3}}},
+            [(("data_type", "configuration", "length_bytes"), "invalid_value")],
+        ),
+        (ZarrV2ArrayMetadata, {"dtype": 5}, [(("dtype",), "invalid_type")]),
+        (ZarrV2ArrayMetadata, {"dtype": "<i3"}, [(("dtype",), "invalid_value")]),
+    ],
+    ids=["v3-a-number", "v3-bits", "v3-configuration", "v2-a-number", "v2-size"],
+)
+def test_error_create_default_reports_a_data_type_it_cannot_read(
+    model: Any,  # noqa: ANN401
+    members: dict[str, Any],
+    problems: list[tuple[tuple[str | int, ...], str]],
+) -> None:
+    """A data type with a problem derives nothing: the fill value and codecs keep their defaults, so the data type's problem is the only one reported, as for a shape it cannot read."""
+    with pytest.raises(MetadataValidationError) as raised:
+        model.create_default(**members)
+    assert [(p.loc, p.kind) for p in raised.value.problems] == problems
 
 
 def test_a_codec_that_is_not_json_is_placed_by_the_definition_that_claims_its_name() -> None:
-    """A codec whose configuration is not JSON takes the kind of the definition that claims its name, as a codec refused for a JSON configuration does. `gzip` is a bytes -> bytes codec, so the pipeline still lacks an array -> bytes codec."""
+    """A codec whose configuration is not JSON is refused, and takes the kind of the definition that claims its name, as a codec refused for a JSON configuration does: `gzip` is a bytes -> bytes codec. A document with a declaration that is not JSON is not typed, so its codecs are not read as a pipeline, and only the codec's own problem is reported."""
     document = {
         **ZarrV3ArrayMetadata.create_default().to_json(),
-        "codecs": [{"name": "gzip", "configuration": {"level": math.nan}}],
+        "codecs": [{"name": "gzip", "configuration": {"level": b"5"}}],
     }
-    assert [(p.loc, p.kind) for p in read_array_metadata_v3(document).problems] == [
-        (("codecs", 0, "configuration", "level"), "invalid_value"),
-        (("codecs",), "invalid_value"),
+    reading = read_array_metadata_v3(document)
+    assert [(p.loc, p.kind) for p in reading.problems] == [
+        (("codecs", 0, "configuration", "level"), "invalid_type"),
     ]
+    codec = reading.pipeline[0].codec
+    assert isinstance(codec, RefusedDeclaration)
+    assert codec.definition is not None
+    assert codec.definition.kind == "bytes_bytes"
 
 
 def test_a_shard_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
@@ -2037,7 +2552,9 @@ def test_missing_key_kind_is_machine_readable() -> None:
     del doc["chunk_key_encoding"]
     problems = read_array_metadata_v3(doc).problems
     assert problems == (
-        ValidationProblem(("chunk_key_encoding",), "missing required key", "missing_key"),
+        ValidationProblem(
+            ("chunk_key_encoding",), "missing required key 'chunk_key_encoding'", "missing_key"
+        ),
     )
 
 
@@ -2083,7 +2600,7 @@ def test_shape_rejects_json_booleans() -> None:
     """JSON booleans are not integers: shape/chunks containing true/false are
     rejected (bool is an int subclass in Python, so isinstance alone passes)."""
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": (True, True)}
-    assert [p.loc for p in read_array_metadata_v3(v3).problems] == [("shape",)]
+    assert [p.loc for p in read_array_metadata_v3(v3).problems] == [("shape", 0), ("shape", 1)]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (True,)}
     assert [p.loc for p in read_array_metadata_v2(v2).problems] == [("chunks",)]
 
@@ -2092,7 +2609,7 @@ def test_shape_rejects_negative_dimensions() -> None:
     """Dimension lengths must be non-negative; a negative entry is invalid_value."""
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": (-1,)}
     assert [(p.loc, p.kind) for p in read_array_metadata_v3(v3).problems] == [
-        (("shape",), "invalid_value")
+        (("shape", 0), "invalid_value")
     ]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (-5,)}
     assert [(p.loc, p.kind) for p in read_array_metadata_v2(v2).problems] == [
@@ -2314,17 +2831,16 @@ def test_v2_absent_dimension_separator_means_dot() -> None:
     '.', not '/': chunk keys of real-world default-separator v2 arrays look
     like '0.0'. The model reports '.' and compares equal to a document that
     writes '.', but `to_json` and `to_key_value` write the document as it was
-    read, without the key. `update` with `UNSET` removes the key."""
-    explicit = ZarrV2ArrayMetadata.create_default()
-    doc = dict(explicit.to_json())
-    del doc["dimension_separator"]
-    model = ZarrV2ArrayMetadata.from_json(doc)
+    read, without the key. `replace` with `UNSET` removes the key."""
+    explicit = ZarrV2ArrayMetadata.create_default(dimension_separator=".")
+    assert explicit.to_json().get("dimension_separator") == "."
+    model = ZarrV2ArrayMetadata.create_default()
     assert model.dimension_separator == "."
     assert "dimension_separator" not in model.to_json()
     assert b"dimension_separator" not in model.to_key_value()[".zarray"]
     assert model == explicit
     assert hash(model) == hash(explicit)
-    removed = explicit.update(dimension_separator=UNSET)
+    removed = explicit.replace(dimension_separator=UNSET)
     assert "dimension_separator" not in removed.to_json()
     assert removed.dimension_separator == "."
 
@@ -2332,12 +2848,10 @@ def test_v2_absent_dimension_separator_means_dot() -> None:
 def test_v2_from_key_value_without_separator_means_dot() -> None:
     """The .zarray store-file path applies the same '.' default for an absent
     dimension_separator key."""
-    doc = {
-        k: v
-        for k, v in ZarrV2ArrayMetadata.create_default().to_json().items()
-        if k not in ("dimension_separator", "attributes")
-    }
     import json as _json
+
+    doc = ZarrV2ArrayMetadata.create_default().to_json()
+    assert "dimension_separator" not in doc
 
     model = ZarrV2ArrayMetadata.from_key_value({".zarray": _json.dumps(doc).encode()})
     assert model.dimension_separator == "."
@@ -2438,41 +2952,48 @@ def test_error_a_declaration_object_in_a_document_is_not_json() -> None:
     ]
     with pytest.raises(MetadataValidationError):
         ZarrV3ArrayMetadata.from_json(document)
-    # `update` refuses a declaration among the members it is given with a
-    # `TypeError`, as `test_error_update_takes_declarations_as_json` shows.
+    # `replace` refuses a declaration among the members it is given with a
+    # `TypeError`, as `test_error_replace_takes_declarations_as_json` shows.
     model = ZarrV3ArrayMetadata.create_default(shape=(2,))
     with pytest.raises(TypeError, match="to_json"):
-        model.update(codecs=cast("Any", (model.codecs[0].to_json(), smuggled)))
+        model.replace(codecs=cast("Any", (model.codecs[0].to_json(), smuggled)))
 
 
 def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     interpreter_writes_4300_digits: None,
 ) -> None:
     # `int` refuses to write more than 4,300 digits. The message gives the
-    # size instead of raising.
+    # size instead of raising. A v2 document's `zarr_format` is compared
+    # with the value as given; a v3 document's is refined first, which
+    # refuses the integer itself.
+    document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000}
+    (problem,) = read_array_metadata_v2(document).problems
+    assert problem.message == f"expected 2, got an integer of {(10**5000).bit_length()} bits"
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000}
     (problem,) = read_array_metadata_v3(document).problems
-    assert problem.message == f"expected 3, got an integer of {(10**5000).bit_length()} bits"
-    (problem,) = resolve(
-        {"name": "gzip", 10**5000: 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
-    )[1]
-    assert problem.message == (
-        f"non-string key an integer of {(10**5000).bit_length()} bits in JSON object"
+    assert (problem.loc, problem.message) == (
+        ("zarr_format",),
+        (
+            f"an integer of {(10**5000).bit_length()} bits has more digits than JSON text "
+            "holds here, as sys.get_int_max_str_digits bounds it"
+        ),
     )
+    problem = resolve({"name": "gzip", 10**5000: 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)[
+        1
+    ][0]
+    assert problem.message == f"non-string key an integer of {(10**5000).bit_length()} bits"
     # When such an integer is inside a container (JSON or not) or a key, the
     # message says the interpreter will not write the value.
     for held in ([10**5000], [10**5000, object()]):
-        document = {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": held}
-        (problem,) = read_array_metadata_v3(document).problems
+        document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": held}
+        (problem,) = read_array_metadata_v2(document).problems
         assert (
-            problem.message == "expected 3, got a value of type list the interpreter will not write"
+            problem.message == "expected 2, got a value of type list the interpreter will not write"
         )
-    (problem,) = resolve(
+    problem = resolve(
         {"name": "gzip", (10**5000,): 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT
-    )[1]
-    assert problem.message == (
-        "non-string key a value of type tuple the interpreter will not write in JSON object"
-    )
+    )[1][0]
+    assert problem.message == "non-string key a value of type tuple the interpreter will not write"
     # The same applies to a value that `refine_json` reports as not JSON at
     # all: a set holding such an integer.
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "attributes": {"a": {10**5000}}}
@@ -2494,10 +3015,17 @@ def test_a_problem_shows_a_value_nested_too_deep_to_write_by_saying_so() -> None
         nested: list[object] = []
         innermost.append(nested)
         innermost = nested
-    document = {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": deep}
+    document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": deep}
     # Only one problem: a value that the literal check refuses is not walked,
     # so the depth rule does not also check it.
     assert [
         (problem.loc, problem.kind, problem.message)
-        for problem in read_array_metadata_v3(document).problems
+        for problem in read_array_metadata_v2(document).problems
+    ] == [(("zarr_format",), "invalid_type", "expected 2, got a value nested too deep to show")]
+    # A v3 document's `zarr_format` is refused the same way.
+    assert [
+        (problem.loc, problem.kind, problem.message)
+        for problem in read_array_metadata_v3(
+            {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": deep}
+        ).problems
     ] == [(("zarr_format",), "invalid_type", "expected 3, got a value nested too deep to show")]

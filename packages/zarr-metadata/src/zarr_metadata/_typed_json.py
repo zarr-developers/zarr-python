@@ -1,38 +1,39 @@
 """JSON values checked against type annotations.
 
-`parser_for` turns an annotation into a parser. A parser is a function
-that takes a JSON value and its location, and returns the typed value and
-every problem found with it. `parser_for` supports only the annotations
-that describe JSON shapes: `int`, `float` for any number, `bool`, `str`,
-`None` for null, `JSONValue`, a `Literal` of JSON scalars, `tuple[T, ...]`
-and `tuple[T1, T2]`, a union of those, an object described by a TypedDict,
-`Mapping[str, V]`, a `NewType` (parsed as its supertype), and a type alias
-(parsed as the type it stands for). This short list keeps the module
-small. Any other annotation has no parser. A number type may carry bounds,
-written with annotated-types as pydantic reads them, for example
-`Annotated[int, Interval(ge=0, le=9)]`. A value outside the bounds is a
-problem. `constraints_of` lists the bounds the checker supports.
+`parser_for` turns an annotation into a parser. A parser takes a JSON value and its
+location. It returns the typed value and every problem found with it. Only the
+annotations that describe JSON shapes have a parser:
 
-A TypedDict is read as the typing spec defines it. This is not always
-what its runtime attributes say. `typeddict_keys` reads which keys the
-TypedDict declares, the type of each, whether each is required, and what
-any other key may hold. A parser returns a value of its annotation: an
-array comes back as a tuple, and an object comes back as a new dict of the
-keys its type allows. A key that a closed TypedDict does not declare is
-reported as `unknown_key` and left out.
+- `int`, `float` (any number), `bool`, `str`, `None` (null) and `JSONValue`
+- a `Literal` of JSON scalars
+- `tuple[T, ...]`, and a tuple of a fixed length such as `tuple[T1, T2]`
+- a union of these
+- an object described by a TypedDict, and `Mapping[str, V]`
+- a `NewType`, parsed as its supertype
+- a type alias, parsed as the type it stands for
 
-`check` is the full entry point for a caller that has a JSON value and a
-TypedDict. The public module `zarr_metadata.typed_json` exports it.
-This module does not know what a declaration is. A caller with its own
-shapes passes a `leaf`. The parser asks the leaf first for every
-annotation at every depth, and uses the parser the leaf returns without
-changes. Parsers are compiled once per annotation and are pure functions
-of the value, so a union branch that did not match leaves no state
-behind.
+A number type may carry bounds. An integer type may carry a step. An array or string
+type may carry bounds on its length. They are written with annotated-types, for example
+`Annotated[int, Interval(ge=0, le=9)]`, `Annotated[int, MultipleOf(4)]` or
+`Annotated[tuple[int, ...], MinLen(1)]`. A value outside the bounds is a problem.
+`constraints_of` lists the supported constraints.
 
-`json_schema` writes the same rules as a JSON Schema. `Schemas` writes
-each shape as the checker reads it. It asks a caller's `SchemaLeaf`
-first, the same way a parser asks a `Leaf`.
+A TypedDict is read as the typing spec defines it. This is not always what its runtime
+attributes say. `typeddict_keys` reads which keys the TypedDict declares, the type of
+each, whether each is required, and what any other key may hold. A parser returns a
+value of its annotation. An array comes back as a tuple. An object comes back as a new
+dict of the members its type allows. A member that a closed TypedDict does not declare
+is reported as `unknown_key` and left out.
+
+`check` is the entry point for a caller that has a JSON value and a TypedDict. The
+public module `zarr_metadata.typed_json` exports it. This module does not know what a
+declaration is. A caller with its own shapes passes a `Leaf`. The parser asks the leaf
+first for every annotation at every depth, and uses the parser the leaf returns
+unchanged. Parsers are compiled once per annotation and are pure functions of the value.
+A union branch that did not match leaves no state behind.
+
+`json_schema` writes the same rules as a JSON Schema. `Schemas` writes each shape as the
+checker reads it. It asks a caller's `SchemaLeaf` first, the way a parser asks a `Leaf`.
 """
 
 from __future__ import annotations
@@ -69,16 +70,19 @@ import annotated_types
 import typing_extensions
 from typing_extensions import NoExtraItems, TypeIs, is_typeddict
 
-from zarr_metadata._common import JSONValue, UserJSONValue
+from zarr_metadata._common import JSONValue
 from zarr_metadata._json import (
+    JSON_DEPTH,
     ValidationProblem,
     choices,
     copied,
-    is_canonical_json,
-    is_json,
+    is_array,
     is_list_or_tuple,
     is_object,
     listed,
+    missing_key,
+    nested_past_the_levels,
+    non_string_key,
     outside_of,
     refine_json,
     shown,
@@ -86,27 +90,39 @@ from zarr_metadata._json import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sized
+
     from zarr_metadata._json import ProblemKind
 
 
 T = TypeVar("T")
 
 Loc: TypeAlias = tuple[str | int, ...]
-"""The location of a value in a document: the keys and indices that lead to it."""
+"""The member names and array indices that lead to a value in a document."""
 
 Parsed: TypeAlias = tuple[object, tuple[ValidationProblem, ...]]
-"""The result of a parser: the typed value, and every problem found with it."""
+"""The typed value and every problem found with it, returned by a parser."""
 
 
 class UnreadConstraintError(TypeError):
-    """Raised for `Annotated` metadata the checker does not read, such as `MultipleOf`."""
+    """`TypeError` for `Annotated` metadata the checker does not support.
+
+    An example is `Predicate`.
+    """
 
 
 Parser: TypeAlias = Callable[[object, Loc], Parsed]
-"""Checks one value at `loc` against one annotation. Compiled once, run many times."""
+"""A check of one value against one annotation.
+
+It takes the value and its `Loc`, and returns a `Parsed`. A parser is compiled once and
+run many times.
+"""
 
 Leaf: TypeAlias = Callable[[object], "Parser | None"]
-"""A caller's own shapes. Asked first for every annotation; returns None to decline."""
+"""A caller's own shapes, as a function from an annotation to its parser.
+
+It is asked first for every annotation. It returns None to decline.
+"""
 
 # The qualifiers a TypedDict key may carry. `typing` and `typing_extensions`
 # may each define one, and a TypedDict may be written with either.
@@ -132,20 +148,44 @@ _ALIASES: Final[tuple[type[typing_extensions.TypeAliasType], ...]] = (
 def problem(
     loc: Loc, message: str, kind: ProblemKind = "invalid_type"
 ) -> tuple[ValidationProblem, ...]:
-    """One problem, as the one-element tuple every parser returns.
+    """Return one problem as a one-element tuple.
 
-    It is a tuple so that a parser can return it directly, and a caller that
-    collects problems can call `found.extend(problem(...))`. The default
-    `kind` means a type mismatch. A value rule passes `"invalid_value"`.
+    A parser can return the tuple directly. A caller that collects problems can pass it
+    to `list.extend`.
+
+    Parameters
+    ----------
+    loc : Loc
+        The location of the problem.
+    message : str
+        What is wrong with the value.
+    kind : ProblemKind, optional
+        The kind of problem. The default, `"invalid_type"`, is a type mismatch. A value
+        rule passes `"invalid_value"`.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        The one problem.
     """
     return (ValidationProblem(loc, message, kind),)
 
 
 def is_integer(value: object) -> TypeIs[int]:
-    """A JSON integer: an `int`, and not a `bool`.
+    """Return whether `value` is a JSON integer.
 
-    `True` is an `int` in Python, but `true` is not a number in JSON, so
-    the code must distinguish the two everywhere a number is expected.
+    A JSON integer is an `int` that is not a `bool`. `True` is an `int` in Python, but
+    `true` is not a number in JSON.
+
+    Parameters
+    ----------
+    value : object
+        The value to test.
+
+    Returns
+    -------
+    bool
+        True if `value` is an `int` and not a `bool`.
     """
     return not isinstance(value, bool) and isinstance(value, int)
 
@@ -154,11 +194,21 @@ def is_integer(value: object) -> TypeIs[int]:
 
 
 def strip_annotation(annotation: object) -> tuple[object, tuple[object, ...]]:
-    """An annotation's type, and the metadata `Annotated` wrapped it in.
+    """Split an annotation into its type and its `Annotated` metadata.
 
-    `Required`, `NotRequired` and `ReadOnly` are qualifiers on a TypedDict
-    key, not part of the value's type. This function removes them together
-    with the `Annotated` layers, in any order they were written.
+    `Required`, `NotRequired` and `ReadOnly` qualify a TypedDict key and are not part of
+    the value's type. They are removed together with the `Annotated` layers, in any
+    order they were written.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation to split.
+
+    Returns
+    -------
+    tuple of (object, tuple of object)
+        The type, and the metadata of every `Annotated` layer, inner layers first.
     """
     metadata: list[object] = []
     while True:
@@ -176,7 +226,20 @@ def strip_annotation(annotation: object) -> tuple[object, tuple[object, ...]]:
 
 
 def unqualified(annotation: object) -> object:
-    """A TypedDict key's annotation with its qualifiers removed and its `Annotated` metadata kept, since that metadata is part of the value's type."""
+    """Return a TypedDict key's annotation with its qualifiers removed.
+
+    `Annotated` metadata is kept, because it is part of the value's type.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation of the key.
+
+    Returns
+    -------
+    object
+        The type, wrapped in `Annotated` when the annotation carried metadata.
+    """
     inner, metadata = strip_annotation(annotation)
     if len(metadata) == 0:
         return inner
@@ -184,11 +247,27 @@ def unqualified(annotation: object) -> object:
 
 
 Qualifier: TypeAlias = Literal["Required", "NotRequired", "ReadOnly"]
-"""The name of a qualifier on a TypedDict key. `typing` and `typing_extensions` may each define one."""
+"""The name of a qualifier on a TypedDict key.
+
+Each name covers the qualifier of `typing` and the one of `typing_extensions`.
+"""
 
 
 def qualifiers(annotation: object) -> frozenset[Qualifier]:
-    """The qualifiers on a TypedDict key, under any `Annotated` layers, in any order."""
+    """Return the qualifiers on a TypedDict key's annotation.
+
+    Qualifiers are found under any `Annotated` layers, in any order.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation of the key.
+
+    Returns
+    -------
+    frozenset of Qualifier
+        The name of each qualifier found.
+    """
     found: set[Qualifier] = set()
     while True:
         origin = get_origin(annotation)
@@ -211,20 +290,44 @@ def is_union(annotation: object) -> bool:
 
 
 def is_alias(annotation: object) -> TypeGuard[typing_extensions.TypeAliasType]:
-    """Whether `annotation` is a type alias that takes no type parameters: `type Level = int`."""
+    """Return whether `annotation` is a type alias that takes no type parameters.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation to test.
+
+    Returns
+    -------
+    bool
+        True for an alias such as `type Level = int`.
+    """
     return isinstance(annotation, _ALIASES) and len(annotation.__type_params__) == 0
 
 
 @functools.cache
 def alias_value(alias: typing_extensions.TypeAliasType) -> object:
-    """The type `alias` stands for, evaluated in the module that defined it; `TypeError` if a name in it does not resolve.
+    """Return the type `alias` stands for, evaluated in the module that defined it.
 
-    Python evaluates the value of a `type` statement on access. An alias
-    made with `TypeAliasType` holds whatever value it was given. An alias
-    that refers to itself, such as
-    `TypeAliasType("Dtype", str | tuple[tuple[str, "Dtype"], ...])`,
-    holds that reference as a string. This function resolves the string in
-    the alias's module.
+    Python evaluates the value of a `type` statement on access. An alias made with
+    `TypeAliasType` holds the value it was given. An alias that refers to itself, such
+    as `TypeAliasType("Dtype", str | tuple[tuple[str, "Dtype"], ...])`, holds that
+    reference as a string. The string is resolved in the alias's module.
+
+    Parameters
+    ----------
+    alias : TypeAliasType
+        A type alias.
+
+    Returns
+    -------
+    object
+        The evaluated type, with any `Annotated` metadata kept.
+
+    Raises
+    ------
+    TypeError
+        If a name in the value does not resolve in the alias's module.
     """
     try:
         # A `type` statement evaluates its value here, so a name in it that
@@ -247,32 +350,25 @@ def alias_value(alias: typing_extensions.TypeAliasType) -> object:
 class TypedDictKeys:
     """The keys a TypedDict defines for an object, read as the typing spec defines them.
 
-    `members` holds every key the TypedDict declares, including keys from
-    its bases. For each key it holds the type of the value and whether the
-    key is required. The type has its qualifiers removed and keeps any
-    `Annotated` metadata, since a constraint there is part of the type.
-    `extra_items` is the type any other key may hold: `Never` when the
-    TypedDict is closed, `object` when it is open, and the `extra_items`
-    type otherwise. `declared` is whether the TypedDict or a base set this
-    explicitly, rather than by default. A TypedDict that sets nothing is
-    open.
+    `typeddict_keys` builds one.
     """
 
     members: Mapping[str, tuple[object, bool]]
-    """Every key it declares, its bases' included, with its value's type and whether it is required.
+    """Each declared key, with the type of its value and whether it is required.
 
-    The type has its qualifiers and `Annotated` metadata peeled.
+    Keys from bases are included. The type has its qualifiers removed and keeps any
+    `Annotated` metadata, since a constraint there is part of the type.
     """
     extra_items: object
-    """What any other key may hold.
+    """The type any undeclared key may hold.
 
     `Never` when the TypedDict is closed, `object` when it is open, and the
     `extra_items` type otherwise.
     """
     declared: bool
-    """Whether the TypedDict or a base said what other keys may hold, rather than defaulting.
+    """Whether the TypedDict or a base set `closed=` or `extra_items=`.
 
-    It is said with `closed=` or `extra_items=`. A TypedDict that says nothing is open.
+    A TypedDict where neither is set anywhere is open.
     """
 
     @property
@@ -282,36 +378,54 @@ class TypedDictKeys:
 
     @property
     def closed(self) -> bool:
-        """Whether undeclared keys are forbidden: `closed=True`, or `extra_items=Never`."""
+        """Whether undeclared keys are forbidden.
+
+        True for `closed=True` and for `extra_items=Never`.
+        """
         extra_items = strip_annotation(self.extra_items)[0]
         return extra_items is Never or extra_items is NoReturn
 
     @property
     def open(self) -> bool:
-        """Whether an undeclared key may hold any value: the default, or `closed=False`."""
+        """Whether an undeclared key may hold any value.
+
+        True by default, for `closed=False` and for `extra_items=object`.
+        """
         return strip_annotation(self.extra_items)[0] is object
 
 
 @functools.cache
 def typeddict_keys(typeddict: type) -> TypedDictKeys:
-    """The keys `typeddict` defines for an object; `TypeError` if its annotations do not resolve.
+    """Return the keys `typeddict` defines for an object, by the rules of the typing spec.
 
-    Whether a key is required follows the spec. A `Required` or
-    `NotRequired` qualifier decides it. Otherwise the `total` setting of
-    the class that declared the key decides it. This function reads the
-    qualifiers from the evaluated annotations, each evaluated in the
-    module where its class was defined. It cannot use the runtime's
-    `__required_keys__` for this, because the runtime computes it before
-    the annotations are evaluated: an annotation written as a string (and
-    `from __future__ import annotations` makes every annotation a string)
-    hides its qualifier. For a key with no qualifier, `__required_keys__`
-    is correct and reflects the `total` setting that applied.
+    A `Required` or `NotRequired` qualifier decides whether a key is required. Without
+    one, the `total` setting of the class that declared the key decides. Qualifiers are
+    read from the evaluated annotations, each evaluated in the module where its class
+    was defined. The runtime's `__required_keys__` does not see a qualifier in an
+    annotation written as a string, and `from __future__ import annotations` makes every
+    annotation a string.
 
-    Openness also follows the spec. `closed=True` closes the TypedDict,
-    `extra_items=` sets the type of every other key, and `closed=False`
-    opens it. A TypedDict that sets none of these inherits the setting of
-    its bases (the runtime does not record this), or is open when no base
-    sets either.
+    `closed=True` closes the TypedDict, `extra_items=` sets the type of every other key,
+    and `closed=False` opens it. A TypedDict that sets none of these inherits the
+    setting of its bases. It is open when no base sets one.
+
+    Parameters
+    ----------
+    typeddict : type
+        A TypedDict class.
+
+    Returns
+    -------
+    TypedDictKeys
+        The declared keys, and what any other key may hold.
+
+    Raises
+    ------
+    TypeError
+        If an annotation or `extra_items` does not resolve in its module, if the
+        evaluated annotations and the runtime disagree on the keys, if a key is both
+        `Required` and `NotRequired`, or if the bases disagree on what an undeclared key
+        may hold.
     """
     hints = dict(_hints(typeddict))
     required_at_runtime = cast("frozenset[str]", getattr(typeddict, "__required_keys__", ()))
@@ -341,23 +455,37 @@ def typeddict_keys(typeddict: type) -> TypedDictKeys:
 
 @functools.cache
 def _hints(typeddict: type) -> Mapping[str, object]:
-    """Every key's annotation, evaluated in the module of the class that declared the key.
+    """Return each key's annotation, evaluated in the module of its declaring class.
 
-    This is what the typing spec requires, and `get_type_hints` does not
-    fully do it. `get_type_hints` evaluates every inherited annotation in
-    the subclass's own module. If a base in another module wrote a string
-    inside an annotation, such as `tuple["Local", ...]`, that string is
-    evaluated where `Local` may mean something else, or nothing. This
-    happens because the runtime ties a module only to a string at the top
-    level of an annotation. `get_type_hints` also looks up names in the
-    class's module before the module a string is tied to, so an inherited
-    `x: "Foo"` resolves to the subclass's `Foo` when both modules define
-    one. To avoid both problems, this function takes a base's keys from
-    the base, and evaluates the class's own keys (those no base provided)
-    in its module with nothing else in scope. On Python 3.11,
-    `typing.TypedDict` does not record a class's bases, so every key is
-    evaluated as the class's own. That is correct unless a string nested in
-    a base's annotation names something that only the base's module has.
+    The typing spec requires this, and `get_type_hints` does not fully do it.
+    `get_type_hints` evaluates every inherited annotation in the subclass's module. A
+    string inside a base's annotation, such as `tuple["Local", ...]`, is then evaluated
+    where `Local` may mean something else, or nothing. `get_type_hints` also looks up
+    names in the class's module first. An inherited `x: "Foo"` then resolves to the
+    subclass's `Foo` when both modules define one.
+
+    To avoid both problems, a base's keys are taken from the base. The class's own keys
+    (those no base provided) are evaluated in its module, with no other namespace.
+
+    On Python 3.11, `typing.TypedDict` does not record a class's bases, and every key is
+    evaluated as the class's own. That is correct unless a string nested in a base's
+    annotation names something that only the base's module has.
+
+    Parameters
+    ----------
+    typeddict : type
+        A TypedDict class.
+
+    Returns
+    -------
+    Mapping of str to object
+        The evaluated annotation of each key, with qualifiers and `Annotated` metadata
+        kept.
+
+    Raises
+    ------
+    TypeError
+        If an annotation does not resolve in its module.
     """
     bases = _typeddict_bases(typeddict)
     hints: dict[str, object] = {}
@@ -380,7 +508,10 @@ def _hints(typeddict: type) -> Mapping[str, object]:
 
 
 def _written(typeddict: type) -> dict[str, object]:
-    """A TypedDict's annotations, including its bases', evaluated only as far as they evaluate without errors."""
+    """Return a TypedDict's annotations, including its bases'.
+
+    Each is evaluated only as far as it evaluates without an exception.
+    """
     if sys.version_info >= (3, 14):
         import annotationlib
 
@@ -391,7 +522,16 @@ def _written(typeddict: type) -> dict[str, object]:
 
 
 def _openness(typeddict: type) -> tuple[object, bool]:
-    """The type an undeclared key of `typeddict` may hold, and whether it was set explicitly rather than by default."""
+    """Return the type an undeclared key of `typeddict` may hold, and whether it is set.
+
+    The second value is False when the type is the default and no base set one.
+
+    Raises
+    ------
+    TypeError
+        If `extra_items` does not resolve, or if the bases disagree and the class sets
+        neither `closed=` nor `extra_items=`.
+    """
     extra_items = getattr(typeddict, "__extra_items__", NoExtraItems)
     if extra_items is not NoExtraItems:
         return _extra_items_type(typeddict, extra_items), True
@@ -412,7 +552,15 @@ def _openness(typeddict: type) -> tuple[object, bool]:
 
 
 def _extra_items_type(typeddict: type, extra_items: object) -> object:
-    """The `extra_items` type, evaluated in the module of `typeddict`, with `ReadOnly` removed and any `Annotated` metadata kept."""
+    """Return the `extra_items` type, evaluated in the module of `typeddict`.
+
+    `ReadOnly` is removed and any `Annotated` metadata is kept.
+
+    Raises
+    ------
+    TypeError
+        If a name in `extra_items` does not resolve in the module.
+    """
     if isinstance(extra_items, (str, ForwardRef)):
         holder = type(
             "_ExtraItems",
@@ -428,7 +576,10 @@ def _extra_items_type(typeddict: type, extra_items: object) -> object:
 
 
 def _typeddict_bases(typeddict: type) -> tuple[type, ...]:
-    """The TypedDict bases `typeddict` was declared with, without type arguments."""
+    """Return the TypedDict bases `typeddict` was declared with.
+
+    Type arguments are removed.
+    """
     bases: list[type] = []
     for base in getattr(typeddict, "__orig_bases__", ()):
         origin = get_origin(base) or base
@@ -441,12 +592,29 @@ def _typeddict_bases(typeddict: type) -> tuple[type, ...]:
 
 
 def describe(annotation: object, seen: frozenset[object] = frozenset()) -> str:
-    """The name of the annotation in an error message: "an integer", "an object"."""
+    """Return the name of an annotation in a message, such as "an integer".
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation to name.
+    seen : frozenset of object, optional
+        The type aliases already being named. An alias in it is named by its own name,
+        which ends an alias that refers to itself.
+
+    Returns
+    -------
+    str
+        The singular name, with its article.
+    """
     return _named(annotation, seen)[0]
 
 
 def _named(annotation: object, seen: frozenset[object]) -> tuple[str, str]:
-    """The singular and plural names of the annotation in an error message: "an integer", "integers"."""
+    """Return the singular and plural names of an annotation in a message.
+
+    Examples are "an integer" and "integers".
+    """
     inner = strip_annotation(annotation)[0]
     if inner is int:
         return "an integer", "integers"
@@ -508,13 +676,19 @@ def _named(annotation: object, seen: frozenset[object]) -> tuple[str, str]:
 
 
 def _strings_only(annotation: object) -> bool:
-    """Whether `annotation` is a `Literal` of strings, which the name "a string" covers."""
+    """Return whether `annotation` is a `Literal` of strings.
+
+    The name "a string" covers such a `Literal`.
+    """
     inner = strip_annotation(annotation)[0]
     return get_origin(inner) is Literal and all(isinstance(value, str) for value in get_args(inner))
 
 
 def _holds(annotation: object, alias: object, seen: frozenset[object]) -> bool:
-    """Whether `alias` occurs in `annotation`, following any aliases in it. Used to tell whether an alias refers to itself."""
+    """Return whether `alias` occurs in `annotation`, following any aliases in it.
+
+    This tells whether an alias refers to itself.
+    """
     inner = strip_annotation(annotation)[0]
     if inner is alias:
         return True
@@ -527,10 +701,22 @@ def _holds(annotation: object, alias: object, seen: frozenset[object]) -> bool:
 
 
 def shape_of(annotation: object) -> str | None:
-    """The top-level JSON shape an annotation allows, used to choose a union branch.
+    """Return the top-level JSON shape an annotation allows.
 
-    None means any shape: a JSON value, a union that mixes shapes, or a
-    shape that the caller's `leaf` parses.
+    A union uses the shape to choose which branches to try. `Annotated` metadata,
+    `NewType`s and type aliases are looked through.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation to classify.
+
+    Returns
+    -------
+    str or None
+        One of `"int"`, `"number"`, `"bool"`, `"str"`, `"null"`, `"tuple"` and
+        `"mapping"`. None means any shape: a JSON value, a union, a `Literal` whose
+        values differ in shape, or a shape that the caller's `Leaf` parses.
     """
     inner = strip_annotation(annotation)[0]
     seen: set[object] = set()
@@ -566,7 +752,20 @@ def shape_of(annotation: object) -> str | None:
 
 
 def fixed_length(annotation: object) -> int | None:
-    """The length of an array of a fixed length, such as `tuple[str, int]`; None for any other annotation, including `tuple[int, ...]`."""
+    """Return the length of a fixed-length array annotation such as `tuple[str, int]`.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation to measure. `Annotated` metadata and type aliases are looked
+        through.
+
+    Returns
+    -------
+    int or None
+        The number of elements. None for any other annotation, including `tuple[int,
+        ...]`.
+    """
     inner = _unaliased(annotation)
     if get_origin(inner) is not tuple:
         return None
@@ -577,8 +776,12 @@ def fixed_length(annotation: object) -> int | None:
 
 
 def _has_length(length: int | None, value: object) -> bool:
-    """Whether `value` has `length` elements, when a branch is an array of a fixed length. Any value passes a branch without one."""
-    return length is None or (is_list_or_tuple(value) and len(value) == length)
+    """Return whether `value` is an array of `length` elements.
+
+    Any value passes when `length` is None, which is a branch that is not an array of a
+    fixed length.
+    """
+    return length is None or (is_array(value) and len(value) == length)
 
 
 def has_shape(shape: str | None, value: object) -> bool:
@@ -595,15 +798,62 @@ def has_shape(shape: str | None, value: object) -> bool:
     if shape == "null":
         return value is None
     if shape == "tuple":
-        return isinstance(value, (list, tuple))
+        return is_array(value)
     return isinstance(value, Mapping)  # "mapping"
 
 
 # --- the parsers ---------------------------------------------------------
+#
+# A parser refines what it reads as it checks it, so it takes a value as a
+# document holds it, not only canonical JSON: a scalar comes back as the
+# JSON value it stands for (a `StrEnum` member as its string), an array of
+# any kind of sequence comes back as a tuple, and any mapping as a dict. A
+# container must sit within `JSON_DEPTH` levels of the root of the
+# document, which `loc` locates it below. So a value that is not JSON is
+# reported where it sits, as `refine_json` reports it, and does not hide a
+# problem anywhere else in the document.
+
+
+def _plain(value: object) -> bool:
+    """Return whether `value` is a JSON scalar that needs no refining.
+
+    It is one when `json.loads` builds its exact type: a `str`, `bool`, `float` or None,
+    or an `int` of at most 64 bits. Nearly every value is one, and this is checked
+    first, by type alone.
+    """
+    cls = type(value)
+    if cls is str or cls is bool or cls is float or value is None:
+        return True
+    return cls is int and cast("int", value).bit_length() <= 64
+
+
+def _container(value: object) -> bool:
+    """Return whether `value` is a JSON container as Python represents one.
+
+    A container is a mapping, or a sequence that is not text.
+    """
+    return is_object(value) or is_array(value)
+
+
+def _too_deep(value: object, loc: Loc) -> tuple[ValidationProblem, ...]:
+    """Return the problem for `value`, a container at `loc`, if it is nested too deep.
+
+    A container is too deep when `loc` has `JSON_DEPTH` or more levels, counted from the
+    root of the document. The tuple is empty otherwise.
+    """
+    if len(loc) < JSON_DEPTH:
+        return ()
+    past = nested_past_the_levels(value, loc)
+    return () if past is None else (past,)
 
 
 def _scalar(description: str, admits: Callable[[object], bool]) -> Parser:
     def parse(value: object, loc: Loc) -> Parsed:
+        if not _plain(value) and not _container(value):
+            refined, found = refine_json(value, loc)
+            if len(found) != 0:
+                return value, found
+            value = refined
         if admits(value):
             return value, ()
         return value, problem(loc, f"expected {description}, got {shown(value)}")
@@ -618,21 +868,47 @@ _NUMBER: Final = _scalar(
 _BOOLEAN: Final = _scalar("a boolean", lambda value: isinstance(value, bool))
 _STRING: Final = _scalar("a string", lambda value: isinstance(value, str))
 _NULL: Final = _scalar("null", lambda value: value is None)
-_JSON: Final = _scalar("a JSON value", is_json)
-_USER_JSON: Final = _scalar("a JSON value", lambda value: is_canonical_json(value, finite=False))
+
+
+def _json(value: object, loc: Loc) -> Parsed:
+    """Parse a member annotated `JSONValue`.
+
+    Returns the value refined as JSON. A value that is not JSON is returned unchanged,
+    with every reason it is not JSON, each at its own location.
+    """
+    refined, found = refine_json(value, loc)
+    return (value if len(found) != 0 else refined), found
+
+
+_JSON: Final[Parser] = _json
 
 
 def one_of(allowed: tuple[object, ...]) -> Parser:
-    """A member whose type is a closed set of values.
+    """Return a parser for a closed set of values.
 
-    A value matches an entry when it is equal and of the same type. JSON
-    `true` is not the integer 1, though in Python `True == 1`. If the
-    value's JSON type matches none of the entries (for example a number,
-    where every entry is a string), the problem is a wrong type. If the
-    type matches but the value does not, the problem is a wrong value.
+    A value matches an entry when it is equal and of the same type. JSON `true` is not
+    the integer 1, though `True == 1` in Python. A value whose JSON type matches no
+    entry is an `invalid_type` problem. An example is a number where every entry is a
+    string. A value of a matching type that equals no entry is an `invalid_value`
+    problem.
+
+    Parameters
+    ----------
+    allowed : tuple of object
+        The values the parser accepts.
+
+    Returns
+    -------
+    Parser
+        A parser that returns the value and at most one problem.
     """
 
     def parse(value: object, loc: Loc) -> Parsed:
+        if not _plain(value) and not _container(value):
+            refined, found = refine_json(value, loc)
+            if len(found) != 0:
+                return value, found
+            value = refined
         if not any(value == entry and type(value) is type(entry) for entry in allowed):
             return value, (outside_of(loc, value, allowed),)
         return value, ()
@@ -641,11 +917,27 @@ def one_of(allowed: tuple[object, ...]) -> Parser:
 
 
 def sequence_of(element: Parser) -> Parser:
-    """A member whose type is an array of one element type, parsed element by element."""
+    """Return a parser for an array of one element type.
+
+    Each element is parsed at its index. The parsed array is a tuple.
+
+    Parameters
+    ----------
+    element : Parser
+        The parser of each element.
+
+    Returns
+    -------
+    Parser
+        A parser that returns the tuple and the problems of every element.
+    """
 
     def parse(value: object, loc: Loc) -> Parsed:
-        if not is_list_or_tuple(value):
+        if not is_list_or_tuple(value) and not is_array(value):
             return value, problem(loc, f"expected an array, got {shown(value)}")
+        deep = _too_deep(value, loc)
+        if len(deep) != 0:
+            return value, deep
         entries = value
         parsed: list[object] = []
         found: list[ValidationProblem] = []
@@ -659,11 +951,30 @@ def sequence_of(element: Parser) -> Parser:
 
 
 def fixed_tuple(elements: Sequence[Parser], description: str) -> Parser:
-    """A member whose type is an array of a fixed length, parsed position by position."""
+    """Return a parser for an array of a fixed length.
+
+    Each element is parsed by the parser at its position. An array of any other length
+    is one problem. The parsed array is a tuple.
+
+    Parameters
+    ----------
+    elements : Sequence of Parser
+        The parser of each position.
+    description : str
+        The name of the type in a problem message.
+
+    Returns
+    -------
+    Parser
+        A parser that returns the tuple and the problems of every element.
+    """
 
     def parse(value: object, loc: Loc) -> Parsed:
-        if not is_list_or_tuple(value):
+        if not is_list_or_tuple(value) and not is_array(value):
             return value, problem(loc, f"expected {description}, got {shown(value)}")
+        deep = _too_deep(value, loc)
+        if len(deep) != 0:
+            return value, deep
         entries = tuple(value)
         if len(entries) != len(elements):
             return entries, problem(loc, f"expected {description}, got {shown(entries)}")
@@ -679,10 +990,21 @@ def fixed_tuple(elements: Sequence[Parser], description: str) -> Parser:
 
 
 Branch: TypeAlias = tuple[str | None, int | None, Parser, frozenset[str] | None]
-"""A branch of a union: its top-level shape (from `shape_of`), its length if it is an array of a fixed length (from `fixed_length`), its parser, and its keys if it is a TypedDict."""
+"""A branch of a union, as a tuple of four parts.
+
+The parts are:
+
+- its top-level shape, from `shape_of`
+- its length if it is an array of a fixed length, from `fixed_length`
+- its parser
+- its keys if it is a TypedDict
+"""
 
 Tag: TypeAlias = tuple[str, Mapping[tuple[type, object], int]]
-"""A key that every branch requires as a `Literal`, and the branch that each of its values selects."""
+"""A key every branch requires as a `Literal`, and the branch each value selects.
+
+The mapping takes the type and the value of the tag to the index of the branch.
+"""
 
 
 def any_of(
@@ -692,27 +1014,45 @@ def any_of(
     literals: frozenset[int] = frozenset(),
     allowed: tuple[JSONValue, ...] = (),
 ) -> Parser:
-    """A member whose type is a union of shapes, parsed by the matching branch.
+    """Return a parser for a union, which parses a value by the matching branch.
 
-    The parser tries only the branches whose top-level shape matches the
-    value, and an array of a fixed length only on an array of that length.
-    This way a bad element inside an array is reported at its
-    position inside the array, rather than the whole array being reported
-    as wrong. A value that matches no branch's shape is reported once,
-    with the expected shapes. When every branch is a TypedDict that
-    requires a key as a `Literal` of values unique to that branch, the
-    value of that key selects the branch, and the problems are that
-    branch's problems. Otherwise the value is parsed by the first branch
-    that reports no problem (among TypedDicts, the one that declares the
-    most of the value's keys). If every branch reports problems, the
-    parser returns the result of the branch with the fewest problems.
-    `literals` holds the index of each branch that is a `Literal`. When
-    only such branches tried the value, and it is none of their values,
-    it is reported once with the expected shapes, since naming one
-    `Literal` would leave out the other branches. `allowed` holds the
-    values of every `Literal` branch, in the order the message names
-    them. Such a problem carries them under `expected` in its `ctx`, as a
-    single `Literal`'s problem does.
+    Only the branches whose top-level shape matches the value are tried. A branch that
+    is an array of a fixed length is tried only on an array of that length. A bad
+    element inside an array is then reported at its position, and the whole array is not
+    reported as wrong. A value that matches no branch's shape is one problem, with the
+    expected shapes.
+
+    With a `tag`, the value of the tag member of an object selects the branch, and the
+    problems are that branch's problems. A missing tag, or a tag value no branch has, is
+    one problem.
+
+    Otherwise the value is parsed by the first branch that reports no problem. Among
+    TypedDict branches, it is the one that declares the most of the value's members. If
+    every branch reports problems, the parser returns what the branch with the fewest
+    problems returned.
+
+    When only `Literal` branches tried the value, and it is none of their values, it is
+    one problem with the expected shapes. Naming one `Literal` would leave out the other
+    branches. The problem carries `allowed` under `expected` in its `ctx`.
+
+    Parameters
+    ----------
+    branches : Sequence of Branch
+        The branches, in the order the union lists them.
+    description : str
+        The name of the union in a problem message.
+    tag : Tag, optional
+        The key that selects a branch. It applies when every branch is a TypedDict that
+        requires the key as a `Literal` of values unique to that branch.
+    literals : frozenset of int, optional
+        The index of each branch that is a `Literal`.
+    allowed : tuple of JSONValue, optional
+        The values of every `Literal` branch, in the order the message names them.
+
+    Returns
+    -------
+    Parser
+        A parser that returns what the chosen branch returned.
     """
     ctx: dict[str, JSONValue] = {"expected": allowed}
 
@@ -747,11 +1087,17 @@ def any_of(
 
 
 def _by_tag(branches: Sequence[Branch], tag: Tag, value: object, loc: Loc) -> Parsed:
-    """Parse `value` with the branch its tag selects. A missing tag, or a tag value no branch has, is reported at the tag's location."""
+    """Parse `value` with the branch its tag selects.
+
+    A missing tag, or a tag value no branch has, is one problem at the tag's location.
+    """
     key, picks = tag
     if not is_object(value) or key not in value:
-        return value, problem((*loc, key), f"missing required key {key!r}", "missing_key")
+        return value, (missing_key(loc, key),)
     said = value[key]
+    if not _plain(said) and not _container(said):
+        refined, found = refine_json(said, (*loc, key))
+        said = said if len(found) != 0 else refined
     index = picks.get((type(said), said)) if _hashable(said) else None
     if index is None:
         return value, (outside_of((*loc, key), said, tuple(entry for _, entry in picks)),)
@@ -760,7 +1106,7 @@ def _by_tag(branches: Sequence[Branch], tag: Tag, value: object, loc: Loc) -> Pa
 
 
 def _keys_of(value: object) -> AbstractSet[str] | None:
-    """The keys of `value` if it is a JSON object, else None."""
+    """Return the member names of `value` if it is a JSON object, else None."""
     if is_object(value):
         return {key for key in value if isinstance(key, str)}
     return None
@@ -771,29 +1117,47 @@ def _hashable(value: object) -> bool:
 
 
 def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) -> Parser:
-    """An object with declared keys, each parsed at its own key, and `extra` for every other key.
+    """Return a parser for an object with declared members.
 
-    `members` maps each declared key to its parser and whether it is
-    required. A missing required key is a `missing_key` problem. `extra`
-    parses a key the object does not declare. With no `extra` (a closed
-    TypedDict), such a key is an `unknown_key` problem and is left out of
-    the result. The result is a new dict, with keys in their input order.
+    Each declared member is parsed at its own name. A missing required member is a
+    `missing_key` problem. A member the object does not declare is parsed by `extra`.
+    With no `extra`, such a member is an `unknown_key` problem and is left out of the
+    parsed object. A member whose name is not a string is a problem and is left out. The
+    parsed object is a new dict, with members in their input order.
+
+    Parameters
+    ----------
+    members : Mapping of str to (Parser, bool)
+        For each declared member, its parser and whether it is required.
+    extra : Parser or None
+        The parser of every other member. None for a closed TypedDict.
+
+    Returns
+    -------
+    Parser
+        A parser that returns the dict and the problems of every member.
     """
 
     def parse(value: object, loc: Loc) -> Parsed:
         if not is_object(value):
             return value, problem(loc, f"expected an object, got {shown(value)}")
+        deep = _too_deep(value, loc)
+        if len(deep) != 0:
+            return value, deep
         entries = value
         parsed: dict[str, object] = {}
         found: list[ValidationProblem] = []
         for key, entry in entries.items():
             if not isinstance(key, str):
-                found.extend(problem(loc, f"non-string key {shown(key)}"))
+                found.append(non_string_key(key, loc))
                 continue
             if key in members:
                 continue
             if extra is None:
                 found.extend(problem((*loc, key), f"unexpected key {key!r}", "unknown_key"))
+                # Left out, but still refined: a value that is not JSON is
+                # a problem whatever key holds it.
+                found.extend(refine_json(entry, (*loc, key))[1])
                 continue
             parsed[key], problems = extra(entry, (*loc, key))
             found.extend(problems)
@@ -802,7 +1166,7 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
                 parsed[key], problems = member(entries[key], (*loc, key))
                 found.extend(problems)
             elif required:
-                found.extend(problem((*loc, key), f"missing required key {key!r}", "missing_key"))
+                found.append(missing_key(loc, key))
         return {
             key: parsed[key] for key in entries if isinstance(key, str) and key in parsed
         }, tuple(found)
@@ -811,21 +1175,35 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
 
 
 def mapping_of(value: Parser) -> Parser:
-    """A member whose type is an object with any keys, parsed value by value.
+    """Return a parser for an object with any member names.
 
-    The open counterpart of `object_of`: a `Mapping[str, V]` does not
-    restrict the keys, only the type of each value.
+    It is the open counterpart of `object_of`. A `Mapping[str, V]` restricts the type of
+    each value and not the names. A member whose name is not a string is a problem and
+    is left out.
+
+    Parameters
+    ----------
+    value : Parser
+        The parser of each member's value.
+
+    Returns
+    -------
+    Parser
+        A parser that returns a new dict and the problems of every member.
     """
 
     def parse(candidate: object, loc: Loc) -> Parsed:
         if not is_object(candidate):
             return candidate, problem(loc, f"expected an object, got {shown(candidate)}")
+        deep = _too_deep(candidate, loc)
+        if len(deep) != 0:
+            return candidate, deep
         entries = candidate
         parsed: dict[str, object] = {}
         found: list[ValidationProblem] = []
         for key, entry in entries.items():
             if not isinstance(key, str):
-                found.extend(problem(loc, f"non-string key {shown(key)}"))
+                found.append(non_string_key(key, loc))
                 continue
             item, problems = value(entry, (*loc, key))
             parsed[key] = item
@@ -838,72 +1216,196 @@ def mapping_of(value: Parser) -> Parser:
 # --- constraints ---------------------------------------------------------
 
 Constraints: TypeAlias = Mapping[str, int | float]
-"""The bounds a type carries, keyed by the names pydantic uses: `{"ge": 0, "le": 9}`."""
+"""The constraints a type carries, by name.
 
-_BOUNDS: Final[tuple[tuple[type, str], ...]] = (
-    (annotated_types.Gt, "gt"),
-    (annotated_types.Ge, "ge"),
-    (annotated_types.Lt, "lt"),
-    (annotated_types.Le, "le"),
-)
-"""The annotated-types constraints the checker supports, each with its name."""
+The names are `gt`, `ge`, `lt`, `le`, `multiple_of`, `min_length` and `max_length`.
+Examples are `{"ge": 0, "le": 9}` and `{"min_length": 1}`.
+"""
 
-_FROM_BELOW: Final = frozenset({"gt", "ge"})
-"""The lower bounds."""
 
-_FROM_ABOVE: Final = frozenset({"lt", "le"})
-"""The upper bounds."""
+@dataclass(frozen=True, slots=True)
+class _Constraint:
+    """A constraint the checker supports, with how it is checked and written."""
+
+    marker: type
+    """The annotated-types class.
+
+    Its attribute named after the constraint holds the bound.
+    """
+    keywords: Mapping[str | None, str]
+    """The JSON Schema keyword for the constraint, by the shape it is applied to.
+
+    The shapes are those of `shape_of`. The constraint applies to no other shape.
+    """
+    holds: Callable[[float, float], bool]
+    """The test that a measured value satisfies the bound.
+
+    It is called with the measured value and the bound.
+    """
+    slot: Literal["below", "above", "step"]
+    """Which of a type's constraints it is: a lower bound, an upper bound or a step.
+
+    A type takes one of each.
+    """
+    of: Literal["number", "integer", "length"]
+    """What the bound limits: a number, an integer or a length.
+
+    The length is that of an array or a string.
+    """
+
+
+_CONSTRAINTS: Final[Mapping[str, _Constraint]] = {
+    "gt": _Constraint(
+        annotated_types.Gt,
+        {"int": "exclusiveMinimum", "number": "exclusiveMinimum"},
+        operator.gt,
+        "below",
+        "number",
+    ),
+    "ge": _Constraint(
+        annotated_types.Ge, {"int": "minimum", "number": "minimum"}, operator.ge, "below", "number"
+    ),
+    "lt": _Constraint(
+        annotated_types.Lt,
+        {"int": "exclusiveMaximum", "number": "exclusiveMaximum"},
+        operator.lt,
+        "above",
+        "number",
+    ),
+    "le": _Constraint(
+        annotated_types.Le, {"int": "maximum", "number": "maximum"}, operator.le, "above", "number"
+    ),
+    "multiple_of": _Constraint(
+        annotated_types.MultipleOf,
+        {"int": "multipleOf"},
+        lambda value, step: value % step == 0,
+        "step",
+        "integer",
+    ),
+    "min_length": _Constraint(
+        annotated_types.MinLen,
+        {"tuple": "minItems", "str": "minLength"},
+        operator.ge,
+        "below",
+        "length",
+    ),
+    "max_length": _Constraint(
+        annotated_types.MaxLen,
+        {"tuple": "maxItems", "str": "maxLength"},
+        operator.le,
+        "above",
+        "length",
+    ),
+}
+"""The annotated-types constraints the checker supports, by name.
+
+The name is also the attribute of the marker that holds the bound.
+"""
+
+_NAMES: Final = tuple(each.marker.__name__ for each in _CONSTRAINTS.values())
+"""The names of the supported markers, in the order of `_CONSTRAINTS`."""
+
+_MARKERS: Final = f"{', '.join(_NAMES[:-1])} and {_NAMES[-1]}"
+"""The supported markers as a `TypeError` message lists them.
+
+The value is "Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen".
+"""
+
+_MEASURED: Final[Mapping[str, str]] = {
+    "number": "a bound is on a number",
+    "integer": "a step is on an integer",
+    "length": "a bound is on an array or a string",
+}
+"""What a `TypeError` message says a constraint applies to, by what it limits."""
+
+_SECOND: Final[Mapping[str, str]] = {
+    "below": "bound from below",
+    "above": "bound from above",
+    "step": "step",
+}
+"""What a `TypeError` message calls a second constraint in a slot, by slot."""
+
+_STRICTER: Final[Mapping[str, Callable[[int | float, int | float], int | float]]] = {
+    "below": max,
+    "above": min,
+    "step": lambda one, other: math.lcm(int(one), int(other)),
+}
+"""The function that merges two constraints of a slot into one, by slot.
+
+A value meets the merged constraint exactly when it meets both. It is the stricter
+bound, or the least common multiple of two steps.
+"""
 
 _EXCLUSIVE: Final = frozenset({"gt", "lt"})
-"""The exclusive bounds: a value may not equal them."""
-
-_HOLDS: Final[Mapping[str, Callable[[float, float], bool]]] = {
-    "gt": operator.gt,
-    "ge": operator.ge,
-    "lt": operator.lt,
-    "le": operator.le,
-}
-"""For each bound name, a test of whether a number satisfies that bound."""
+"""The names of the exclusive bounds, which a value may not equal."""
 
 
 def constraints_of(metadata: Sequence[object]) -> dict[str, int | float]:
-    """The bounds in an `Annotated` type's metadata, by name: at most one lower and one upper bound.
+    """Return the constraints in the metadata of an `Annotated` type, by name.
 
-    The supported bounds are annotated-types' `Gt`, `Ge`, `Lt` and `Le`,
-    and an `Interval`, which unpacks to them, as pydantic reads them. A
-    note (a string or a `Doc`) does not constrain the value and is
-    skipped. Anything else raises `TypeError`:
+    The supported constraints are those of annotated-types:
 
-    - a constraint the checker does not support, such as `MinLen`,
-      `Predicate`, or pydantic's `Field`. Otherwise the type would declare
-      a rule that the checker does not enforce.
-    - a second bound on the same side. pydantic uses the last one.
-    - a bound that is not a finite number.
+    - `Gt`, `Ge`, `Lt` and `Le` bound a number.
+    - `MultipleOf` is a step that an integer is a multiple of.
+    - `MinLen` and `MaxLen` bound the length of an array or a string.
+    - `Interval` and `Len` unpack to the constraints above.
 
-    A bound is stored as the number it equals, as an integer when it is
-    one. `Ge(True)`, `Ge(1.0)` and `Ge(1)` are the same bound, because
-    Python's `Annotated` cache treats equal metadata as identical and may
-    return any of them in place of another.
+    A note (a string or a `Doc`) does not constrain the value and is skipped.
+
+    A bound is stored as the number it equals, which is an `int` when the number is
+    whole. `Ge(True)`, `Ge(1.0)` and `Ge(1)` are the same bound. Python's `Annotated`
+    cache treats equal metadata as identical and may return any of them in place of
+    another.
+
+    Parameters
+    ----------
+    metadata : Sequence of object
+        The metadata that `strip_annotation` returns.
+
+    Returns
+    -------
+    dict of str to int or float
+        Each bound under the name of its constraint: `gt`, `ge`, `lt`, `le`,
+        `multiple_of`, `min_length` or `max_length`. It holds at most one lower bound,
+        one upper bound and one step.
+
+    Raises
+    ------
+    UnreadConstraintError
+        If an item is a constraint the checker does not support, such as `Predicate` or
+        pydantic's `Field`. The type would otherwise declare a rule that the checker
+        does not enforce. It is a `TypeError`.
+    TypeError
+        If there is a second bound on the same side or a second step, if a bound is not
+        a finite number, if a step is not a positive integer, or if a length bound is
+        not a non-negative integer.
     """
     said: dict[str, int | float] = {}
     for item in _unpacked(metadata):
         if isinstance(item, (str, typing_extensions.Doc)):
             continue
-        name = next((name for kind, name in _BOUNDS if isinstance(item, kind)), None)
+        name = next(
+            (name for name, each in _CONSTRAINTS.items() if isinstance(item, each.marker)), None
+        )
         if name is None:
-            msg = f"{item!r} is not a constraint the checker reads, which are Gt, Ge, Lt and Le"
+            msg = f"{item!r} is not a constraint the checker reads, which are {_MARKERS}"
             raise UnreadConstraintError(msg)
-        side = _FROM_BELOW if name in _FROM_BELOW else _FROM_ABOVE
-        if not side.isdisjoint(said):
-            where = "below" if side is _FROM_BELOW else "above"
-            msg = f"{item!r} is a second bound from {where}; a type takes one from each side"
+        constraint = _CONSTRAINTS[name]
+        if any(
+            _CONSTRAINTS[held].slot == constraint.slot and _CONSTRAINTS[held].of == constraint.of
+            for held in said
+        ):
+            msg = f"{item!r} is a second {_SECOND[constraint.slot]}; a type takes one of each"
             raise TypeError(msg)
-        said[name] = _bound(item, name)
+        said[name] = _read_bound(item, name, constraint.of)
     return said
 
 
 def _unpacked(metadata: Sequence[object]) -> Iterator[object]:
-    """`metadata`, with each group of constraints in it (such as an `Interval`) unpacked."""
+    """Yield each item of `metadata`, with each group of constraints unpacked.
+
+    An `Interval` is such a group.
+    """
     for item in metadata:
         if isinstance(item, annotated_types.GroupedMetadata):
             yield from _unpacked(tuple(cast("Sequence[object]", item)))
@@ -912,7 +1414,13 @@ def _unpacked(metadata: Sequence[object]) -> Iterator[object]:
 
 
 def _bound(item: object, name: str) -> int | float:
-    """The number of bound `item` named `name`, as an integer when it is one; `TypeError` if it is not a finite number."""
+    """Return the number that `item` holds under `name`, an `int` when it is whole.
+
+    Raises
+    ------
+    TypeError
+        If it is not a finite number.
+    """
     bound = cast("object", getattr(item, name))
     if isinstance(bound, int):
         return int(bound)  # a `bool` becomes its integer, as in the `Annotated` cache
@@ -922,51 +1430,184 @@ def _bound(item: object, name: str) -> int | float:
     raise TypeError(msg)
 
 
-def _constrainable(inner: object, said: Constraints) -> None:
-    """Raise `TypeError` for bounds on a type that is not a number: a string, an array, a value of any type."""
-    if len(said) != 0 and shape_of(inner) not in ("int", "number"):
-        msg = f"{', '.join(said)}: a bound is on a number, and {describe(inner)} is not one"
-        raise TypeError(msg)
+def _read_bound(item: object, name: str, of: str) -> int | float:
+    """Return the bound that `item` holds under `name`, read as a limit on `of`.
 
+    `of` is `"number"`, `"integer"` or `"length"`.
 
-def constrained(parse: Parser, description: str, said: Constraints) -> Parser:
-    """Wrap `parse` to also check the bounds its type carries: one `invalid_value` problem if any bound fails.
-
-    The message states what the type allows, for example "expected an
-    integer in [0, 9], got 12", and the problem's `ctx` holds the bounds.
-    The bounds are checked only when `parse` reports no problem, in the
-    same way that rules run only on a value of their type.
+    Raises
+    ------
+    TypeError
+        If the bound cannot limit `of`.
     """
-    expected = f"expected {description} {_admitted(said)}"
+    if of == "number":
+        return _bound(item, name)
+    if of == "integer":
+        return _step(item, name)
+    return _length(item, name)
+
+
+def _step(item: object, name: str) -> int:
+    """Return the step that `item` holds under `name`.
+
+    Raises
+    ------
+    TypeError
+        If it is not a positive integer, which JSON Schema requires of `multipleOf`.
+    """
+    bound = _bound(item, name)
+    if isinstance(bound, int) and bound > 0:
+        return bound
+    msg = f"{item!r}: a step is a positive integer"
+    raise TypeError(msg)
+
+
+def _length(item: object, name: str) -> int:
+    """Return the length bound that `item` holds under `name`.
+
+    Raises
+    ------
+    TypeError
+        If it is not a non-negative integer.
+    """
+    bound = _bound(item, name)
+    if isinstance(bound, int) and bound >= 0:
+        return bound
+    msg = f"{item!r}: a length bound is a non-negative integer"
+    raise TypeError(msg)
+
+
+def _constrainable(inner: object, said: Constraints) -> None:
+    """Check that each constraint in `said` limits the type `inner`.
+
+    Raises
+    ------
+    TypeError
+        If a bound is on a type that is not a number, a step is on a type that is not an
+        integer, or a length bound is on a type that is not an array or a string.
+    """
+    shape = shape_of(inner)
+    for of, applies in _MEASURED.items():
+        names = [name for name in said if _CONSTRAINTS[name].of == of]
+        if any(shape not in _CONSTRAINTS[name].keywords for name in names):
+            msg = f"{', '.join(names)}: {applies}, and {describe(inner)} is not one"
+            raise TypeError(msg)
+
+
+def constrained(
+    parse: Parser, description: str, said: Constraints, unit: str = "element"
+) -> Parser:
+    """Wrap `parse` to also check the constraints its type carries.
+
+    A bound limits a number. A step limits what an integer is a multiple of. A length
+    bound limits the number of `unit`s in the value: the elements of an array, or the
+    characters of a string. Characters are code points, the way JSON Schema counts them.
+
+    A value that fails a constraint is one `invalid_value` problem. Its message states
+    what the type allows, for example "expected an integer in [0, 9], got 12", "expected
+    an integer > 0 that is a multiple of 4, got 6" or "expected an array of integers
+    with at least 1 element, got []". Its `ctx` holds the constraints by name.
+
+    The constraints are checked only on a value of the type: when `parse` reports no
+    problem, or only `unknown_key` problems. A member reported as `unknown_key` is left
+    out before the constraints are checked.
+
+    Parameters
+    ----------
+    parse : Parser
+        The parser of the type.
+    description : str
+        The name of the type in the message.
+    said : Constraints
+        The constraints to check.
+    unit : str, optional
+        What a length bound counts, in the singular. Defaults to `"element"`.
+
+    Returns
+    -------
+    Parser
+        A parser that returns what `parse` returns, with the problem added.
+    """
+    expected = f"expected {description} {_admitted(said, unit)}"
     ctx: dict[str, JSONValue] = dict(said)
-    holds = tuple((_HOLDS[name], bound) for name, bound in said.items())
+    checks = tuple(
+        (_CONSTRAINTS[name].holds, bound, _CONSTRAINTS[name].of == "length")
+        for name, bound in said.items()
+    )
 
     def parse_constrained(value: object, loc: Loc) -> Parsed:
         typed, found = parse(value, loc)
-        if len(found) != 0:
+        if any(each.kind != "unknown_key" for each in found):
             return typed, found
-        number = cast("float", typed)
-        for keeps, bound in holds:
-            if not keeps(number, bound):
+        for keeps, bound, length in checks:
+            measured = len(cast("Sized", typed)) if length else cast("float", typed)
+            if not keeps(measured, bound):
                 message = f"{expected}, got {shown(value)}"
-                return typed, (ValidationProblem(loc, message, "invalid_value", ctx=ctx),)
-        return typed, ()
+                return typed, (*found, ValidationProblem(loc, message, "invalid_value", ctx=ctx))
+        return typed, found
 
     return parse_constrained
 
 
-def _admitted(said: Constraints) -> str:
-    """The range the bounds allow, as written after the type in a message: "in [0, 9]", "in (0, 1)", ">= 1"."""
-    low = next(((name, bound) for name, bound in said.items() if name in _FROM_BELOW), None)
-    high = next(((name, bound) for name, bound in said.items() if name in _FROM_ABOVE), None)
+def _admitted(said: Constraints, unit: str) -> str:
+    """Return the message text for what the constraints allow, to follow the type.
+
+    Examples are "in [0, 9]", ">= 1", "> 0 that is a multiple of 4" and "with at least 1
+    element".
+    """
+    if any(_CONSTRAINTS[name].of == "length" for name in said):
+        return _admitted_lengths(said.get("min_length"), said.get("max_length"), unit)
+    low = next(
+        ((name, bound) for name, bound in said.items() if _CONSTRAINTS[name].slot == "below"), None
+    )
+    high = next(
+        ((name, bound) for name, bound in said.items() if _CONSTRAINTS[name].slot == "above"), None
+    )
+    bounded = _admitted_range(low, high)
+    step = said.get("multiple_of")
+    if step is None:
+        return bounded
+    multiple = f"that is a multiple of {shown(step)}"
+    return multiple if bounded == "" else f"{bounded} {multiple}"
+
+
+def _admitted_range(
+    low: tuple[str, int | float] | None, high: tuple[str, int | float] | None
+) -> str:
+    """Return the message text for the range a lower and an upper bound allow.
+
+    Each bound is given with its name. Examples are "in [0, 9]", "in (0, 1)" and ">= 1".
+    The string is empty without either bound.
+    """
     if low is not None and high is not None:
         opening = "(" if low[0] in _EXCLUSIVE else "["
         closing = ")" if high[0] in _EXCLUSIVE else "]"
         return f"in {opening}{shown(low[1])}, {shown(high[1])}{closing}"
     if low is not None:
         return f"{'>' if low[0] in _EXCLUSIVE else '>='} {shown(low[1])}"
-    name, bound = cast("tuple[str, int | float]", high)
-    return f"{'<' if name in _EXCLUSIVE else '<='} {shown(bound)}"
+    if high is not None:
+        return f"{'<' if high[0] in _EXCLUSIVE else '<='} {shown(high[1])}"
+    return ""
+
+
+def _admitted_lengths(low: float | None, high: float | None, unit: str) -> str:
+    """Return the message text for the lengths that length bounds allow.
+
+    Lengths are counted in `unit`s. Examples are "with at least 1 element" and "with 1
+    to 3 characters".
+    """
+    if low is not None and high is not None:
+        if low == high:
+            return f"with {_counted(low, unit)}"
+        return f"with {shown(low)} to {_counted(high, unit)}"
+    if low is not None:
+        return f"with at least {_counted(low, unit)}"
+    return f"with at most {_counted(cast('float', high), unit)}"
+
+
+def _counted(count: float, unit: str) -> str:
+    """Return a number of `unit`s as a message writes it, such as "3 characters"."""
+    return f"{shown(count)} {unit}{'' if count == 1 else 's'}"
 
 
 # --- the compiler --------------------------------------------------------
@@ -974,9 +1615,9 @@ def _admitted(said: Constraints) -> str:
 _Building: TypeAlias = dict[object, Parser]
 """The parsers of one compilation, keyed by the TypedDict or alias each one parses.
 
-A TypedDict or alias is added before its compilation finishes, as a
-parser that forwards to the one being built. This way a type that refers
-to itself compiles to a parser that calls itself.
+A TypedDict or alias is added before its compilation finishes, as a parser that forwards
+to the one being built. A type that refers to itself then compiles to a parser that
+calls itself.
 """
 
 
@@ -1011,7 +1652,10 @@ def _union(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
 
 
 def _unaliased(annotation: object) -> object:
-    """`annotation` without its `Annotated` metadata, and with each type alias replaced by its value, until what remains is not an alias."""
+    """Return `annotation` without `Annotated` metadata and with type aliases resolved.
+
+    Each alias is replaced by its value until what remains is not an alias.
+    """
     inner = strip_annotation(annotation)[0]
     seen: set[object] = set()
     while is_alias(inner) and inner not in seen:
@@ -1021,11 +1665,11 @@ def _unaliased(annotation: object) -> object:
 
 
 def _tag(arguments: Sequence[object]) -> Tag | None:
-    """The key that identifies which of these TypedDicts a value is, if there is one.
+    """Return the key that tells which of these TypedDicts a value is, or None.
 
-    Every branch must require the key, as a `Literal` whose values no other
-    branch has. This is the discriminator that a union of configurations
-    writes as `name`.
+    Every branch must require the key, as a `Literal` whose values no other branch has.
+    A union of configurations writes this discriminator as `name`. None when a branch is
+    not a TypedDict or no key qualifies.
     """
     typeddicts = [strip_annotation(argument)[0] for argument in arguments]
     if not all(isinstance(typed, type) and is_typeddict(typed) for typed in typeddicts):
@@ -1074,7 +1718,11 @@ def _mapping(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
 def _recursive(
     key: object, building: _Building, compile_: Callable[[], Parser | None]
 ) -> Parser | None:
-    """The parser `compile_` builds for `key`, a TypedDict or alias that may refer to itself."""
+    """Return the parser `compile_` builds for `key`.
+
+    `key` is a TypedDict or alias that may refer to itself. None when `compile_` returns
+    None.
+    """
     if key in building:
         return building[key]
     built: list[Parser] = []
@@ -1137,11 +1785,12 @@ def _compile(annotation: object, leaf: Leaf, building: _Building) -> Parser | No
     if len(said) == 0:
         return parse
     _constrainable(inner, said)
-    return constrained(parse, describe(inner), said)
+    unit = "character" if shape_of(inner) == "str" else "element"
+    return constrained(parse, describe(inner), said, unit)
 
 
 def _compile_type(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
-    """The parser of a type with `Annotated` already removed."""
+    """Return the parser of a type with `Annotated` already removed."""
     found = leaf(inner)
     if found is not None:
         return found
@@ -1157,8 +1806,6 @@ def _compile_type(inner: object, leaf: Leaf, building: _Building) -> Parser | No
         return _NULL
     if inner is JSONValue:
         return _JSON
-    if inner is UserJSONValue:
-        return _USER_JSON
     origin = get_origin(inner)
     if origin is Literal:
         return _literal(inner)
@@ -1181,26 +1828,72 @@ def _compile_type(inner: object, leaf: Leaf, building: _Building) -> Parser | No
 
 
 def parser_for(annotation: object, leaf: Leaf) -> Parser | None:
-    """The parser for an annotation, or None if the annotation has none.
+    """Return the parser for an annotation, or None if the annotation has none.
 
-    This is a small compiler that supports only the JSON shapes listed in
-    the module docstring. It asks `leaf` first, here and at every depth
-    (inside a union, an array, or an object), and uses what `leaf` returns
-    without changes. The list is closed: any other annotation has no
-    parser. A TypedDict whose annotations do not resolve, or whose bases
-    disagree on what its other keys hold, raises a `TypeError` that names
-    it.
+    The module docstring lists the supported annotations. Any other annotation has no
+    parser. `leaf` is asked first, for the annotation and at every depth inside a union,
+    an array or an object. The parser it returns is used unchanged.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation to compile.
+    leaf : Leaf
+        The caller's own shapes. Pass `no_leaf` for none.
+
+    Returns
+    -------
+    Parser or None
+        The parser. None if the annotation, or a part of it, is not supported.
+
+    Raises
+    ------
+    UnreadConstraintError
+        If `Annotated` metadata holds a constraint the checker does not support.
+    TypeError
+        If a TypedDict's annotations do not resolve, or its bases disagree on what its
+        other keys hold. The message names the TypedDict. Also raised for a constraint
+        on a type it does not limit.
     """
     return _compile(annotation, leaf, {})
 
 
 def no_leaf(annotation: object) -> Parser | None:
-    """The leaf for a caller with no shapes of its own."""
+    """Return None for every annotation.
+
+    It is the `Leaf` for a caller with no shapes of its own.
+
+    Parameters
+    ----------
+    annotation : object
+        Ignored.
+    """
     return None
 
 
 def parser(annotation: object, leaf: Leaf) -> Parser:
-    """The parser for an annotation; `TypeError` naming the part of it that has no parser."""
+    """Return the parser for an annotation, or raise if it has none.
+
+    Parameters
+    ----------
+    annotation : object
+        The annotation to compile.
+    leaf : Leaf
+        The caller's own shapes. Pass `no_leaf` for none.
+
+    Returns
+    -------
+    Parser
+        The parser.
+
+    Raises
+    ------
+    UnreadConstraintError
+        If the annotation holds a constraint the checker does not support.
+    TypeError
+        If the annotation, or a part of it, has no parser. For a TypedDict, the message
+        names the part.
+    """
     found = parser_for(annotation, leaf)
     if found is None:
         inner = strip_annotation(annotation)[0]
@@ -1219,29 +1912,53 @@ class Unread:
     """The part of a TypedDict that has no parser, as `unread_in` finds it."""
 
     message: str
-    """The part, named down to the TypedDict that contains it, and why it has no parser."""
+    """The part, named down to the TypedDict that contains it, and why it is unread."""
     constraint: bool
-    """Whether the part is a constraint the checker does not read, which a rule can check instead."""
+    """Whether the part is a constraint the checker does not support.
+
+    A rule can check such a constraint instead.
+    """
 
 
 def unread_in(typeddict: type, leaf: Leaf) -> Unread | None:
-    """The part of `typeddict` that has no parser, named down to the TypedDict that contains it; None if every part has one."""
+    """Return the part of `typeddict` that has no parser.
+
+    Parameters
+    ----------
+    typeddict : type
+        A TypedDict class.
+    leaf : Leaf
+        The caller's own shapes.
+
+    Returns
+    -------
+    Unread or None
+        The part, named down to the TypedDict that contains it. None if every part has a
+        parser.
+
+    Raises
+    ------
+    TypeError
+        If `typeddict_keys` cannot read `typeddict` itself.
+    """
     return _unread_in(typeddict, leaf, frozenset({typeddict}))[0]
 
 
 def _unread_in(
     typeddict: type, leaf: Leaf, visiting: frozenset[type]
 ) -> tuple[Unread | None, bool]:
-    """The unread part of `typeddict`, looked inside from each TypedDict in `visiting`, itself included, and whether it is surely the part that is unread.
+    """Return the unread part of `typeddict`, and whether it is surely that part.
 
-    Each TypedDict a member holds, directly, in a union or a container, or
-    through an alias or a `NewType`, is looked inside first, as the
-    checker meets it first. Then a member that holds a TypedDict is named
-    when the checker does not read its own metadata, such as a constraint.
-    A member that leads back to one of `visiting` may be unread only
-    because of what is unread there, which is found at that TypedDict's
-    own members. Looking inside it again would not end, so such a member
-    is named only when nothing else is unread.
+    `visiting` holds the TypedDicts being looked inside, `typeddict` included.
+
+    Each TypedDict a member holds is looked inside first, since the checker meets it
+    first. A member holds a TypedDict directly, in a union or a container, or through an
+    alias or a `NewType`. Then a member that holds a TypedDict is named when the checker
+    does not support its own metadata, such as a constraint.
+
+    A member that leads back to one of `visiting` may be unread only because of what is
+    unread there. That is found at that TypedDict's own members, and looking inside it
+    again would not end. Such a member is named only when nothing else is unread.
     """
     keys = typeddict_keys(typeddict)
     others: list[tuple[str, object]] = []
@@ -1290,7 +2007,12 @@ def _unread_in(
 
 
 def _typeddicts_in(annotation: object, seen: frozenset[object]) -> tuple[type, ...]:
-    """Each TypedDict `annotation` is or holds in its type arguments, such as `Node | None` or `tuple[Node, ...]`, through aliases and `NewType`s, once each, in the order they are written. `seen` holds the aliases and `NewType`s being followed, so one that refers to itself ends."""
+    """Return each TypedDict that `annotation` is or holds in its type arguments.
+
+    `Node | None` and `tuple[Node, ...]` hold `Node`. Aliases and `NewType`s are
+    followed. Each TypedDict is listed once, in the order written. `seen` holds the
+    aliases and `NewType`s being followed, which ends one that refers to itself.
+    """
     if isinstance(annotation, type) and is_typeddict(annotation):
         return (annotation,)
     if isinstance(annotation, NewType) or is_alias(annotation):
@@ -1314,7 +2036,11 @@ def _typeddicts_in(annotation: object, seen: frozenset[object]) -> tuple[type, .
 
 
 def _metadata_problem(inner: object, metadata: tuple[object, ...]) -> TypeError | None:
-    """The error the checker raises for `metadata` on a member of type `inner`: a constraint it does not read, or a bound on a type that is not a number; None when it reads the metadata, as it does a note."""
+    """Return the exception the checker raises for `metadata` on the type `inner`.
+
+    The cause is a constraint the checker does not support, or a constraint on a type it
+    does not limit. None when the checker supports the metadata, such as a note.
+    """
     try:
         _constrainable(inner, constraints_of(metadata))
     except TypeError as error:
@@ -1323,7 +2049,11 @@ def _metadata_problem(inner: object, metadata: tuple[object, ...]) -> TypeError 
 
 
 def _unread_member(typeddict: type, key: str, failed: TypeError | None) -> Unread:
-    """The member `key` of `typeddict` as unread: the error its parser raised, or, when it has no parser, that it is not a shape JSON takes."""
+    """Return the member `key` of `typeddict` as unread.
+
+    The message holds `failed`, the exception its parser raised. When `failed` is None
+    the member has no parser, and the message says it is not a shape JSON takes.
+    """
     if failed is not None:
         constraint = isinstance(failed, UnreadConstraintError)
         return Unread(f"{typeddict.__name__}.{key}: {failed}", constraint)
@@ -1342,26 +2072,41 @@ def _checker(typeddict: type) -> Parser:
 def check(
     value: object, shape: type[T], loc: Loc = ()
 ) -> tuple[T | None, tuple[ValidationProblem, ...]]:
-    """Type-check `value` as `shape`, a TypedDict. Returns the typed value or None, and every problem.
+    """Type-check `value` as `shape`, a TypedDict.
 
-    This function first refines `value` to JSON (arrays as tuples, string
-    keys, finite floats), then checks it member by member. Each problem is
-    located under `loc`. The returned value holds only what `shape` allows.
-    A key that a closed TypedDict does not declare is reported as
-    `unknown_key` and left out, and the value is still returned. Any other
-    problem means the value is not returned (None). The nesting-depth limit
-    is counted from the root of the document, where `loc` gives the
-    position of `value`, so a `loc` of 255 levels leaves one more level.
-    Raises `TypeError` if `shape` is not a TypedDict, or contains a type
-    that has no parser.
+    The check refines `value` as it goes. A part that is not JSON is a problem at its
+    own location, beside the problems of every other member.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+    shape : type
+        A TypedDict class.
+    loc : Loc, optional
+        The location of `value` in its document. Every problem is located under it.
+        Defaults to the root of the document. `value` may nest at most 256 levels of
+        containers, counting the length of `loc`.
+
+    Returns
+    -------
+    tuple of (T or None, tuple of ValidationProblem)
+        The typed value and every problem. The typed value holds only what `shape`
+        allows, with arrays as tuples and objects as new dicts. A member that a closed
+        TypedDict does not declare is an `unknown_key` problem. It is left out and the
+        typed value is still returned. With any other problem the typed value is None.
+        Each problem's `input` is the JSON found at its location in `value`, when there
+        is JSON there.
+
+    Raises
+    ------
+    TypeError
+        If `shape` is not a TypedDict, or contains a type that has no parser.
     """
     if not is_typeddict(shape):
         msg = f"{shape!r} is not a TypedDict"
         raise TypeError(msg)
-    refined, problems = refine_json(value, loc)
-    if len(problems) != 0:
-        return None, with_input(problems, value, loc)
-    typed, found = _checker(shape)(refined, loc)
+    typed, found = _checker(shape)(value, loc)
     readable = all(problem.kind == "unknown_key" for problem in found)
     return (cast("T", typed) if readable else None), with_input(found, value, loc)
 
@@ -1369,50 +2114,49 @@ def check(
 # --- JSON Schema ---------------------------------------------------------
 
 JSONSchema: TypeAlias = dict[str, JSONValue]
-"""A JSON Schema as a JSON object, with arrays as lists, which is the form validators accept."""
+"""A JSON Schema as a JSON object with arrays as lists, the form validators accept."""
 
 SchemaLeaf: TypeAlias = Callable[[object, "Schemas"], "JSONSchema | None"]
-"""Writes a caller's own shapes into a schema. Asked first for every annotation, like a `Leaf`; returns None to decline.
+"""A function that writes a caller's own shapes into a schema.
 
-It receives the schema being written. This lets a caller's shape contain
-other shapes, written with `of`, or be written once in `$defs` with
-`defined`.
+It is asked first for every annotation, the way a `Leaf` is, and returns None to
+decline. It receives the `Schemas` being written. A caller's shape can then contain
+other shapes, written with `of`, or be written once in `$defs` with `defined`.
 """
 
 DIALECT: Final = "https://json-schema.org/draft/2020-12/schema"
-"""The dialect of every schema: JSON Schema draft 2020-12, the same dialect pydantic and zod use."""
-
-_KEYWORDS: Final[Mapping[str, str]] = {
-    "gt": "exclusiveMinimum",
-    "ge": "minimum",
-    "lt": "exclusiveMaximum",
-    "le": "maximum",
-}
-"""JSON Schema's keyword for each bound."""
-
-_STRICTER: Final[Mapping[str, Callable[[float, float], float]]] = {
-    "exclusiveMinimum": max,
-    "minimum": max,
-    "exclusiveMaximum": min,
-    "maximum": min,
-}
-"""For each keyword, the function that picks the stricter of two bounds."""
+"""The dialect of every schema, which is JSON Schema draft 2020-12."""
 
 
 def no_schema_leaf(annotation: object, schemas: Schemas) -> JSONSchema | None:
-    """The schema leaf for a caller with no shapes of its own."""
+    """Return None for every annotation.
+
+    It is the `SchemaLeaf` for a caller with no shapes of its own.
+
+    Parameters
+    ----------
+    annotation : object
+        Ignored.
+    schemas : Schemas
+        Ignored.
+    """
     return None
 
 
 class Schemas:
     """One JSON Schema being written, and the `$defs` it holds so far.
 
-    `of` writes an annotation as the checker reads it. It asks the leaf
-    first at every depth, as `parser_for` asks a `Leaf`. Each TypedDict and
-    type alias is written once in `$defs`, under its name (or its name plus
-    a number, when another entry already has that name), and referenced
-    wherever it occurs. A type that refers to itself becomes a schema that
-    refers to itself. `document` returns the whole schema.
+    `of` writes an annotation as the checker reads it. Each TypedDict and type alias is
+    written once in `$defs` and referenced wherever it occurs. Its entry has its name,
+    or its name plus a number when another entry already has that name. A type that
+    refers to itself becomes a schema that refers to itself. `document` returns the
+    whole schema.
+
+    Parameters
+    ----------
+    leaf : SchemaLeaf, optional
+        The caller's own shapes. It is asked first at every depth, the way `parser_for`
+        asks a `Leaf`. Defaults to `no_schema_leaf`.
     """
 
     __slots__ = ("_defs", "_leaf", "_names", "_uses")
@@ -1424,15 +2168,32 @@ class Schemas:
         self._uses: dict[str, int] = {}
 
     def of(self, annotation: object) -> JSONSchema:
-        """The schema of `annotation` as the checker reads it: its type, with the bounds and notes from `Annotated`.
+        """Return the schema of `annotation` as the checker reads it.
 
-        Each bound becomes the matching JSON Schema keyword (`Ge(0)` becomes
-        `minimum`), and a `Doc` becomes the `description`. The schema keeps
-        both the type's bounds and the bounds of its `NewType`, because the
-        checker applies both. When both set the same keyword, the stricter
-        bound is kept. An annotation the checker supports is written. Any
-        other raises `TypeError`, which cannot happen if the caller already
-        checked the annotation with `parser`.
+        The schema is that of the type, with the constraints and notes from `Annotated`.
+        Each constraint becomes the matching JSON Schema keyword. `Ge(0)` becomes
+        `minimum`. `MinLen(1)` becomes `minItems` on an array and `minLength` on a
+        string. A `Doc` becomes the `description`.
+
+        The schema keeps both the type's bounds and the bounds of its `NewType`, or of
+        the fixed length of its tuple, because the checker applies both. When both set
+        the same keyword, the stricter bound is kept.
+
+        Parameters
+        ----------
+        annotation : object
+            The annotation to write.
+
+        Returns
+        -------
+        JSONSchema
+            The schema. A TypedDict or type alias is a reference into `$defs`.
+
+        Raises
+        ------
+        TypeError
+            If the checker does not support the annotation. This cannot happen for an
+            annotation that `parser` accepted.
         """
         inner, metadata = strip_annotation(annotation)
         schema = self._type(inner)
@@ -1445,14 +2206,32 @@ class Schemas:
         ]
         if len(notes) != 0:
             schema = {**schema, "description": "\n\n".join(notes)}
-        for name, bound in constraints_of(metadata).items():
-            keyword = _KEYWORDS[name]
+        said = constraints_of(metadata)
+        _constrainable(inner, said)
+        shape = shape_of(inner)
+        for name, bound in said.items():
+            constraint = _CONSTRAINTS[name]
+            keyword = constraint.keywords[shape]
             held = cast("int | float | None", schema.get(keyword))
-            schema = {**schema, keyword: bound if held is None else _STRICTER[keyword](held, bound)}
+            kept = bound if held is None else _STRICTER[constraint.slot](held, bound)
+            schema = {**schema, keyword: kept}
         return schema
 
     def object_of(self, typeddict: type) -> JSONSchema:
-        """The inline schema of `typeddict`: its keys, its required keys, and what any other key may hold."""
+        """Return the inline schema of `typeddict`.
+
+        It holds the keys, the required keys, and what any other key may hold.
+
+        Parameters
+        ----------
+        typeddict : type
+            A TypedDict class.
+
+        Returns
+        -------
+        JSONSchema
+            A schema of type `object`.
+        """
         keys = typeddict_keys(typeddict)
         schema: JSONSchema = {"type": "object"}
         if len(keys.members) != 0:
@@ -1471,15 +2250,31 @@ class Schemas:
         return schema
 
     def defined(self, key: object, name: str, write: Callable[[], JSONSchema]) -> JSONSchema:
-        """A reference to the entry in `$defs` for `key`. `write` writes the entry the first time `key` is requested.
+        """Return a reference to the entry in `$defs` for `key`.
 
-        The entry is named `name`, or `name` plus a number when another key
-        already has that name. The entry is reserved before it is written, so
-        a schema that refers to itself produces a reference to itself. If
-        `write` fails, the reservation is removed, because a later reference
-        to it would point to an empty schema, which accepts anything. Any
-        entries or use counts that `write` added before it failed are also
-        removed.
+        `write` writes the entry the first time `key` is requested. The entry is
+        reserved before it is written. A schema that refers to itself then produces a
+        reference to itself.
+
+        If `write` raises, the reservation is removed, along with any entries and use
+        counts that `write` added. A reference to a reservation left behind would point
+        to an empty schema, which accepts anything. The exception propagates.
+
+        Parameters
+        ----------
+        key : object
+            What the entry describes, such as a TypedDict or a type alias. It must be
+            hashable.
+        name : str
+            The name of the entry. A number is appended when another key already has
+            that name.
+        write : Callable returning JSONSchema
+            Called with no arguments to write the entry.
+
+        Returns
+        -------
+        JSONSchema
+            A `$ref` to the entry.
         """
         name_held = self._names.get(key)
         if name_held is None:
@@ -1502,13 +2297,22 @@ class Schemas:
         return {"$ref": _pointer(name_held)}
 
     def document(self, root: JSONSchema) -> JSONSchema:
-        """The whole schema: its dialect, `root`, and the `$defs`, sorted by name.
+        """Return the whole schema: its dialect, `root`, and the `$defs` sorted by name.
 
-        When `root` refers to an entry that nothing else refers to, the
-        entry is written inline instead. pydantic does the same for a model
-        that does not refer to itself. The result shares no objects with the
-        internal state, and no part of it shares objects with another part,
-        so a caller may modify it freely.
+        When `root` is a reference to an entry that nothing else refers to, the entry is
+        written inline. The returned schema shares no objects with the internal state,
+        and no part of it shares objects with another part. A caller may modify it
+        freely.
+
+        Parameters
+        ----------
+        root : JSONSchema
+            The schema that `of` returns for the top-level shape.
+
+        Returns
+        -------
+        JSONSchema
+            The schema, with `$schema` first.
         """
         defs = dict(self._defs)
         target = next((name for name in defs if root == {"$ref": _pointer(name)}), None)
@@ -1520,7 +2324,7 @@ class Schemas:
         return cast("JSONSchema", copied(whole))
 
     def _type(self, inner: object) -> JSONSchema:
-        """The schema of a type with `Annotated` already removed."""
+        """Return the schema of a type with `Annotated` already removed."""
         found = self._leaf(inner, self)
         if found is not None:
             return found
@@ -1578,35 +2382,51 @@ class Schemas:
 
 
 def _pointer(name: str) -> str:
-    """The reference to the entry in `$defs` named `name`: a JSON pointer, escaped as a URI fragment."""
+    """Return the reference to the entry in `$defs` named `name`.
+
+    It is a JSON pointer, escaped as a URI fragment.
+    """
     escaped = name.replace("~", "~0").replace("/", "~1")
     return f"#/$defs/{urllib.parse.quote(escaped, safe='')}"
 
 
 def json_schema(shape: type) -> JSONSchema:
-    """The JSON Schema for the JSON that `check` accepts as `shape`, a TypedDict.
+    """Return the JSON Schema for the JSON that `check` accepts as `shape`, a TypedDict.
 
-    The schema uses draft 2020-12 and is a JSON object, with arrays as
-    lists and `$schema` first. The schema is built as follows:
+    The schema uses draft 2020-12. It is a JSON object, with arrays as lists and
+    `$schema` first. It is built as follows:
 
-    - A TypedDict becomes an object with its keys, its required keys, and
-      what any other key may hold (nothing, for a closed TypedDict).
-    - A bound becomes the matching JSON Schema keyword: `Ge(0)` becomes
-      `minimum`.
-    - A `Doc` becomes the `description`. Only a `Doc` produces a
-      description; docstrings are for Python readers and are not used.
-      This matches zod, which writes only what `.describe()` sets.
+    - A TypedDict becomes an object with its keys, its required keys, and what any other
+      key may hold (nothing, for a closed TypedDict).
+    - A constraint becomes the matching JSON Schema keyword. `Ge(0)` becomes `minimum`.
+      `MinLen(1)` becomes `minItems` on an array and `minLength` on a string.
+    - A `Doc` becomes the `description`. Only a `Doc` produces a description. Docstrings
+      are for Python readers and are not used.
     - A `Literal` becomes its values.
     - A union becomes `anyOf` its branches.
 
-    Each TypedDict or type alias is written once in `$defs`, under its
-    name, and referenced wherever it occurs. The exception is `shape`
-    itself, which is written inline unless it refers to itself.
+    Each TypedDict or type alias is written once in `$defs`, under its name, and
+    referenced wherever it occurs. The exception is `shape` itself, which is written
+    inline unless it refers to itself.
 
-    One difference comes from JSON Schema itself: it accepts a number with
-    no fractional part, such as `1.0`, as an integer, while `check`
-    requires `1`. Raises `TypeError` if `shape` is not a TypedDict, or
-    contains a type that has no parser, in the same cases as `check`.
+    JSON Schema accepts a number with no fractional part, such as `1.0`, as an integer.
+    `check` requires `1`.
+
+    Parameters
+    ----------
+    shape : type
+        A TypedDict class.
+
+    Returns
+    -------
+    JSONSchema
+        The schema.
+
+    Raises
+    ------
+    TypeError
+        If `shape` is not a TypedDict, or contains a type that has no parser. These are
+        the cases in which `check` raises.
     """
     if not is_typeddict(shape):
         msg = f"{shape!r} is not a TypedDict"

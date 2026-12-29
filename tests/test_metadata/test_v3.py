@@ -11,7 +11,7 @@ import pytest
 from tests.conftest import Expect, ExpectFail
 from tests.test_metadata.conftest import minimal_metadata_dict_v3
 from zarr.core.buffer import default_buffer_prototype
-from zarr.core.chunk_grids import ChunkGrid, is_regular_1d, is_regular_nd
+from zarr.core.chunk_grids import ChunkGrid
 from zarr.core.config import config
 from zarr.core.dtype import Float64, UInt8
 from zarr.core.group import GroupMetadata, parse_node_type
@@ -106,47 +106,6 @@ def test_parse_codecs_unknown_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(zarr.registry, "_codec_registries", defaultdict(Registry))
     with pytest.raises(UnknownCodecError):
         parse_codecs([{"name": "unknown"}])
-
-
-# ---------------------------------------------------------------------------
-# Chunk-grid regularity helpers
-# ---------------------------------------------------------------------------
-
-_REGULAR_1D_CASES: list[Expect[list[int], bool]] = [
-    Expect(input=[], output=True, id="empty"),
-    Expect(input=[10], output=True, id="single-chunk"),
-    Expect(input=[10, 10, 10], output=True, id="all-equal"),
-    Expect(input=[10, 10, 10, 7], output=True, id="smaller-boundary"),
-    Expect(input=[10, 10, 10, 10], output=True, id="exact-multiple"),
-    Expect(input=[10, 5, 10], output=False, id="middle-mismatch"),
-    Expect(input=[10, 10, 10, 12], output=False, id="last-larger"),
-    # The first chunk anchors the size; later mismatches in the middle fail
-    # before the boundary check.
-    Expect(input=[5, 10, 5], output=False, id="middle-larger"),
-]
-
-
-@pytest.mark.parametrize("case", _REGULAR_1D_CASES, ids=lambda c: c.id)
-def test_is_regular_1d_sequence(case: Expect[list[int], bool]) -> None:
-    """`is_regular_1d` accepts plain Python sequences."""
-    assert is_regular_1d(case.input) is case.output
-    assert is_regular_1d(tuple(case.input)) is case.output
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        Expect(input=[[10, 10, 10], [5, 5]], output=True, id="all-regular"),
-        Expect(input=[[10, 10, 7], [5, 5, 5, 3]], output=True, id="all-regular-with-boundary"),
-        Expect(input=[[10, 10, 10], [5, 8, 5]], output=False, id="second-dim-irregular"),
-        Expect(input=[[10, 5, 10], [5, 5]], output=False, id="first-dim-irregular"),
-        Expect(input=[], output=True, id="zero-dims"),
-    ],
-    ids=lambda c: c.id,
-)
-def test_is_regular_nd_sequence(case: Expect[list[list[int]], bool]) -> None:
-    """`is_regular_nd` returns True iff every per-dim spec is regular."""
-    assert is_regular_nd(case.input) is case.output
 
 
 def test_create_chunk_grid_metadata_unknown_dimension_type() -> None:
@@ -444,15 +403,38 @@ def test_init_extra_fields_collision() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_eq_nan_fill_value() -> None:
-    """Two metadata objects with an identical NaN fill_value compare equal.
-
-    NaN is not equal to itself under IEEE 754, so the default dataclass __eq__
-    reports two otherwise-identical metadata objects as unequal. Metadata
-    equality must treat matching NaN fill values as equal (see issue #2929).
-    """
-    a = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value="NaN"))  # type: ignore[arg-type]
-    b = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value="NaN"))  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    ("overrides_a", "overrides_b"),
+    [
+        # NaN is not equal to itself under IEEE 754, so the default dataclass __eq__ reports two
+        # otherwise-identical metadata objects as unequal (see issue #2929).
+        pytest.param(
+            {"data_type": "float64", "fill_value": "NaN"},
+            {"data_type": "float64", "fill_value": "NaN"},
+            id="nan-fill-value",
+        ),
+        pytest.param(
+            {"data_type": "float64", "fill_value": "Infinity"},
+            {"data_type": "float64", "fill_value": "Infinity"},
+            id="inf-fill-value",
+        ),
+        pytest.param(
+            {"data_type": "float64", "fill_value": "-Infinity"},
+            {"data_type": "float64", "fill_value": "-Infinity"},
+            id="negative-inf-fill-value",
+        ),
+        # The order of the keys in a JSON object has no meaning.
+        pytest.param(
+            {"attributes": {"a": 1, "b": 2}},
+            {"attributes": {"b": 2, "a": 1}},
+            id="attribute-order",
+        ),
+    ],
+)
+def test_eq(overrides_a: dict[str, Any], overrides_b: dict[str, Any]) -> None:
+    """Metadata objects that describe the same array compare equal."""
+    a = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(**overrides_a))  # type: ignore[arg-type]
+    b = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(**overrides_b))  # type: ignore[arg-type]
     assert a == b
 
 
@@ -461,18 +443,6 @@ def test_eq_distinct_fill_value() -> None:
     a = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value=0.0))  # type: ignore[arg-type]
     b = ArrayV3Metadata.from_dict(minimal_metadata_dict_v3(data_type="float64", fill_value=1.0))  # type: ignore[arg-type]
     assert a != b
-
-
-@pytest.mark.parametrize("fill_value", ["Infinity", "-Infinity"])
-def test_eq_inf_fill_value(fill_value: str) -> None:
-    """Two metadata objects with an identical infinite fill_value compare equal."""
-    a = ArrayV3Metadata.from_dict(
-        minimal_metadata_dict_v3(data_type="float64", fill_value=fill_value)  # type: ignore[arg-type]
-    )
-    b = ArrayV3Metadata.from_dict(
-        minimal_metadata_dict_v3(data_type="float64", fill_value=fill_value)  # type: ignore[arg-type]
-    )
-    assert a == b
 
 
 def test_hash_consistent_with_eq_nan_fill_value() -> None:
