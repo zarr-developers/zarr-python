@@ -550,6 +550,10 @@ async def test_open_array(memory_store: MemoryStore, zarr_format: ZarrFormat) ->
     with pytest.raises(FileNotFoundError):
         zarr.api.synchronous.open(store="doesnotexist", mode="r", zarr_format=zarr_format)
 
+    # array not found; `shape` must not be passed on to `open_group`, which does not accept it
+    with pytest.raises(ArrayNotFoundError):
+        zarr.api.synchronous.open(store=MemoryStore(), mode="r", shape=(1,))
+
 
 def test_open_array_rectilinear_chunks(tmp_path: Path) -> None:
     """zarr.open with rectilinear (dask-style) chunks preserves the chunk grid."""
@@ -1002,7 +1006,7 @@ def test_open_with_mode_r(tmp_path: Path) -> None:
     result = z2[:]
     assert isinstance(result, NDArrayLike)
     assert (result == 1).all()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="read-only mode"):
         z2[:] = 3
 
 

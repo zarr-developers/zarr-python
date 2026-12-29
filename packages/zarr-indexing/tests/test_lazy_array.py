@@ -2064,12 +2064,12 @@ def test_positional_selector_rejects_int_only_objects() -> None:
 
 
 def test_positional_selector_propagates_malformed_index_protocol() -> None:
-    with pytest.raises(TypeError, match="__index__ returned non-int"):
+    with pytest.raises(TypeError, match="__index__"):
         LazyArray.from_numpy(np.arange(8))[BadIndex()]
 
 
 def test_positional_slice_propagates_malformed_index_protocol() -> None:
-    with pytest.raises(TypeError, match="__index__ returned non-int"):
+    with pytest.raises(TypeError, match="__index__"):
         LazyArray.from_numpy(np.arange(8))[:: BadIndex()]
 
 

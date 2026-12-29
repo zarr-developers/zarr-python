@@ -112,6 +112,27 @@ def test_properties_are_what_the_reading_holds() -> None:
             True,
         ),
         ({"filters": [{"id": "crc32"}]}, {"filters": [{"id": "crc32", "location": "start"}]}, True),
+        (
+            {"dtype": "<f4", "fill_value": 0.1},
+            {"dtype": "<f4", "fill_value": 0.10000000149011612},
+            True,
+        ),
+        (
+            {"dtype": "<f8", "fill_value": 0.1},
+            {"dtype": "<f8", "fill_value": 0.10000000149011612},
+            False,
+        ),
+        ({"dtype": "|S3", "fill_value": "YQ=="}, {"dtype": "|S3", "fill_value": "YQAA"}, True),
+        ({"dtype": "|V1", "fill_value": "QQ=="}, {"dtype": "|V1", "fill_value": "QR=="}, True),
+        ({"dtype": "<U3", "fill_value": "a"}, {"dtype": "<U3", "fill_value": "a\x00"}, True),
+        ({"dtype": "<U2", "fill_value": "ab"}, {"dtype": "<U2", "fill_value": "abc"}, True),
+        ({"dtype": "<U0", "fill_value": ""}, {"dtype": "<U0", "fill_value": "a"}, False),
+        ({"dtype": "<U0", "fill_value": "a"}, {"dtype": "<U0", "fill_value": "ab"}, True),
+        (
+            {"dtype": [["x", "|u1"]], "fill_value": "QQ=="},
+            {"dtype": [["x", "|u1"]], "fill_value": "QR=="},
+            True,
+        ),
         ({"fill_value": 0.0}, {"fill_value": -0.0}, False),
         ({"dtype": "<f4"}, {"dtype": ">f4"}, False),
         ({"compressor": {"id": "zstd", "level": 0}}, {"compressor": {"id": "zstd"}}, True),
@@ -128,6 +149,15 @@ def test_properties_are_what_the_reading_holds() -> None:
         "key-order",
         "numcodecs-default",
         "numcodecs-default-filter",
+        "float32-rounding",
+        "float64-no-rounding",
+        "bytes-padding",
+        "void-base64",
+        "str-padding",
+        "str-cut",
+        "str-zero-size",
+        "str-zero-size-cut",
+        "struct-base64",
         "signed-zero",
         "byte-order",
         "numcodecs-default-omitted",
@@ -140,7 +170,7 @@ def test_properties_are_what_the_reading_holds() -> None:
 def test_models_are_equal_by_what_their_documents_mean(
     left: dict[str, Any], right: dict[str, Any], same: bool
 ) -> None:
-    """Two models are equal when their documents mean the same in their scopes. A typestr with two spellings, a fill value written as an integer or a float, or a codec parameter written or left to its numcodecs default, gives equal models. No `.zattrs` and an empty one give equal models, since both mean no attributes, as in v3. A different byte order or a codec parameter away from its default gives different models. Equal models have equal hashes, and refine each other: read in one scope, `refines` is that equality."""
+    """Two models are equal when their documents mean the same in their scopes. A typestr with two spellings, a fill value written as an integer or a float, two numbers that read as one float of the dtype's width, two base64 spellings of the same bytes, a string or byte string with or without its padding, a string and the part of it that fits the item, or a codec parameter written or left to its numcodecs default, gives equal models. No `.zattrs` and an empty one give equal models, since both mean no attributes, as in v3. A different byte order or a codec parameter away from its default gives different models. Equal models have equal hashes, and refine each other: read in one scope, `refines` is that equality."""
     one, other = ZarrV2ArrayMetadata(_document(left)), ZarrV2ArrayMetadata(_document(right))
     assert (one == other) is same
     assert one.refines(other) is same
@@ -159,9 +189,11 @@ def test_a_model_read_in_two_scopes_that_read_it_alike_is_one_model() -> None:
     assert ZarrV2ArrayMetadata(document) == ZarrV2ArrayMetadata(document, same)
 
 
-@pytest.mark.parametrize("context", [None, SMALL, PRIVATE], ids=["core", "small", "private"])
+@pytest.mark.parametrize(
+    "context", [CORE_V2_CONTEXT, SMALL, PRIVATE], ids=["core", "small", "private"]
+)
 def test_a_model_round_trips_through_its_document_pickle_and_copy(
-    context: ZarrV2Context | None,
+    context: ZarrV2Context,
 ) -> None:
     """`from_json(m.to_json(), context=m.context)`, `from_key_value(m.to_key_value())`, `pickle` and `copy.deepcopy` each give an equal model in the same scope. A pickled reading unpickles as its model's own reading."""
     model = ZarrV2ArrayMetadata(ARRAY, context)
@@ -187,12 +219,12 @@ def test_a_model_round_trips_through_its_document_pickle_and_copy(
     ],
     ids=["shape", "dtype", "unset-attributes", "null-compressor", "extra", "unset-extra"],
 )
-def test_update_reads_new_members_in_the_models_own_scope(
+def test_replace_reads_new_members_in_the_models_own_scope(
     changes: dict[str, Any], expect: dict[str, Any], absent: tuple[str, ...]
 ) -> None:
-    """`update` replaces the document's members with the given JSON members, takes a member the spec does not define in `extra_fields`, leaves out any member given as `UNSET`, and reads the result in the model's own scope. The original model is unchanged."""
+    """`replace` replaces the document's members with the given JSON members, takes a member the spec does not define in `extra_fields`, leaves out any member given as `UNSET`, and reads the result in the model's own scope. The original model is unchanged."""
     model = ZarrV2ArrayMetadata({**ARRAY, "extra": 0}, PRIVATE)
-    changed = model.update(**changes)
+    changed = model.replace(**changes)
     assert changed.context is PRIVATE
     document = changed.to_json()
     for key, value in expect.items():
@@ -211,10 +243,10 @@ def test_update_reads_new_members_in_the_models_own_scope(
     ],
     ids=["dtype", "rank", "fill-no-longer-fits"],
 )
-def test_error_update_refuses_a_document_with_a_problem(changes: dict[str, Any], at: Loc) -> None:
+def test_error_replace_refuses_a_document_with_a_problem(changes: dict[str, Any], at: Loc) -> None:
     """A change that produces a document with a problem is refused when the change is made, and the problem is reported at its location. For example, a dtype change that makes the fill value invalid is reported at the fill value."""
     with pytest.raises(MetadataValidationError) as raised:
-        ZarrV2ArrayMetadata(ARRAY).update(**changes)
+        ZarrV2ArrayMetadata(ARRAY).replace(**changes)
     assert raised.value.problems[0].loc == at
 
 
@@ -242,7 +274,7 @@ def test_with_context_and_refined_in_read_the_document_in_another_scope() -> Non
 
 
 def test_refines_orders_models_by_information() -> None:
-    """`refines` is true when each declaration refines its counterpart and every other member is the same, with the fill value compared as the more informed dtype spells it. A fill value that this dtype refuses is not a refinement. A value of another type refines nothing."""
+    """`refines` is true when this model's scope reads every name the other's scope read, with the same definition, and the other document, read in this scope, is this model, so the fill value is compared as this dtype spells it. A document this scope reads with a problem, such as a fill value this dtype refuses or a configuration key its codec does not declare, is not refined. A value of another type refines nothing."""
     core = ZarrV2ArrayMetadata(ARRAY)
     assert core.refines(ZarrV2ArrayMetadata({**ARRAY, "fill_value": 0.0}))
     filled = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}})
@@ -251,6 +283,9 @@ def test_refines_orders_models_by_information() -> None:
     assert not core.refines(ZarrV2ArrayMetadata({**ARRAY, "shape": [8], "chunks": [2]}))
     small = ZarrV2ArrayMetadata({**ARRAY, "dtype": "<e2", "fill_value": "garbage"}, SMALL)
     assert not ZarrV2ArrayMetadata({**ARRAY, "fill_value": 1}).refines(small)
+    leveled = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}})
+    stray = {**ARRAY, "compressor": {"id": "zlib", "level": 1, "zz": 1}}
+    assert not leveled.refines(ZarrV2ArrayMetadata(stray, SMALL))
     assert not core.refines(cast("ZarrV2ArrayMetadata", object()))
 
 
@@ -296,11 +331,11 @@ def test_a_group_is_its_document_read_in_its_scope(
     assert copy.deepcopy(model) == model
 
 
-def test_a_group_updates_moves_scope_and_refines_as_the_arrays_do() -> None:
-    """`update` reads the new attributes in the model's own scope, and `UNSET` removes them. `with_context` and `refined_in` read the document in another scope and never conflict, since a group holds no declaration. Two groups are equal when their attributes are written the same way, and `refines` is that equality. No `.zattrs` counts as empty attributes, so a group with none and a group with an empty one are equal and refine each other."""
+def test_a_group_replaces_moves_scope_and_refines_as_the_arrays_do() -> None:
+    """`replace` reads the new attributes in the model's own scope, and `UNSET` removes them. `with_context` and `refined_in` read the document in another scope and never conflict, since a group holds no declaration. Two groups are equal when their attributes are written the same way, and `refines` is that equality. No `.zattrs` counts as empty attributes, so a group with none and a group with an empty one are equal and refine each other."""
     model = ZarrV2GroupMetadata(GROUP)
-    assert model.update(attributes={"h": 2}).attributes == {"h": 2}
-    removed = model.update(attributes=UNSET)
+    assert model.replace(attributes={"h": 2}).attributes == {"h": 2}
+    removed = model.replace(attributes=UNSET)
     assert removed.attributes == {}
     assert ".zattrs" not in removed.to_key_value()
     assert model.refined_in(SMALL).context is SMALL
@@ -412,6 +447,30 @@ def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_scope_with_them()
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
     assert gained.with_context(SMALL) == small
+
+
+def test_with_context_moves_every_node_without_reading_again() -> None:
+    """`with_context` into a scope that reads every claim identically moves every node to the new scope without reading again. What the model has computed moves with it, and is what a read in the new scope computes."""
+    held = ZarrV2ConsolidatedMetadata(CONSOLIDATED)
+    hash(held)
+    for node in held.metadata.values():
+        hash(node)
+    context = CORE_V2_CONTEXT.union(ZarrV2Context())
+    moved = held.with_context(context)
+    assert moved.context is context
+    before, after = held.metadata["a"], moved.metadata["a"]
+    assert isinstance(before, ZarrV2ArrayMetadata)
+    assert isinstance(after, ZarrV2ArrayMetadata)
+    assert after.compressor is before.compressor  # not read again
+    assert all(node.context is context for node in moved.metadata.values())
+    fresh = ZarrV2ConsolidatedMetadata(CONSOLIDATED, context)
+    assert moved == fresh
+    assert hash(moved) == hash(fresh)
+    assert moved.canonicalize().to_json() == fresh.canonicalize().to_json()
+    for path, node in moved.metadata.items():
+        assert node == fresh.metadata[path]
+        assert hash(node) == hash(fresh.metadata[path])
+        assert node.canonicalize().to_json() == fresh.metadata[path].canonicalize().to_json()
 
 
 @pytest.mark.parametrize(

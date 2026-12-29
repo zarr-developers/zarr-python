@@ -1,4 +1,4 @@
-"""The Zarr v2 group and its consolidated metadata."""
+"""Models and readers for Zarr v2 groups, nodes and consolidated metadata."""
 
 from __future__ import annotations
 
@@ -19,19 +19,18 @@ from zarr_metadata._json import (
     frozen,
     is_json_object,
     is_object,
-    json_text,
+    missing_key,
     not_an_object,
     object_at,
     prefixed,
     refine_json,
-    refine_user_data,
     refined_object,
     said,
     shown,
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
-from zarr_metadata.definition._context import disagreements, scoped
+from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._scope import Conflict, ScopeConflictError, claims_of
 from zarr_metadata.model._array_v2 import (
     ARRAY_FILE_ATTRIBUTES,
@@ -48,7 +47,9 @@ from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JS
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
     StoreKey,
+    canonical_members,
     check_literal,
+    default_document,
     load_store_json,
     located_conflicts,
     member_changes,
@@ -56,10 +57,9 @@ from zarr_metadata.model._shared import (
     reading_of,
     unexpected_keys,
     validate_attributes,
+    whole_document,
 )
-
-# A runtime import: `get_type_hints` resolves the public signatures.
-from zarr_metadata.v2._context import ZarrV2Context  # noqa: TC001
+from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2.array import ZARR_V2_ARRAY_METADATA_STORE_KEY
 from zarr_metadata.v2.attributes import ZARR_V2_ATTRIBUTES_STORE_KEY
 from zarr_metadata.v2.consolidated import ZARR_V2_CONSOLIDATED_METADATA_STORE_KEY
@@ -71,6 +71,7 @@ if TYPE_CHECKING:
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._definition import ResolvedDeclaration, UnclaimedDeclaration
+    from zarr_metadata.definition._scope import Claims
     from zarr_metadata.v2.attributes import ZarrV2AttributesStoreKey
     from zarr_metadata.v2.consolidated import ZarrV2ConsolidatedMetadataStoreKey
     from zarr_metadata.v2.group import ZarrV2GroupMetadataStoreKey
@@ -92,7 +93,22 @@ _GROUP_METADATA_STANDARD_KEYS_V2: Final[frozenset[str]] = (
 
 
 def _group_problems_v2(value: object) -> tuple[ValidationProblem, ...]:
-    """Every reason `value` is not a v2 group document in the merged form: the `.zgroup` members, plus an optional `attributes` object from `.zattrs`. A group has no declarations for a scope to read, so no scope is needed."""
+    """Return every problem that keeps `value` from being a v2 group document.
+
+    The document is in the merged form: the `.zgroup` members, plus an optional
+    `attributes` object from `.zattrs`. Any other member is a problem. A group has no
+    declarations, so no context is needed.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        The problems. Empty when `value` is a valid group document.
+    """
     if not is_object(value):
         return not_an_object(value)
     doc = value
@@ -110,20 +126,35 @@ _GROUP_FILE_ATTRIBUTES: Final = ValidationProblem(
     f"belong in {ZARR_V2_ATTRIBUTES_STORE_KEY}",
     "invalid_value",
 )
-"""The problem of a `.zgroup` that holds `attributes`, which belong in `.zattrs`. The kind is the one `.zarray` gives the same member: the key is not unknown, but taken by the attributes, and a caller who tolerates an unknown key would drop the attributes the member holds."""
+"""The problem of a `.zgroup` that holds `attributes`, which belong in `.zattrs`.
+
+Its kind is `invalid_value`, the kind a `.zarray` gets for the same member. The member
+is not unknown: it is taken by the attributes. A caller who tolerates an unknown member
+would drop the attributes this one holds.
+"""
 
 
 @dataclass(frozen=True, slots=True)
 class ZarrV2GroupMetadataReading:
-    """A v2 group document as a scope read it: every problem, and the model when there are no problems. A group has no declarations for a scope to read."""
+    """The reading of a Zarr v2 group document: its problems, or its model.
+
+    A reader fills exactly one of `problems` and `metadata`. A group has no
+    declarations, so the reading does not depend on the context.
+    """
 
     problems: tuple[ValidationProblem, ...] = ()
-    """Every reason the document is not valid."""
+    """Every problem found in the document. Empty when the document is valid."""
     metadata: ZarrV2GroupMetadata | None = None
-    """The document's model when there is no problem; None otherwise."""
+    """The model of the document when there is no problem, otherwise None."""
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
-        """Its declarations as read: none, since a group has no declarations."""
+        """Return the declarations as read, which are none for a group.
+
+        Returns
+        -------
+        Iterator of (Loc, ResolvedDeclaration)
+            Always empty, because a group has no declarations.
+        """
         return iter(())
 
     def __reduce__(self) -> str | tuple[object, ...]:
@@ -134,10 +165,32 @@ class ZarrV2GroupMetadataReading:
 
 
 def read_group_metadata_v2(
-    value: object, *, context: ZarrV2Context | None = None
+    value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
 ) -> ZarrV2GroupMetadataReading:
-    """Read `value`, a v2 group document in the merged form (`.zgroup` plus `attributes` from `.zattrs`), in `context` (`CORE_V2_CONTEXT` when none is given), whatever it holds: every problem, and the model when there are none. A group has no declarations for a scope to read; `context` is taken for consistency with every other v2 reader."""
-    context = scoped(context, CORE_V2_CONTEXT)
+    """Read a Zarr v2 group document, returning its problems instead of raising.
+
+    `value` is in the merged form: the `.zgroup` members, plus an optional `attributes`
+    object from `.zattrs`. Any other member is a problem.
+
+    Parameters
+    ----------
+    value : object
+        The document to read.
+    context : ZarrV2Context, optional
+        The context the model holds. Defaults to `CORE_V2_CONTEXT`. A group has no
+        declarations, so `context` does not affect the reading.
+
+    Returns
+    -------
+    ZarrV2GroupMetadataReading
+        Every problem found, or the model when there is none.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV2Context`.
+    """
+    require_context(context, ZarrV2Context)
     problems = _group_problems_v2(value)
     if len(problems) != 0:
         return ZarrV2GroupMetadataReading(problems=problems)
@@ -148,18 +201,27 @@ def read_group_metadata_v2(
 
 @dataclass(frozen=True, slots=True)
 class ZarrV2UnknownNodeMetadataReading:
-    """A store that holds no v2 node: neither a `.zarray` nor a `.zgroup`, or both. The problems say which."""
+    """The reading of node files that hold both a `.zarray` and a `.zgroup`, or neither.
+
+    It always has a problem and never a model. The problem says which case applies.
+    """
 
     problems: tuple[ValidationProblem, ...]
-    """Why the store holds no node."""
+    """The problems that say why the files describe no node."""
 
     @property
     def metadata(self) -> None:
-        """Its model: always None, since there is no node to model."""
+        """The model, which is always None because there is no node to model."""
         return None
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
-        """Its declarations as read: none, since no document is read."""
+        """Return the declarations as read, which are none.
+
+        Returns
+        -------
+        Iterator of (Loc, ResolvedDeclaration)
+            Always empty, because no document is read.
+        """
         return iter(())
 
 
@@ -167,34 +229,59 @@ ZarrV2NodeMetadataReading = TypeAliasType(
     "ZarrV2NodeMetadataReading",
     ZarrV2ArrayMetadataReading | ZarrV2GroupMetadataReading | ZarrV2UnknownNodeMetadataReading,
 )
-"""A v2 node as `read_node_metadata_v2` reads it from a store: as the array or group its files declare, or as neither."""
+"""The reading of a v2 node that `read_node_metadata_v2` returns.
+
+It is the reading of an array, of a group, or of files that describe neither.
+"""
 
 
 def read_node_metadata_v2(
-    files: Mapping[str, object], *, context: ZarrV2Context | None = None
+    files: Mapping[str, object], *, context: ZarrV2Context = CORE_V2_CONTEXT
 ) -> ZarrV2NodeMetadataReading:
-    """Read the v2 node described by `files`, in `context` (`CORE_V2_CONTEXT` when none is given), as the node type its files declare.
+    """Read the Zarr v2 node that `files` describe, as the node type the files declare.
 
-    `files` maps each of the node's files to its decoded JSON: `.zarray`
-    or `.zgroup`, and `.zattrs` when there is one. They can come from a
-    store, decoded (as `node_metadata_from_key_value_v2` does), or from the
-    entries of a `.zmetadata`, which hold the same JSON. A v2 document
-    does not name its node type; the file does. A `.zarray` makes the node
-    an array, read as `read_array_metadata_v2` reads it, and a `.zgroup`
-    makes it a group, read as `read_group_metadata_v2` reads it, with the
-    attributes at `.zattrs` in either case. `files` with neither, or with
-    both, give a `ZarrV2UnknownNodeMetadataReading` with the problem. A
-    `.zarray` or `.zgroup` that writes `attributes` itself gives the
-    reading of its node type with no model, and with that problem
-    followed by the problems of the rest of the file. Each problem is
-    located in the file that holds it, such as `(".zarray", "order")` or
-    `(".zattrs", "x")`, and so is each declaration of an array's reading, whose
-    `at` is `(".zarray",)`. The model reads its merged document, so its
-    own `reading` locates declarations there, at `("dtype",)`. This is the
-    v2 counterpart of `read_node_metadata_v3`, which reads one `zarr.json`
-    and its `node_type`.
+    A v2 document does not name its node type. The file name does. A `.zarray` makes the
+    node an array, read as `read_array_metadata_v2` reads it. A `.zgroup` makes it a
+    group, read as `read_group_metadata_v2` reads it. In both cases the attributes come
+    from `.zattrs`.
+
+    Parameters
+    ----------
+    files : Mapping of str to object
+        The decoded JSON of each of the node's files, keyed by file name: `.zarray` or
+        `.zgroup`, and `.zattrs` when there is one. Any other key is ignored. The JSON
+        can come from a store, or from the entries of a `.zmetadata`.
+    context : ZarrV2Context, optional
+        The context an array's declarations are read in. Defaults to `CORE_V2_CONTEXT`.
+
+    Returns
+    -------
+    ZarrV2NodeMetadataReading
+        The reading of the array or of the group. A `ZarrV2UnknownNodeMetadataReading`
+        with one problem when `files` hold both a `.zarray` and a `.zgroup`, or neither.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV2Context`.
+
+    See Also
+    --------
+    node_metadata_from_key_value_v2 : Decode the bytes a store holds, then read them.
+    read_node_metadata_v3 : The v3 counterpart, which reads one `zarr.json`.
+
+    Notes
+    -----
+    A `.zarray` or `.zgroup` that holds `attributes` itself gives the reading of its
+    node type with no model. That problem comes first, followed by the problems of the
+    rest of the file.
+
+    Each problem is located in the file that holds it, such as `(".zarray", "order")` or
+    `(".zattrs", "x")`. The declarations of an array's reading are located the same way:
+    the `at` of the reading is `(".zarray",)`. The `reading` of a model locates
+    declarations in the merged document instead, at `("dtype",)`.
     """
-    context = scoped(context, CORE_V2_CONTEXT)
+    require_context(context, ZarrV2Context)
     is_array = ZARR_V2_ARRAY_METADATA_STORE_KEY in files
     is_group = ZARR_V2_GROUP_METADATA_STORE_KEY in files
     if is_array and is_group:
@@ -219,7 +306,11 @@ def read_node_metadata_v2(
 def _read_group_node_v2(
     files: Mapping[str, object], context: ZarrV2Context
 ) -> ZarrV2GroupMetadataReading:
-    """Read the v2 group node whose files are `files`, which hold its `.zgroup`, as `read_node_metadata_v2` reads it: each problem located in the file that holds it."""
+    """Read the v2 group node in `files`, locating each problem in its file.
+
+    `files` must hold a `.zgroup`. The reading is the one `read_node_metadata_v2`
+    returns for a group.
+    """
     document, problems = node_document_v2(
         files, ZARR_V2_GROUP_METADATA_STORE_KEY, _GROUP_FILE_ATTRIBUTES
     )
@@ -231,10 +322,37 @@ def _read_group_node_v2(
 
 
 def node_metadata_from_key_value_v2(
-    mapping: Mapping[StoreKey, bytes], *, context: ZarrV2Context | None = None
+    mapping: Mapping[StoreKey, bytes], *, context: ZarrV2Context = CORE_V2_CONTEXT
 ) -> ZarrV2NodeMetadata:
-    """Return the model of the v2 node whose files are in `mapping`, a store's keys and bytes: each file is decoded, then read as `read_node_metadata_v2` reads it. Raises `MetadataValidationError` with every problem, including a file whose bytes are not JSON, and `TypeError` for a scope of another format before any bytes are decoded."""
-    context = scoped(context, CORE_V2_CONTEXT)
+    """Return the model of the Zarr v2 node whose files are in `mapping`.
+
+    Each file is decoded, then read as `read_node_metadata_v2` reads it.
+
+    Parameters
+    ----------
+    mapping : Mapping of str to bytes
+        The keys and bytes of a store. Only `.zarray`, `.zgroup` and `.zattrs` are read.
+        Any other key is ignored.
+    context : ZarrV2Context, optional
+        The context an array's declarations are read in. Defaults to `CORE_V2_CONTEXT`.
+
+    Returns
+    -------
+    ZarrV2NodeMetadata
+        The model of the array or of the group.
+
+    Raises
+    ------
+    MetadataValidationError
+        If a file is not bytes of JSON, if `mapping` holds both a `.zarray` and a
+        `.zgroup` or neither, or if the node's document is not valid. Files that cannot
+        be decoded are reported first, before anything is read. Otherwise the error
+        holds every problem of the reading.
+    TypeError
+        If `context` is not a `ZarrV2Context`. This is checked before any bytes are
+        decoded.
+    """
+    require_context(context, ZarrV2Context)
     files, problems = decoded_node_files_v2(mapping)
     if len(problems) != 0:
         raise MetadataValidationError(problems)
@@ -245,30 +363,43 @@ def node_metadata_from_key_value_v2(
 
 
 class ZarrV2GroupMetadataUpdate(TypedDict, total=False):
-    """The members `ZarrV2GroupMetadata.update` replaces: `attributes` in the form a `.zattrs` writes them, or `UNSET` for no `.zattrs`."""
+    """The members that `ZarrV2GroupMetadata.replace` and `create_default` accept."""
 
     attributes: Mapping[str, JSONValue] | UNSET
-    """The `attributes` member: user attributes, which a store holds in `.zattrs`.
+    """The user attributes, in the form a `.zattrs` holds them.
 
-    `UNSET` removes it, so the group has no `.zattrs`.
+    `UNSET` removes the member. The group then has no `.zattrs`.
     """
 
 
 class ZarrV2GroupMetadata(Keyed):
-    """A v2 group document, and the scope it was read in.
+    """The model of a Zarr v2 group document, with the context it holds.
 
-    Like the v3 models, this model is a pair. `to_json` returns the
-    merged document (`.zgroup`, plus `attributes` when a `.zattrs` holds
-    them) as written, refined. `attributes` is empty when no `.zattrs`
-    exists, as in a v3 model. The document still tells the two apart:
-    `to_json` and `to_key_value` write `attributes` and `.zattrs` only when
-    a `.zattrs` exists, even an empty one. A group has no declarations
-    for a scope to read, so the scope is held only for consistency with
-    the other models: `update` reads new attributes in it, and no other
-    scope conflicts with the reading. A model is only built by reading:
-    the constructor raises `MetadataValidationError` with every problem.
-    Two groups are equal when their attributes are written the same way,
-    as `_key_of` defines; no `.zattrs` and an empty one are equal.
+    The model holds the merged document: the `.zgroup` members, plus `attributes` when a
+    `.zattrs` exists. The `attributes` property is empty when no `.zattrs` exists. The
+    document still tells the two cases apart: `to_json` and `to_key_value` write
+    `attributes` and `.zattrs` only when a `.zattrs` exists, even an empty one.
+
+    A group has no declarations, so the context does not affect how the document is
+    read. The model holds one for consistency with the other models.
+
+    Two groups are equal when their attributes are the same JSON. A group with no
+    `.zattrs` equals a group with an empty one. Equality ignores the context and the
+    order of the members of an object.
+
+    Parameters
+    ----------
+    document : object
+        The group document in the merged form.
+    context : ZarrV2Context, optional
+        The context the model holds. Defaults to `CORE_V2_CONTEXT`.
+
+    Raises
+    ------
+    MetadataValidationError
+        If `document` is not valid. The error holds every problem.
+    TypeError
+        If `context` is not a `ZarrV2Context`.
     """
 
     __slots__ = ("_attributes", "_context", "_document", "_shown")
@@ -279,15 +410,19 @@ class ZarrV2GroupMetadata(Keyed):
     _shown: Mapping[str, JSONValue]
 
     zarr_format: Final[Literal[2]] = 2  # noqa: PYI064 - a bare Final does not narrow a union of models
-    """The Zarr format version, `2`. A class constant: comparing it narrows a union of models."""
-    node_type: Final[Literal["group"]] = "group"  # noqa: PYI064 - as above
-    """The kind of node, `"group"`. A class constant: comparing it narrows a union of models.
+    """The Zarr format version, `2`.
 
-    A v2 document does not write this member: its `.zgroup` key says the node is a group.
+    A class constant. Comparing it narrows a union of models.
+    """
+    node_type: Final[Literal["group"]] = "group"  # noqa: PYI064 - as above
+    """The kind of node, `"group"`.
+
+    A class constant. Comparing it narrows a union of models. A v2 document does not
+    write this member. Its `.zgroup` key says that the node is a group.
     """
 
-    def __init__(self, document: object, context: ZarrV2Context | None = None) -> None:
-        context = scoped(context, CORE_V2_CONTEXT)
+    def __init__(self, document: object, context: ZarrV2Context = CORE_V2_CONTEXT) -> None:
+        require_context(context, ZarrV2Context)
         problems = _group_problems_v2(document)
         if len(problems) != 0:
             raise MetadataValidationError(problems)
@@ -295,13 +430,21 @@ class ZarrV2GroupMetadata(Keyed):
 
     @classmethod
     def _of(cls, document: object, context: ZarrV2Context) -> ZarrV2GroupMetadata:
-        """Build a model of a document that a read found no problems with, without reading it again. The readers in this package build models through this method; pyright reports these calls as private use."""
+        """Build a model of a document that a read found no problems with.
+
+        The document is not read again. The readers in this package build models through
+        this method. Pyright reports these calls as private use.
+        """
         model = object.__new__(cls)
         model._adopt(document, context)
         return model
 
     def _adopt(self, document: object, context: ZarrV2Context) -> None:
-        """Hold `document`, which a read found no problems with, refined once. The attributes the model holds are taken from the refined document, which shares no objects with the input."""
+        """Hold a normalized copy of `document`, which a read found no problems with.
+
+        The copy shares no objects with the input. The attributes the model holds are
+        taken from the copy.
+        """
         refined = refined_object(document)
         attributes: dict[str, JSONValue] | UNSET = (
             object_at(refined, "attributes") if "attributes" in refined else UNSET
@@ -313,38 +456,79 @@ class ZarrV2GroupMetadata(Keyed):
 
     @property
     def reading(self) -> ZarrV2GroupMetadataReading:
-        """The document as the scope read it: no problems, and this model."""
+        """The reading that holds this model and no problems."""
         return ZarrV2GroupMetadataReading(metadata=self)
 
     @property
     def context(self) -> ZarrV2Context:
-        """The scope the document was read in. `update` reads new attributes in this scope."""
+        """The context this model holds.
+
+        It does not affect how a group is read. `replace` and `canonicalize` keep it.
+        """
         return self._context
 
     @property
     def unclaimed_declarations(self) -> dict[Loc, UnclaimedDeclaration]:
-        """Every declaration nothing in scope claims. A v2 group holds no declarations, so this is always empty; it is here so a reader can ask any node the same question."""
+        """The declarations that no definition in the context claims, by location.
+
+        Always empty, because a v2 group has no declarations. The property exists so
+        that a caller can ask any node the same question.
+        """
         return {}
 
     @property
     def attributes(self) -> Mapping[str, JSONValue]:
-        """The user attributes a `.zattrs` holds, read-only at every level; empty when there is no `.zattrs`."""
+        """The user attributes that `.zattrs` holds, read-only at every level.
+
+        Empty when there is no `.zattrs`.
+        """
         return self._shown
 
     def to_json(self) -> ZarrV2GroupMetadataJSON:
-        """The merged document as written, refined. The result shares no objects with the model. Each JSON array is a tuple, as the package's JSON types spell an array, and each object a new `dict`: `json.dumps` writes the result, but it does not compare equal to what `json.loads` returns. To compare a model with a document, compare models: `from_json(document) == model`.
+        """Return the merged document as written.
 
-        `attributes` is included when set, even if empty. This is not the
-        on-disk `.zgroup`, which excludes them: `to_key_value` splits the
-        document as a store holds it
-        (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313; https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L323-L330).
+        `attributes` is included when set, even if empty. This is not the stored
+        `.zgroup`, which excludes the attributes. `to_key_value` splits the document as
+        a store holds it
+        (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313
+        and
+        https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L323-L330).
+
+        Returns
+        -------
+        ZarrV2GroupMetadataJSON
+            A copy that shares no objects with the model. Each JSON array is a tuple and
+            each object a new `dict`. `json.dumps` writes the copy, but it does not
+            equal what `json.loads` returns. To compare a model with a document, compare
+            models: `from_json(document) == model`.
         """
         return cast("ZarrV2GroupMetadataJSON", copied(self._document))
 
     def to_key_value(
         self, writer: JSONWriterLike = DEFAULT_JSON_WRITER
     ) -> Mapping[ZarrV2GroupMetadataStoreKey | ZarrV2AttributesStoreKey, bytes]:
-        """The document as a store holds it, spelled by `writer`, a `JSONWriter` or a mapping of its settings: `.zgroup` without the attributes, and `.zattrs` with the attributes when they are set, even if empty."""
+        """Return the document as a store holds it, encoded by `writer`.
+
+        Parameters
+        ----------
+        writer : JSONWriter or mapping of its settings, optional
+            How the JSON is encoded. Defaults to `DEFAULT_JSON_WRITER`.
+
+        Returns
+        -------
+        Mapping of str to bytes
+            `.zgroup` without the attributes. Also `.zattrs` with the attributes when
+            they are set, even if empty.
+
+        Raises
+        ------
+        TypeError
+            If `writer` is not a `JSONWriter` or a mapping of its settings, names an
+            unknown setting, or gives a setting a value of the wrong type.
+        ValueError
+            If `writer` gives a setting a value it does not allow, or if the document
+            holds a NaN or an infinity and the writer's `allow_nan` is false.
+        """
         writes = JSONWriter.from_dict(writer)
         zgroup = {key: value for key, value in self._document.items() if key != "attributes"}
         out: dict[ZarrV2GroupMetadataStoreKey | ZarrV2AttributesStoreKey, bytes] = {
@@ -357,16 +541,46 @@ class ZarrV2GroupMetadata(Keyed):
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self._document!r}, context={self._context!r})"
 
-    def _key_of(self) -> tuple[object, ...]:
-        """The key `==` and `hash` compare for a v2 group model: its attributes as JSON text. No `.zattrs` counts as empty attributes, since both mean that the group has none, as in v3."""
-        attributes = self._attributes
-        return (json_text({} if attributes is UNSET else attributes),)
+    def _canonical_document(self) -> Mapping[str, JSONValue]:
+        """Return the document in its simplest equivalent spelling.
+
+        `attributes` is left out when empty. No `.zattrs` and an empty one both mean
+        that the group has no attributes.
+        """
+        return canonical_members(self._document, {}, empty=("attributes",))
+
+    def _claims(self) -> Claims:
+        """Return the claims the context made for the names the document uses.
+
+        Always empty, because a group document has no declarations.
+        """
+        return {}
 
     def __reduce__(self) -> tuple[type[ZarrV2GroupMetadata], tuple[object, ZarrV2Context]]:
         return type(self), (self._document, self._context)
 
-    def update(self, **members: Unpack[ZarrV2GroupMetadataUpdate]) -> ZarrV2GroupMetadata:
-        """Return this model with `attributes` replacing the document's attributes, read in this model's own scope. `UNSET` removes them. Raises `MetadataValidationError` when the resulting document has a problem."""
+    def replace(self, **members: Unpack[ZarrV2GroupMetadataUpdate]) -> ZarrV2GroupMetadata:
+        """Return this model with the given members replaced.
+
+        Parameters
+        ----------
+        **members : ZarrV2GroupMetadataUpdate
+            The members to replace. `attributes` replaces the attributes of the
+            document. `UNSET` removes them.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+            The new model, which holds this model's context.
+
+        Raises
+        ------
+        MetadataValidationError
+            If the resulting document has a problem.
+        TypeError
+            If a member is not one that `ZarrV2GroupMetadataUpdate` declares, or its
+            value is a declaration instead of JSON.
+        """
         changes = member_changes(members, ZarrV2GroupMetadataUpdate, frozenset())
         document: dict[str, object] = {**self._document, **changes}
         for key, value in changes.items():
@@ -374,47 +588,196 @@ class ZarrV2GroupMetadata(Keyed):
                 del document[key]
         return type(self)(document, context=self._context)
 
-    def with_context(self, context: ZarrV2Context | None = None) -> ZarrV2GroupMetadata:
-        """Return this document read in `context`: the same group, holding that scope."""
-        context = scoped(context, CORE_V2_CONTEXT)
-        return self._of(self._document, context)
+    def __replace__(self, /, **members: Unpack[ZarrV2GroupMetadataUpdate]) -> ZarrV2GroupMetadata:
+        """Return `self.replace(**members)`, for `copy.replace` (Python 3.13).
 
-    def refined_in(self, context: ZarrV2Context | None = None) -> ZarrV2GroupMetadata:
-        """Return this document read in `context`. A group has no declarations, so no scope conflicts with its reading, and this is the same as `with_context`."""
+        `copy.replace(model, **members)` calls this method. It calls `replace`. A
+        subclass that overrides `replace` therefore changes what `copy.replace` does
+        too.
+        """
+        return self.replace(**members)
+
+    def canonicalize(self) -> ZarrV2GroupMetadata:
+        """Return this model with its document in its simplest equivalent spelling.
+
+        For a group this drops `attributes` when they are empty, because a group with no
+        `.zattrs` means the same. Every model equal to this one gives the same document,
+        apart from the order of the members of an object. Pass
+        `JSONWriter(sort_keys=True)` to `to_key_value` to fix that order too.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+            A model equal to this one, which holds this model's context.
+        """
+        return type(self)(self._normal_form, context=self._context)
+
+    def with_context(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2GroupMetadata:
+        """Return this group holding `context`.
+
+        The document is not read again, because a group has no declarations.
+
+        Parameters
+        ----------
+        context : ZarrV2Context, optional
+            The context the returned model holds. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+            A model equal to this one.
+
+        Raises
+        ------
+        TypeError
+            If `context` is not a `ZarrV2Context`.
+        """
+        require_context(context, ZarrV2Context)
+        return self._carried_to(self._of(self._document, context))
+
+    def refined_in(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2GroupMetadata:
+        """Return this group holding `context`, refusing a context that conflicts.
+
+        On the other models, `refined_in` raises `ScopeConflictError` when `context`
+        contradicts a claim the model holds. A group has no declarations, so no context
+        conflicts with it. For a group this is the same as `with_context`.
+
+        Parameters
+        ----------
+        context : ZarrV2Context, optional
+            The context the returned model holds. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+            A model equal to this one.
+
+        Raises
+        ------
+        TypeError
+            If `context` is not a `ZarrV2Context`.
+        """
         return self.with_context(context)
 
     def refines(self, other: ZarrV2GroupMetadata) -> bool:
-        """Whether this group holds everything `other` holds, which means its attributes are written the same way, no `.zattrs` counting as empty attributes. False when `other` is not a v2 group."""
-        return type(other) is type(self) and self._model_key == other._model_key
+        """Return whether this model holds everything `other` holds.
+
+        For a group this is the same as `==`. In general, a model refines another when
+        two things hold. Its context claims every name the other's context claimed, with
+        the same definition. The other's document, read in this model's context, equals
+        this model. A group has no declarations, so only the attributes are compared,
+        and no `.zattrs` counts as empty attributes.
+
+        Parameters
+        ----------
+        other : ZarrV2GroupMetadata
+            The model to compare with.
+
+        Returns
+        -------
+        bool
+            True when this model equals `other`. False, without raising, when `other`
+            is not of this model's exact class.
+        """
+        return self._refines(other, lambda: other.with_context(self._context))
 
     @classmethod
     def create_default(
-        cls, *, context: ZarrV2Context | None = None, **overrides: Unpack[ZarrV2GroupMetadataUpdate]
+        cls,
+        *,
+        context: ZarrV2Context = CORE_V2_CONTEXT,
+        **overrides: Unpack[ZarrV2GroupMetadataUpdate],
     ) -> ZarrV2GroupMetadata:
-        """Return a group with no `.zattrs`, with `overrides` applied, read in `context`. Raises `MetadataValidationError` when the resulting document has a problem."""
-        changes = member_changes(overrides, ZarrV2GroupMetadataUpdate, frozenset())
-        given = {key: value for key, value in changes.items() if value is not UNSET}
-        return cls({"zarr_format": 2, **given}, context=context)
+        """Return a group with no `.zattrs`, with `overrides` applied.
+
+        Parameters
+        ----------
+        context : ZarrV2Context, optional
+            The context the model holds. Defaults to `CORE_V2_CONTEXT`.
+        **overrides : ZarrV2GroupMetadataUpdate
+            The members to set. `attributes` gives the group a `.zattrs` with those
+            attributes. `UNSET` leaves the group without one.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+            The new model.
+
+        Raises
+        ------
+        MetadataValidationError
+            If the resulting document has a problem.
+        TypeError
+            If an override is not a member that `ZarrV2GroupMetadataUpdate` declares,
+            its value is a declaration instead of JSON, or `context` is not a
+            `ZarrV2Context`.
+        """
+        require_context(context, ZarrV2Context)
+        return cls(_default_document(context, overrides), context=context)
 
     @classmethod
     def from_json(
-        cls, data: object, *, context: ZarrV2Context | None = None
+        cls, data: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
     ) -> ZarrV2GroupMetadata:
-        """Return the model of `data`, a v2 group document with its attributes under `attributes`, read in `context`. Raises `MetadataValidationError` with every problem."""
+        """Return the model of `data`, a decoded v2 group document.
+
+        Equivalent to `ZarrV2GroupMetadata(data, context)`.
+
+        Parameters
+        ----------
+        data : object
+            The decoded JSON of the document, not JSON text. It is in the merged form,
+            with the attributes under `attributes`.
+        context : ZarrV2Context, optional
+            The context the model holds. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+            The model.
+
+        Raises
+        ------
+        MetadataValidationError
+            If `data` is not valid. The error holds every problem.
+        TypeError
+            If `context` is not a `ZarrV2Context`.
+        """
         return cls(data, context=context)
 
     @classmethod
     def from_key_value(
-        cls, mapping: Mapping[StoreKey, bytes], *, context: ZarrV2Context | None = None
+        cls, mapping: Mapping[StoreKey, bytes], *, context: ZarrV2Context = CORE_V2_CONTEXT
     ) -> ZarrV2GroupMetadata:
-        """Return the model of the group at `.zgroup` in `mapping`, with the attributes at `.zattrs` when that key exists, read in `context`.
+        """Return the model of the group at `.zgroup` in `mapping`.
 
-        Raises `MetadataValidationError` when `.zgroup` is missing, bytes
-        are not JSON, `.zgroup` holds `attributes`, or the document is not
-        valid, with every problem the read finds. Raises `TypeError` for a
-        scope of another format before any bytes are decoded.
+        The attributes come from `.zattrs` when that key exists. Every other key is
+        ignored, including a `.zarray`. `node_metadata_from_key_value_v2` reports a
+        `.zarray` beside the `.zgroup` as a problem.
+
+        Parameters
+        ----------
+        mapping : Mapping of str to bytes
+            The keys and bytes of a store.
+        context : ZarrV2Context, optional
+            The context the model holds. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+            The model.
+
+        Raises
+        ------
+        MetadataValidationError
+            If `.zgroup` is missing, a file is not bytes of JSON, `.zgroup` holds
+            `attributes`, or the document is not valid. The error holds every problem
+            the read finds.
+        TypeError
+            If `context` is not a `ZarrV2Context`. This is checked before any bytes are
+            decoded.
         """
-        context = scoped(context, CORE_V2_CONTEXT)
+        require_context(context, ZarrV2Context)
         files, problems = decoded_node_files_v2(
             mapping, (ZARR_V2_GROUP_METADATA_STORE_KEY, ZARR_V2_ATTRIBUTES_STORE_KEY)
         )
@@ -428,21 +791,86 @@ class ZarrV2GroupMetadata(Keyed):
         return reading.metadata
 
 
+def _default_document(
+    context: ZarrV2Context, members: ZarrV2GroupMetadataUpdate
+) -> dict[str, object]:
+    return default_document(
+        context,
+        fixed={"zarr_format": 2},
+        defaults={},
+        derived={},
+        given=member_changes(members, ZarrV2GroupMetadataUpdate, frozenset()),
+    )
+
+
+def default_group_metadata_v2(
+    *, context: ZarrV2Context = CORE_V2_CONTEXT, **members: Unpack[ZarrV2GroupMetadataUpdate]
+) -> ZarrV2GroupMetadataJSON:
+    """Return the document that `ZarrV2GroupMetadata.create_default` reads.
+
+    The document is not read, so it may have a problem for a reader to report. Each
+    object and array in it is a copy, which the caller may change. A value that is not
+    JSON is held as given.
+
+    Parameters
+    ----------
+    context : ZarrV2Context, optional
+        Does not change the document. It is taken so that every `default_*` function is
+        called the same way. Defaults to `CORE_V2_CONTEXT`.
+    **members : ZarrV2GroupMetadataUpdate
+        The members to set. `UNSET` leaves the member out.
+
+    Returns
+    -------
+    ZarrV2GroupMetadataJSON
+        The document.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV2Context`, or `members` holds what `replace`
+        refuses with `TypeError`.
+    """
+    require_context(context, ZarrV2Context)
+    document = _default_document(context, members)
+    return cast(
+        "ZarrV2GroupMetadataJSON",
+        whole_document(document, ZarrV2GroupMetadataJSON.__required_keys__),
+    )
+
+
 ZarrV2NodeMetadata = TypeAliasType("ZarrV2NodeMetadata", ZarrV2ArrayMetadata | ZarrV2GroupMetadata)
-"""The model of one v2 node, as `node_metadata_from_key_value_v2` returns it and a `.zmetadata` holds it: an array or a group."""
+"""The model of one v2 node: an array or a group.
+
+`node_metadata_from_key_value_v2` returns one, and a `ZarrV2ConsolidatedMetadata` holds
+one for each node.
+"""
 
 
 @dataclass(frozen=True, slots=True)
 class ZarrV2ConsolidatedMetadataReading:
-    """A v2 `.zmetadata` document as a scope read it: every problem, and the model when there are no problems."""
+    """The reading of a Zarr v2 `.zmetadata` document: its problems, or its model.
+
+    A reader fills exactly one of `problems` and `metadata`.
+    """
 
     problems: tuple[ValidationProblem, ...] = ()
-    """Every reason the document is not valid."""
+    """Every problem found in the document. Empty when the document is valid."""
     metadata: ZarrV2ConsolidatedMetadata | None = None
-    """The document's model when there is no problem; None otherwise."""
+    """The model of the document when there is no problem, otherwise None."""
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
-        """Each declaration of each array node, as read, located in the `.zmetadata`: under the node's `.zarray` entry, at the key the document writes for it. Nothing when there is no model, and nothing for a group, which has no declarations."""
+        """Yield each declaration of each array node, located in the `.zmetadata`.
+
+        Nothing is yielded when there is no model, and nothing for a group, which has no
+        declarations.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location and the declaration as read. The location is under the node's
+            `.zarray` entry, at the key the document writes for it.
+        """
         if self.metadata is None:
             return
         yield from self.metadata._located_declarations()  # pyright: ignore[reportPrivateUsage]
@@ -455,10 +883,33 @@ class ZarrV2ConsolidatedMetadataReading:
 
 
 def read_consolidated_metadata_v2(
-    value: object, *, context: ZarrV2Context | None = None
+    value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
 ) -> ZarrV2ConsolidatedMetadataReading:
-    """Read `value`, a v2 `.zmetadata` document, in `context` (`CORE_V2_CONTEXT` when none is given), whatever it holds: every problem the read finds, and the model when there are none. This is the form of `ZarrV2ConsolidatedMetadata(value, context)` that returns problems instead of raising them."""
-    context = scoped(context, CORE_V2_CONTEXT)
+    """Read a Zarr v2 `.zmetadata` document, returning its problems instead of raising.
+
+    `ZarrV2ConsolidatedMetadata(value, context)` reads the same way and raises the
+    problems. Problems in the document's own members and in entries that are not JSON
+    are reported first. When there are none, every misnamed entry key, every invalid
+    node and every break in the hierarchy is reported together.
+
+    Parameters
+    ----------
+    value : object
+        The document to read.
+    context : ZarrV2Context, optional
+        The context the nodes are read in. Defaults to `CORE_V2_CONTEXT`.
+
+    Returns
+    -------
+    ZarrV2ConsolidatedMetadataReading
+        Every problem the read finds, or the model when there is none.
+
+    Raises
+    ------
+    TypeError
+        If `context` is not a `ZarrV2Context`.
+    """
+    require_context(context, ZarrV2Context)
     document, nodes, files, problems = _read_consolidated_v2(value, context)
     if len(problems) != 0:
         return ZarrV2ConsolidatedMetadataReading(problems=problems)
@@ -467,22 +918,35 @@ def read_consolidated_metadata_v2(
 
 
 class ZarrV2ConsolidatedMetadata(Keyed):
-    """A v2 `.zmetadata` document, and the scope its nodes were read in.
+    """The model of a Zarr v2 `.zmetadata` document and the context of its nodes.
 
-    `metadata` maps the path of each node to its model in this scope, as
-    `ZarrV3ConsolidatedMetadata.metadata` does. A path is written without
-    the leading `/`, and the root's path is `""`: the node at `/a/b` is at
-    `a/b`. Each node is a `.zarray` or `.zgroup` entry, merged with its
-    sibling `.zattrs`. A `.zattrs` with no sibling is kept but does not
-    form a node. Any other entry must be JSON, and is kept. `to_json`
-    returns the entries keyed by file (`"a/.zarray"`, `"a/.zattrs"`, ...)
-    as written, refined, so the document still tells which nodes have a
-    `.zattrs` at all. A model is only built by reading: the constructor
-    raises `MetadataValidationError` with every problem, each located
-    under its entry. Two documents are equal when each node means the same
-    thing and the other entries are written the same way, as the model
-    key defines. `refines`, `with_context` and `refined_in` work through
-    the nodes.
+    `metadata` maps the path of each node to its model in this context. A path is
+    written without the leading `/`, and the root's path is `""`: the node at `/a/b` is
+    at `a/b`. Each node is a `.zarray` or `.zgroup` entry, merged with its sibling
+    `.zattrs`. A `.zattrs` with no sibling is kept but does not form a node. Any other
+    entry must be JSON, and is kept.
+
+    `to_json` returns the entries keyed by file (`"a/.zarray"`, `"a/.zattrs"`, ...) as
+    written. The document therefore still tells which nodes have a `.zattrs`.
+
+    Two documents are equal when they hold the same paths, the nodes at each path are
+    equal, and the other entries are the same JSON. The model has no `replace` and no
+    `create_default`.
+
+    Parameters
+    ----------
+    document : object
+        The `.zmetadata` document.
+    context : ZarrV2Context, optional
+        The context the nodes are read in. Defaults to `CORE_V2_CONTEXT`.
+
+    Raises
+    ------
+    MetadataValidationError
+        If `document` is not valid. The error holds every problem, each located under
+        its entry.
+    TypeError
+        If `context` is not a `ZarrV2Context`.
     """
 
     __slots__ = ("_context", "_document", "_files", "_metadata")
@@ -495,8 +959,8 @@ class ZarrV2ConsolidatedMetadata(Keyed):
     zarr_consolidated_format: Final = 1
     """The version of the consolidated metadata format, `1`."""
 
-    def __init__(self, document: object, context: ZarrV2Context | None = None) -> None:
-        context = scoped(context, CORE_V2_CONTEXT)
+    def __init__(self, document: object, context: ZarrV2Context = CORE_V2_CONTEXT) -> None:
+        require_context(context, ZarrV2Context)
         read, nodes, files, problems = _read_consolidated_v2(document, context)
         if len(problems) != 0:
             raise MetadataValidationError(problems)
@@ -510,7 +974,12 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         metadata: dict[str, ZarrV2NodeMetadata],
         files: dict[str, dict[str, str]],
     ) -> ZarrV2ConsolidatedMetadata:
-        """Build a model of a document that a read found no problems with, holding the nodes that read built and the entry key of each node's files. The readers in this package build models through this method; pyright reports these calls as private use."""
+        """Build a model of a document that a read found no problems with.
+
+        The model holds the nodes that read built, and the entry key of each node's
+        files. The readers in this package build models through this method. Pyright
+        reports these calls as private use.
+        """
         model = object.__new__(cls)
         model._adopt(document, context, metadata, files)
         return model
@@ -531,48 +1000,96 @@ class ZarrV2ConsolidatedMetadata(Keyed):
 
     @property
     def reading(self) -> ZarrV2ConsolidatedMetadataReading:
-        """The document as the scope read it: no problems, and this model."""
+        """The reading that holds this model and no problems."""
         return ZarrV2ConsolidatedMetadataReading(metadata=self)
 
     @property
     def context(self) -> ZarrV2Context:
-        """The scope the nodes were read in."""
+        """The context the nodes were read in."""
         return self._context
 
     @property
     def metadata(self) -> Mapping[str, ZarrV2NodeMetadata]:
-        """A read-only view of the model of each node, keyed by its path without the leading `/` (`""` for the root)."""
+        """A read-only view of the model of each node, keyed by the node's path.
+
+        A path has no leading `/`. The root's path is `""`.
+        """
         return MappingProxyType(self._metadata)
 
     def to_json(self) -> dict[str, JSONValue]:
-        """The `.zmetadata` document as written, refined. The result shares no objects with the model. Each JSON array is a tuple, as the package's JSON types spell an array, and each object a new `dict`: `json.dumps` writes the result, but it does not compare equal to what `json.loads` returns. To compare a model with a document, compare models: `from_json(document) == model`."""
+        """Return the `.zmetadata` document as written.
+
+        Returns
+        -------
+        dict of str to JSONValue
+            A copy that shares no objects with the model. Each JSON array is a tuple and
+            each object a new `dict`. `json.dumps` writes the copy, but it does not
+            equal what `json.loads` returns. To compare a model with a document, compare
+            models: `from_json(document) == model`.
+        """
         return cast("dict[str, JSONValue]", copied(self._document))
 
     def to_key_value(
         self, writer: JSONWriterLike = DEFAULT_JSON_WRITER
     ) -> Mapping[ZarrV2ConsolidatedMetadataStoreKey, bytes]:
-        """The document as a store holds it: JSON bytes at `.zmetadata`, spelled by `writer`, a `JSONWriter` or a mapping of its settings."""
+        """Return the document as a store holds it, encoded by `writer`.
+
+        Parameters
+        ----------
+        writer : JSONWriter or mapping of its settings, optional
+            How the JSON is encoded. Defaults to `DEFAULT_JSON_WRITER`.
+
+        Returns
+        -------
+        Mapping of str to bytes
+            The JSON bytes of the document, at the key `.zmetadata`.
+
+        Raises
+        ------
+        TypeError
+            If `writer` is not a `JSONWriter` or a mapping of its settings, names an
+            unknown setting, or gives a setting a value of the wrong type.
+        ValueError
+            If `writer` gives a setting a value it does not allow, or if the document
+            holds a NaN or an infinity and the writer's `allow_nan` is false.
+        """
         writes = JSONWriter.from_dict(writer)
         return {ZARR_V2_CONSOLIDATED_METADATA_STORE_KEY: writes.encode(self._document)}
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self._document!r}, context={self._context!r})"
 
-    def _key_of(self) -> tuple[object, ...]:
-        """The key `==` and `hash` compare for v2 consolidated metadata: each node's path and key, and every other entry as JSON text."""
-        return (
-            tuple(sorted((path, node._model_key) for path, node in self._metadata.items())),
-            self._other_entries_text(),
-        )
+    def _canonical_document(self) -> Mapping[str, JSONValue]:
+        """Return the document with each node in its simplest equivalent spelling.
 
-    def _other_entries_text(self) -> str:
-        """The entries that no node is read from (an orphan `.zattrs`, or any other key) as JSON text, which `==` compares."""
-        entries = object_at(self._document, "metadata")
-        consumed = {key for names in self._files.values() for key in names.values()}
-        return json_text({key: value for key, value in entries.items() if key not in consumed})
+        Each node is written as its normal form writes it. Its `.zarray` or `.zgroup`
+        entry is written without the attributes. Its `.zattrs` entry holds them, or is
+        left out when they are empty.
+        """
+        entries = dict(object_at(self._document, "metadata"))
+        for path, node in self._metadata.items():
+            names = self._files[path]
+            written = dict(node._normal_form)
+            attributes = written.pop("attributes", None)
+            for name, key in names.items():
+                if name != ZARR_V2_ATTRIBUTES_STORE_KEY:
+                    entries[key] = written
+                elif attributes is None:
+                    del entries[key]
+                else:
+                    entries[key] = attributes
+        return {**self._document, "metadata": entries}
+
+    def _claims(self) -> Claims:
+        """Return the claims the context made for each name the document uses."""
+        return claims_of(self._located_declarations())
 
     def _located_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
-        """Each declaration of each array node, as read, located in the document: under the node's `.zarray` entry, at the key the document writes for it."""
+        """Yield each declaration of each array node, as read, located in the document.
+
+        The location is under the node's `.zarray` entry, at the key the document writes
+        for it.
+        """
         for path, node in self._metadata.items():
             if isinstance(node, ZarrV2ArrayMetadata):
                 key = self._files[path][ZARR_V2_ARRAY_METADATA_STORE_KEY]
@@ -582,19 +1099,81 @@ class ZarrV2ConsolidatedMetadata(Keyed):
     def __reduce__(self) -> tuple[type[ZarrV2ConsolidatedMetadata], tuple[object, ZarrV2Context]]:
         return type(self), (self._document, self._context)
 
-    def with_context(self, context: ZarrV2Context | None = None) -> ZarrV2ConsolidatedMetadata:
-        """Return this document with every node read in `context`, whatever that changes. Raises `MetadataValidationError` when a node has a problem in `context`."""
-        context = scoped(context, CORE_V2_CONTEXT)
+    def canonicalize(self) -> ZarrV2ConsolidatedMetadata:
+        """Return this document with each node in its simplest equivalent spelling.
+
+        Each node is written as its own `canonicalize` writes it. Its `.zarray` or
+        `.zgroup` entry is written without the attributes. Its `.zattrs` entry holds
+        them, or is left out when they are empty. Every other entry is kept as written.
+
+        Every model equal to this one, in this context, gives the same document, apart
+        from the order of the members of an object. A `JSONWriter(sort_keys=True)` sorts
+        those.
+
+        Returns
+        -------
+        ZarrV2ConsolidatedMetadata
+            A model equal to this one, read in this model's context.
+        """
+        return type(self)(self._normal_form, context=self._context)
+
+    def with_context(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2ConsolidatedMetadata:
+        """Return this document with every node read in `context`.
+
+        The move is made even when `context` gives a name another definition. Use
+        `refined_in` to refuse that. The existing readings are reused when `context`
+        reads every claim of every node identically.
+
+        Parameters
+        ----------
+        context : ZarrV2Context, optional
+            The context to read the nodes in. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2ConsolidatedMetadata
+            The model of this document in `context`.
+
+        Raises
+        ------
+        MetadataValidationError
+            If a node has a problem in `context`.
+        TypeError
+            If `context` is not a `ZarrV2Context`.
+        """
+        require_context(context, ZarrV2Context)
+        if disagreements(context, self._model_claims).agrees:
+            moved = {path: node.with_context(context) for path, node in self._metadata.items()}
+            return self._carried_to(self._of(self._document, context, moved, self._files))
         return type(self)(self._document, context=context)
 
-    def refined_in(self, context: ZarrV2Context | None = None) -> ZarrV2ConsolidatedMetadata:
-        """Return this document with every node read in `context`. `context` may claim names this scope left unclaimed, but must not contradict any claim.
+    def refined_in(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2ConsolidatedMetadata:
+        """Return this document read in `context`, refusing a context that conflicts.
 
-        Raises `ScopeConflictError` naming each conflict, located at the
-        node's entry. Raises `MetadataValidationError` when a gain exposes
-        a problem.
+        `context` may claim names that this model's context left unclaimed. It must not
+        give a claimed name a different definition, or none.
+
+        Parameters
+        ----------
+        context : ZarrV2Context, optional
+            The context to read the nodes in. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2ConsolidatedMetadata
+            The model of this document in `context`.
+
+        Raises
+        ------
+        ScopeConflictError
+            If `context` contradicts a claim. The error names each conflict, located
+            under the node's `.zarray` entry.
+        MetadataValidationError
+            If a declaration that `context` newly claims is not valid.
+        TypeError
+            If `context` is not a `ZarrV2Context`.
         """
-        context = scoped(context, CORE_V2_CONTEXT)
+        require_context(context, ZarrV2Context)
         conflicts: list[Conflict] = []
         for path, node in self._metadata.items():
             if not isinstance(node, ZarrV2ArrayMetadata):
@@ -613,45 +1192,88 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         return self.with_context(context)
 
     def refines(self, other: ZarrV2ConsolidatedMetadata) -> bool:
-        """Whether every node this holds refines the node `other` holds at the same path, both hold the same paths, and the other entries are written the same way. False when `other` is not v2 consolidated metadata."""
-        if type(other) is not type(self):
-            return False
-        if self._metadata.keys() != other._metadata.keys():
-            return False
-        if self._other_entries_text() != other._other_entries_text():
-            return False
-        return all(
-            _v2_node_refines(self._metadata[path], other._metadata[path]) for path in self._metadata
-        )
+        """Return whether this model holds everything `other` holds.
+
+        This model refines `other` when two things hold. Its context claims every name
+        that `other`'s context claimed, with the same definition. The document of
+        `other`, read in this model's context, equals this model. Both then hold the
+        same paths, each node of this model refines the node of `other` at the same
+        path, and the other entries are the same JSON.
+
+        Parameters
+        ----------
+        other : ZarrV2ConsolidatedMetadata
+            The model to compare with.
+
+        Returns
+        -------
+        bool
+            Whether this model refines `other`. False, without raising, when `other`
+            is not of this model's exact class, or when its document has a problem in
+            this model's context.
+        """
+        return self._refines(other, lambda: other.with_context(self._context))
 
     @classmethod
     def from_json(
-        cls, data: object, *, context: ZarrV2Context | None = None
+        cls, data: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
     ) -> ZarrV2ConsolidatedMetadata:
-        """Return the model of `data`, a `.zmetadata` document, with its nodes read in `context`. Raises `MetadataValidationError` with every problem."""
+        """Return the model of `data`, a decoded `.zmetadata` document.
+
+        Equivalent to `ZarrV2ConsolidatedMetadata(data, context)`.
+
+        Parameters
+        ----------
+        data : object
+            The decoded JSON of the document, not JSON text.
+        context : ZarrV2Context, optional
+            The context the nodes are read in. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2ConsolidatedMetadata
+            The model.
+
+        Raises
+        ------
+        MetadataValidationError
+            If `data` is not valid. The error holds every problem.
+        TypeError
+            If `context` is not a `ZarrV2Context`.
+        """
         return cls(data, context=context)
 
     @classmethod
     def from_key_value(
-        cls, mapping: Mapping[StoreKey, bytes], *, context: ZarrV2Context | None = None
+        cls, mapping: Mapping[StoreKey, bytes], *, context: ZarrV2Context = CORE_V2_CONTEXT
     ) -> ZarrV2ConsolidatedMetadata:
-        """Return the model of the document at `.zmetadata` in `mapping`, read in `context`.
+        """Return the model of the document at `.zmetadata` in `mapping`.
 
-        Raises `MetadataValidationError` when the key is missing, its bytes
-        are not JSON, or the document is not valid. Raises `TypeError` for
-        a scope of another format before the bytes are decoded.
+        Parameters
+        ----------
+        mapping : Mapping of str to bytes
+            The keys and bytes of a store. Only `.zmetadata` is read.
+        context : ZarrV2Context, optional
+            The context the nodes are read in. Defaults to `CORE_V2_CONTEXT`.
+
+        Returns
+        -------
+        ZarrV2ConsolidatedMetadata
+            The model.
+
+        Raises
+        ------
+        MetadataValidationError
+            If `.zmetadata` is missing, its value is not bytes of JSON, or the document
+            is not valid.
+        TypeError
+            If `context` is not a `ZarrV2Context`. This is checked before the bytes are
+            decoded.
         """
-        context = scoped(context, CORE_V2_CONTEXT)
+        require_context(context, ZarrV2Context)
         return cls(
             load_store_json(mapping, ZARR_V2_CONSOLIDATED_METADATA_STORE_KEY), context=context
         )
-
-
-def _v2_node_refines(node: ZarrV2NodeMetadata, other: ZarrV2NodeMetadata) -> bool:
-    """Whether `node` refines `other`. Models of the same kind use their own `refines`; an array never refines a group, or the reverse."""
-    if isinstance(node, ZarrV2ArrayMetadata):
-        return isinstance(other, ZarrV2ArrayMetadata) and node.refines(other)
-    return isinstance(other, ZarrV2GroupMetadata) and node.refines(other)
 
 
 _NODE_FILES: Final = (
@@ -664,7 +1286,24 @@ _NODE_FILES: Final = (
 def _entries_by_path(
     entries: Mapping[str, JSONValue],
 ) -> tuple[dict[str, dict[str, str]], list[ValidationProblem]]:
-    """The store key of each `.zarray`, `.zgroup` and `.zattrs` entry, by node path and then by file name. Also a problem for each such key that does not name its file by the node's path, since a reader would not find that entry."""
+    """Return the entry key of each node file, by node path and then by file name.
+
+    Only `.zarray`, `.zgroup` and `.zattrs` entries are listed. A key that does not name
+    its file by the node's path is left out and reported, because a reader would not
+    find that entry.
+
+    Parameters
+    ----------
+    entries : Mapping of str to JSONValue
+        The entries of a `.zmetadata`, by key.
+
+    Returns
+    -------
+    by_path : dict of str to dict of str to str
+        The entry keys, by node path and then by file name.
+    problems : list of ValidationProblem
+        One problem for each misnamed key.
+    """
     by_path: dict[str, dict[str, str]] = {}
     problems: list[ValidationProblem] = []
     for key in entries:
@@ -686,12 +1325,12 @@ def _entries_by_path(
 
 
 def _key_faults(key: str) -> list[str]:
-    """Each reason `key`, the key of a node's file in a `.zmetadata`, does not name the file by its node's path.
+    """Return each reason `key` does not name a node's file by the node's path.
 
-    A store names a node's file by the node's path: names joined by a
-    single `/`, with no leading `/`. zarr-python 2.x looks an entry up by
-    that key, so it never finds an entry written otherwise. Such a key is
-    refused, as a v3 listing refuses it.
+    `key` is the key of a node's file in a `.zmetadata`. A store names a node's file by
+    the node's path: names joined by a single `/`, with no leading `/`. zarr-python 2.x
+    looks an entry up by that key and never finds an entry written otherwise. Such a key
+    is refused.
     """
     names = key.split("/")[:-1]
     faults: list[str] = []
@@ -713,25 +1352,31 @@ def _read_consolidated_v2(
     dict[str, dict[str, str]],
     tuple[ValidationProblem, ...],
 ]:
-    """Read `data`, a `.zmetadata` document. Return the document as read, with its keys in the order it writes them and each entry as read; the model of each node read in `context`, by path; the entry key of each node's files, by path and then by file name; and every problem, located in the document.
+    """Read `data`, a `.zmetadata` document, with its nodes read in `context`.
 
-    Each entry is read as the kind of document its key names. An entry
-    for a node's file is refined as user data, and its reader judges each
-    value the spec interprets: a `.zattrs` entry is user data, and a
-    `.zarray` or `.zgroup` reader refuses a non-finite number in a member
-    the spec defines, as it does in a store. Any other entry must be JSON
-    by RFC 8259. A `.zarray` or `.zgroup` entry is read as that document,
-    merged with its sibling `.zattrs`. Its problems are located under its own entry,
-    and problems with the attributes under the `.zattrs` entry. The
-    nodes and their files are empty when there is any problem.
+    Each entry is read as the kind of document its key names, and must be JSON. A
+    `.zarray` or `.zgroup` entry is read as that document, merged with its sibling
+    `.zattrs`. Its problems are located under its own entry, and problems with the
+    attributes under the `.zattrs` entry.
+
+    Returns
+    -------
+    document : dict of str to JSONValue
+        The document as read, with its members in the order it writes them and each
+        entry as read.
+    nodes : dict of str to ZarrV2NodeMetadata
+        The model of each node, by path. Empty when there is any problem.
+    files : dict of str to dict of str to str
+        The entry key of each node's files, by path and then by file name. Empty when
+        there is any problem.
+    problems : tuple of ValidationProblem
+        Every problem, located in the document.
     """
     if not is_object(data):
         return {}, {}, {}, not_an_object(data)
     doc = data
     problems: list[ValidationProblem] = [
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in ("zarr_consolidated_format", "metadata")
-        if key not in doc
+        missing_key((), key) for key in ("zarr_consolidated_format", "metadata") if key not in doc
     ]
     problems.extend(unexpected_keys(frozenset({"zarr_consolidated_format", "metadata"}), doc))
     problems.extend(check_literal(doc, "zarr_consolidated_format", 1))
@@ -748,8 +1393,7 @@ def _read_consolidated_v2(
             for key, value in entries.items():
                 if not isinstance(key, str):
                     continue
-                refine = refine_user_data if key.rsplit("/", 1)[-1] in _NODE_FILES else refine_json
-                entry, found = refine(value, ("metadata", key))
+                entry, found = refine_json(value, ("metadata", key))
                 problems.extend(found)
                 refined[key] = entry
     nodes: dict[str, ZarrV2NodeMetadata] = {}
@@ -776,7 +1420,13 @@ def _read_consolidated_v2(
 
 
 def _hierarchy_problems_v2(by_path: Mapping[str, Mapping[str, str]]) -> list[ValidationProblem]:
-    """Why the nodes in a `.zmetadata` do not form a valid hierarchy, as `tree_problems` checks it; the paths are already checked against the v2 rules. A node below an array is reported at its own entry. A missing group above a node is reported at the entry that group would have. An orphan `.zattrs` is not a node."""
+    """Return the reasons the nodes in a `.zmetadata` do not form a valid hierarchy.
+
+    `tree_problems` checks the hierarchy. The paths are already checked against the v2
+    rules. A node below an array is reported at its own entry. A missing group above a
+    node is reported at the entry that group would have. A `.zattrs` with no sibling is
+    not a node.
+    """
     # The root is a group unless an entry says otherwise: a `.zmetadata`
     # does not have to list its own `.zgroup`.
     nodes: dict[str, NodeType] = {"/": "group"}
@@ -806,7 +1456,15 @@ def _hierarchy_problems_v2(by_path: Mapping[str, Mapping[str, str]]) -> list[Val
 def _read_node_v2(
     path: str, names: Mapping[str, str], entries: Mapping[str, JSONValue], context: ZarrV2Context
 ) -> tuple[ZarrV2NodeMetadata | None, list[ValidationProblem]]:
-    """Read the node at `path` from its `.zarray` or `.zgroup` entry merged with its `.zattrs`. Return the node and every problem, located under the entries. Returns None and no problems when there is only a `.zattrs`."""
+    """Read the node at `path` from its `.zarray` or `.zgroup` entry and its `.zattrs`.
+
+    Returns
+    -------
+    node : ZarrV2NodeMetadata or None
+        The model. None when there is a problem, or when there is only a `.zattrs`.
+    problems : list of ValidationProblem
+        Every problem, located under the entries. Empty when there is only a `.zattrs`.
+    """
     zarray = names.get(ZARR_V2_ARRAY_METADATA_STORE_KEY)
     zgroup = names.get(ZARR_V2_GROUP_METADATA_STORE_KEY)
     zattrs = names.get(ZARR_V2_ATTRIBUTES_STORE_KEY)

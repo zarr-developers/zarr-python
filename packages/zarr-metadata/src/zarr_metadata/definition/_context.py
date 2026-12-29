@@ -1,13 +1,12 @@
-"""How a format's scope files its definitions.
+"""Tables of the definitions a context files, and the functions that work on them.
 
-No global registry files definitions. Reading a declaration means
-deciding which definition its name refers to. That decision depends on
-the *scope* the declaration is read in, not on the definitions themselves. A
-scope is a value built from definitions. `Context` is the protocol a
-reader needs from one. `ZarrV3Context` and `ZarrV2Context`, in each
-format's `definition` module, are the scopes of each format. They are
-separate classes. Each holds its definitions as tables: one table per
-kind, keyed by the name each definition is filed under. The functions
+No global table files definitions. Reading a declaration means deciding which
+definition its name refers to. That decision depends on the context the declaration
+is read in, not on the definitions themselves. A context is a value built from
+definitions. `Context` is the protocol a reader needs from one. `ZarrV3Context` and
+`ZarrV2Context`, in each format's `definition` module, are the contexts of each
+format. They are separate classes. Each holds its definitions as tables, one per
+kind. A table is keyed by the name each definition is filed under. The functions
 here file, look up, update and join such tables.
 """
 
@@ -43,10 +42,18 @@ if TYPE_CHECKING:
 
 
 Tables: TypeAlias = Mapping[type[Definition[Any]], Mapping[str, Definition[Any]]]
-"""A scope's definitions: one table for each kind its format has, keyed by the name each definition is filed under. A table holds definitions of one kind only."""
+"""A context's definitions, as one table for each kind its format has.
+
+Each table is keyed by the name each definition is filed under. A table holds
+definitions of one kind only.
+"""
 
 Given: TypeAlias = Iterable[Definition[Any]] | Mapping[str, Definition[Any]]
-"""The definitions given for one slot of a scope: an iterable of them, or a mapping from the name each is filed under to it, as a scope's slot is."""
+"""The definitions given for one slot of a context.
+
+They are an iterable of definitions, or a mapping from the name each definition is
+filed under to that definition. A context's slot is such a mapping.
+"""
 
 K = TypeVar("K", bound=Definition[Any])
 
@@ -54,10 +61,30 @@ K = TypeVar("K", bound=Definition[Any])
 def slot_kinds(
     slots: type, accepts: Callable[[type[Definition[Any]]], TypeIs[type[K]]]
 ) -> Mapping[str, type[K]]:
-    """The kind each slot of a scope holds, read from `slots`: the TypedDict a scope's constructor takes, whose keys are the slots, each annotated `Iterable[K] | Mapping[str, K]`, in that order and with `Mapping` from `collections.abc`, for a kind `K` that `accepts`, the check for a kind of the scope's format. A scope class derives its slots from it, so they are declared once.
+    """Return the kind each slot of a context holds, read from `slots`.
 
-    Raises `TypeError`, when the scope class is defined, for a member
-    annotated any other way, or with a kind that is not of the format.
+    A context class derives its slots from this mapping. The slots are declared once,
+    in `slots`.
+
+    Parameters
+    ----------
+    slots : type
+        The TypedDict a context's constructor takes. Its keys are the slots. Each is
+        annotated `Iterable[K] | Mapping[str, K]` for a kind `K`, in that order, with
+        `Mapping` from `collections.abc`.
+    accepts : callable
+        The check that a kind is a kind of the context's format.
+
+    Returns
+    -------
+    Mapping of str to type
+        The kind each slot holds, by slot name. The mapping is read-only.
+
+    Raises
+    ------
+    TypeError
+        If a member of `slots` is annotated any other way, or with a class that is not
+        a kind of the format. It is raised when the context class is defined.
     """
     kinds: dict[str, type[K]] = {}
     for slot, annotation in get_type_hints(slots).items():
@@ -67,14 +94,17 @@ def slot_kinds(
             raise TypeError(msg)
         kind = as_kind(held)
         if not accepts(kind):
-            msg = f"{slots.__name__}.{slot}: {kind.__name__} is not a kind of the scope's format"
+            msg = f"{slots.__name__}.{slot}: {kind.__name__} is not a kind of the context's format"
             raise TypeError(msg)
         kinds[slot] = kind
     return MappingProxyType(kinds)
 
 
 def _held(annotation: object) -> object:
-    """The kind `K` that a slot annotated `Iterable[K] | Mapping[str, K]` holds, or None for any other annotation."""
+    """Return the kind `K` that a slot annotated `Iterable[K] | Mapping[str, K]` holds.
+
+    Returns None for any other annotation.
+    """
     arms = get_args(annotation)
     if len(arms) != 2 or get_origin(arms[0]) is not Iterable or len(get_args(arms[0])) != 1:
         return None
@@ -87,17 +117,34 @@ def filed(
     given: Mapping[str, Given],
     zarr_format: int,
 ) -> Tables:
-    """The tables of the definitions `given` for each slot of a scope whose slots hold `kinds`: one table per kind, each kind of the format present.
+    """Build the tables of the definitions given for each slot of a context.
 
-    Raises `TypeError` for a slot the scope does not have, for a
-    definition of another kind than its slot holds, and for a slot given
-    as a mapping with a key that is not the name of its definition, and
-    `ScopeConflictError` for two different definitions given under one
-    name in a slot.
+    Parameters
+    ----------
+    kinds : Mapping of str to type
+        The kind each slot of the context holds, by slot name.
+    given : Mapping of str to Given
+        The definitions given for each slot. A slot left out gets an empty table.
+    zarr_format : int
+        The Zarr format of the context, named in the error for an unknown slot.
+
+    Returns
+    -------
+    Tables
+        One table for each kind in `kinds`. The tables are read-only.
+
+    Raises
+    ------
+    TypeError
+        If `given` has a slot that `kinds` does not, if a slot is given a value that is
+        not a definition of the kind it holds, or if a slot given as a mapping has a
+        key that is not the name of its definition.
+    ScopeConflictError
+        If two different definitions are given under one name in a slot.
     """
     unknown = sorted(set(given) - set(kinds))
     if len(unknown) != 0:
-        msg = f"a v{zarr_format} scope has no slot {', '.join(map(repr, unknown))}"
+        msg = f"a v{zarr_format} context has no slot {', '.join(map(repr, unknown))}"
         raise TypeError(msg)
     tables: dict[type[Definition[Any]], Mapping[str, Definition[Any]]] = {}
     conflicts: list[Conflict] = []
@@ -128,7 +175,32 @@ def updated(
     given: Mapping[str, Given],
     zarr_format: int,
 ) -> Tables:
-    """`tables`, with the table of each slot `given` replaced by the definitions given for it. The tables of the other slots are kept. Raises as `filed` does."""
+    """Return `tables` with the table of each slot in `given` replaced.
+
+    Parameters
+    ----------
+    tables : Tables
+        The tables to update.
+    kinds : Mapping of str to type
+        The kind each slot of the context holds, by slot name.
+    given : Mapping of str to Given
+        The definitions given for each slot to replace.
+    zarr_format : int
+        The Zarr format of the context, named in the error for an unknown slot.
+
+    Returns
+    -------
+    Tables
+        New tables. Each slot in `given` holds only the definitions given for it. The
+        tables of the other slots are kept.
+
+    Raises
+    ------
+    TypeError
+        Under the conditions `filed` documents.
+    ScopeConflictError
+        Under the conditions `filed` documents.
+    """
     replacing = filed(kinds, given, zarr_format)
     replaced = {kinds[slot] for slot in given}
     return MappingProxyType(
@@ -137,10 +209,25 @@ def updated(
 
 
 def joined_tables(kinds: Mapping[str, type[Definition[Any]]], many: Iterable[Tables]) -> Tables:
-    """The smallest tables that file everything each of `many`, tables of the format whose slots hold `kinds`, files: their join.
+    """Return the smallest tables that file everything each of `many` files.
 
-    Raises `ScopeConflictError` when two of them file different
-    definitions under one name of a kind.
+    Parameters
+    ----------
+    kinds : Mapping of str to type
+        The kind each slot of the format holds, by slot name.
+    many : iterable of Tables
+        Tables of that format.
+
+    Returns
+    -------
+    Tables
+        The join of `many`, with one table for each kind in `kinds`. The tables are
+        read-only.
+
+    Raises
+    ------
+    ScopeConflictError
+        If two of `many` file different definitions under one name of a kind.
     """
     merged: dict[type[Definition[Any]], dict[str, Definition[Any]]] = {
         kind: {} for kind in kinds.values()
@@ -160,16 +247,29 @@ def joined_tables(kinds: Mapping[str, type[Definition[Any]]], many: Iterable[Tab
 
 
 def definitions_in(tables: Tables, kind: type[D]) -> Mapping[str, D]:
-    """The table of `kind` in `tables`, by the name each definition is filed under.
+    """Return the table of `kind` in `tables`.
 
-    Tables hold every kind of their format, so a kind they do not hold is
-    a kind of the other format, and raises `TypeError`, as anything that is
-    not a kind does.
+    Parameters
+    ----------
+    tables : Tables
+        The tables of a context. They hold every kind of their format.
+    kind : type
+        A kind, with or without type arguments.
+
+    Returns
+    -------
+    Mapping of str to Definition
+        The definitions of `kind`, by the name each is filed under.
+
+    Raises
+    ------
+    TypeError
+        If `kind` is not a kind, or is a kind of the other format.
     """
     asked = as_kind(kind)
     if asked not in tables:
         msg = (
-            f"a v{format_of(next(iter(tables)))} scope holds the kinds of its format, "
+            f"a v{format_of(next(iter(tables)))} context holds the kinds of its format, "
             f"got {kind_name(asked)} definitions, a kind of v{format_of(asked)}"
         )
         raise TypeError(msg)
@@ -177,17 +277,55 @@ def definitions_in(tables: Tables, kind: type[D]) -> Mapping[str, D]:
 
 
 def claimant_in(tables: Tables, kind: type[D], name: str) -> D | None:
-    """The definition of `kind` in `tables` that reads `name` (a name as a document uses it), or None: the one filed under the name `filed_under` maps `name` to."""
+    """Return the definition of `kind` in `tables` that claims `name`.
+
+    Parameters
+    ----------
+    tables : Tables
+        The tables of a context.
+    kind : type
+        A kind, with or without type arguments.
+    name : str
+        A name as a document uses it. `filed_under` maps it to the name its definition
+        is filed under.
+
+    Returns
+    -------
+    Definition or None
+        The definition filed under that name. None when nothing claims `name`.
+
+    Raises
+    ------
+    TypeError
+        If `kind` is not a kind, or is a kind of the other format.
+    """
     table = definitions_in(tables, kind)
     filed_name, _ = filed_under(as_kind(kind), name)
     return None if filed_name is None else table.get(filed_name)
 
 
 def disagreements(context: ZarrV3Context | ZarrV2Context, claims: Claims) -> Disagreements:
-    """Where `context` reads `claims`, a reading's claims, differently: the names it would gain and the names it conflicts with, as `Disagreements` describes them. A claim is keyed by the name its definition is filed under, so it is looked up by that name. Raises `TypeError` for a claim of the other format's kind, as `definitions_in` does.
+    """Return where `context` reads the claims of a reading differently.
 
-    A model calls this to check a scope it is moved to. It is not a method
-    of the scope classes, whose public API is the definitions they hold.
+    A model calls this to check a context it is moved to.
+
+    Parameters
+    ----------
+    context : ZarrV3Context or ZarrV2Context
+        The context to compare with the claims.
+    claims : Claims
+        The claims a reading recorded. A claim is keyed by the name its definition is
+        filed under, and is looked up in `context` by that name.
+
+    Returns
+    -------
+    Disagreements
+        The names `context` would gain and the names it conflicts with.
+
+    Raises
+    ------
+    TypeError
+        If a claim is of a kind of the other format.
     """
     # This module files, looks up and compares the tables a scope holds,
     # so it reads them here.
@@ -198,24 +336,58 @@ def disagreements(context: ZarrV3Context | ZarrV2Context, claims: Claims) -> Dis
 def slot_contents(
     tables: Tables, kinds: Mapping[str, type[Definition[Any]]]
 ) -> dict[str, tuple[Definition[Any], ...]]:
-    """The definitions in `tables`, by the slot each kind is given in: a scope's constructor arguments, which it pickles as."""
+    """Return the definitions in `tables`, by the slot each kind is given in.
+
+    The result holds a context's constructor arguments. A context pickles as them.
+
+    Parameters
+    ----------
+    tables : Tables
+        The tables of a context.
+    kinds : Mapping of str to type
+        The kind each slot of the context holds, by slot name.
+
+    Returns
+    -------
+    dict of str to tuple of Definition
+        The definitions of each slot, by slot name.
+    """
     return {slot: tuple(tables[kind].values()) for slot, kind in kinds.items()}
 
 
 def tables_key(
     tables: Tables,
 ) -> frozenset[tuple[type[Definition[Any]], frozenset[tuple[str, Definition[Any]]]]]:
-    """What `tables` file, as a value to hash: each kind, with its names and definitions."""
+    """Return what `tables` file, as a value to hash.
+
+    Parameters
+    ----------
+    tables : Tables
+        The tables of a context.
+
+    Returns
+    -------
+    frozenset
+        Each kind, paired with the frozenset of its names and definitions.
+    """
     return frozenset((kind, frozenset(table.items())) for kind, table in tables.items())
 
 
 def _is_keyed(given: Given) -> TypeIs[Mapping[str, Definition[Any]]]:
-    """Whether the definitions `given` for a slot are a mapping by name rather than an iterable of definitions. A mapping keyed some other way is caught by `_refuse_misnamed`."""
+    """Return whether the definitions `given` for a slot are a mapping, not an iterable.
+
+    A mapping keyed by something other than each definition's name is caught by
+    `_refuse_misnamed`.
+    """
     return isinstance(given, Mapping)
 
 
 def _refuse_misnamed(slot: str, definitions: Mapping[str, object]) -> None:
-    """Raise `TypeError` for a key of `definitions`, a slot given as a mapping, that is not the name of the definition it holds. A value that is not a definition is left for `_misfiled` to refuse."""
+    """Raise `TypeError` for a key of `definitions` that is not the name of its definition.
+
+    `definitions` is a slot given as a mapping. A value that is not a definition is left
+    for `_misfiled` to refuse.
+    """
     for key, value in definitions.items():
         if isinstance(value, Definition) and key != value.name:
             msg = f"{slot} files each definition under its name, got {value.name!r} under {key!r}"
@@ -223,7 +395,11 @@ def _refuse_misnamed(slot: str, definitions: Mapping[str, object]) -> None:
 
 
 def _misfiled(slot: str, kind: type[Definition[Any]], value: object) -> str | None:
-    """Why `value` does not belong in `slot`, which holds definitions of `kind`; None when it does. `value` is checked as a value of any type, for a caller without a type checker."""
+    """Return why `value` does not belong in `slot`, or None when it does.
+
+    `slot` holds definitions of `kind`. `value` is checked as a value of any type, for a
+    caller without a type checker.
+    """
     found = kind_of(value)
     if found is kind:
         return None
@@ -234,13 +410,28 @@ def _misfiled(slot: str, kind: type[Definition[Any]], value: object) -> str | No
 
 
 def refuse_others(contexts: Iterable[object], scope: type[ZarrV2Context | ZarrV3Context]) -> None:
-    """Raise `TypeError` unless each of `contexts` is a `scope`, the class of one format's scopes, so a scope's `union` takes only scopes of its own format."""
+    """Raise `TypeError` unless each of `contexts` is an instance of `scope`.
+
+    A context's `union` calls this to take only contexts of its own format.
+
+    Parameters
+    ----------
+    contexts : iterable of object
+        The values given as contexts.
+    scope : type
+        The class of one format's contexts, `ZarrV3Context` or `ZarrV2Context`.
+
+    Raises
+    ------
+    TypeError
+        If one of `contexts` is not an instance of `scope`.
+    """
     for context in contexts:
         if not isinstance(context, scope):
             zarr_format = format_of(next(iter(scope.kinds.values())))
             msg = (
-                f"a scope reads documents of one Zarr format; a union of v{zarr_format} scopes "
-                f"takes v{zarr_format} scopes, got {described(context)}"
+                f"a context reads documents of one Zarr format; a union of v{zarr_format} contexts "
+                f"takes v{zarr_format} contexts, got {described(context)}"
             )
             raise TypeError(msg)
 
@@ -248,15 +439,9 @@ def refuse_others(contexts: Iterable[object], scope: type[ZarrV2Context | ZarrV3
 C = TypeVar("C", bound=Context)
 
 
-def scoped(context: object, default: C) -> C:
-    """The scope for a reader of `default`'s format: `context`, or `default` when `context` is None. Raises `TypeError` for anything else, such as a scope of the other format, or a value that is not one of this package's scopes."""
-    if context is None:
-        return default
-    if not isinstance(context, type(default)):
-        msg = (
-            f"a v{default.zarr_format} document is read in a scope of that format, a "
-            f"{type(default).__name__}, got {described(context)}"
-        )
+def require_context(context: object, expected: type[C]) -> C:
+    if not isinstance(context, expected):
+        msg = f"context: expected a {expected.__name__}, got {described(context)}"
         raise TypeError(msg)
     return context
 
@@ -270,7 +455,7 @@ __all__ = [
     "filed",
     "joined_tables",
     "refuse_others",
-    "scoped",
+    "require_context",
     "slot_contents",
     "slot_kinds",
     "tables_key",

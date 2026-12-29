@@ -150,13 +150,21 @@ async def test_create_creates_parents(store: Store, zarr_format: ZarrFormat) -> 
 
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 @pytest.mark.parametrize("root_name", ["", "/", "a", "/a"])
-@pytest.mark.parametrize("branch_name", ["foo", "/foo", "foo/bar", "/foo/bar"])
+@pytest.mark.parametrize(
+    "branch_name", ["foo", "/foo", "foo/bar", "/foo/bar", "__foo", "foo/__bar", "zarr.json"]
+)
 def test_group_name_properties(
     store: Store, zarr_format: ZarrFormat, root_name: str, branch_name: str
 ) -> None:
     """
     Test that the path, name, and basename attributes of a group and its subgroups are consistent
     """
+    # The Zarr format 3 specification reserves node names that start with "__" and the name
+    # "zarr.json". Zarr format 2 reserves neither, so such names must keep working there.
+    basename = branch_name.split("/")[-1]
+    if zarr_format == 3 and (basename.startswith("__") or basename == "zarr.json"):
+        pytest.skip("reserved node name in Zarr format 3")
+
     root = Group.from_store(store=StorePath(store=store, path=root_name), zarr_format=zarr_format)
     assert root.path == normalize_path(root_name)
     assert root.name == f"/{root.path}"
@@ -168,7 +176,7 @@ def test_group_name_properties(
     else:
         assert branch.path == "/".join([root.path, normalize_path(branch_name)])
     assert branch.name == f"/{branch.path}"
-    assert branch.basename == branch_name.split("/")[-1]
+    assert branch.basename == basename
 
 
 @pytest.mark.parametrize("consolidated_metadata", [True, False])
@@ -404,6 +412,11 @@ def test_group_getitem(store: Store, zarr_format: ZarrFormat, consolidated: bool
     assert group["subarray"] == subarray
     assert group["subgroup"]["subarray"] == subsubarray
     assert group["subgroup/subarray"] == subsubarray
+
+    # non-string keys are a type error, not a bare assert or a
+    # string-join error from deep inside the storage layer (#3387)
+    with pytest.raises(TypeError, match='invalid type for "path": int'):
+        group[0]  # type: ignore[index]
 
     with pytest.raises(KeyError, match="nope"):
         group["nope"]
@@ -1207,6 +1220,10 @@ async def test_asyncgroup_getitem(store: Store, zarr_format: ZarrFormat) -> None
     # check that asking for a nonexistent key raises KeyError
     with pytest.raises(KeyError, match="foo"):
         await agroup.getitem("foo")
+
+    # check that a non-string key raises a clear TypeError (#3387)
+    with pytest.raises(TypeError, match='invalid type for "path": int'):
+        await agroup.getitem(0)  # type: ignore[arg-type]
 
 
 async def test_asyncgroup_delitem(store: Store, zarr_format: ZarrFormat) -> None:

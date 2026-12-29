@@ -1,4 +1,4 @@
-"""Tests for building consolidated metadata from node models. A model is accepted when it reads the same in the scope of the consolidated metadata, or gains information there. It is refused when it conflicts or would lose information. A group takes the result through `update`, and writes its document."""
+"""Tests for building consolidated metadata from node models. A model is accepted when it reads the same in the scope of the consolidated metadata, or gains information there. It is refused when it conflicts or would lose information. A group takes the result through `replace`, and writes its document."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from zarr_metadata.model import (
     ZarrV3ConsolidatedMetadataInput,
     ZarrV3GroupMetadata,
     ZarrV3NodeMetadataInput,
+    default_group_metadata_v3,
     read_consolidated_metadata_v3,
     read_group_metadata_v3,
 )
@@ -25,7 +26,7 @@ from zarr_metadata.v3.data_type.raw import RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
-    CodecDefinition,
+    ArrayBytesCodecDefinition,
     ZarrV3Context,
 )
 
@@ -38,15 +39,13 @@ ZSTD = {"name": "zstd", "configuration": {"level": 3, "checksum": False}}
 LOOSE_ZSTD = {"name": "zstd", "configuration": {"level": 30}}
 WITH_ZSTD = {**ARRAY, "codecs": (*ARRAY["codecs"], ZSTD)}
 WITH_LOOSE_ZSTD = {**ARRAY, "codecs": (*ARRAY["codecs"], LOOSE_ZSTD)}
-MY_BYTES = CodecDefinition(
-    name="bytes", configuration=EmptyConfiguration, kind="array_bytes", size="static"
-)
+MY_BYTES = ArrayBytesCodecDefinition(name="bytes", configuration=EmptyConfiguration, size="static")
 PRIVATE = CORE_CONTEXT.copy(update={"codecs": {**CORE_CONTEXT.codecs, "bytes": MY_BYTES}})
 INLINE: dict[str, Any] = {"kind": "inline", "must_understand": False}
 
 
 def _consolidated(
-    context: ZarrV3Context | None = None, **entries: object
+    context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT, **entries: object
 ) -> ZarrV3ConsolidatedMetadata:
     """The consolidated metadata that lists `entries`, read in `context`."""
     return ZarrV3ConsolidatedMetadata({**INLINE, "metadata": entries}, context=context)
@@ -100,7 +99,7 @@ def test_a_model_is_accepted_as_a_consolidated_entry_when_it_refines_into_the_sc
     assert held == _consolidated(context, a=child.to_json(), **written)
     group = ZarrV3GroupMetadata.create_default(context=context, consolidated_metadata=held)
     document = group.to_json()
-    assert is_canonical_json(document, finite=False)
+    assert is_canonical_json(document)
     assert read_group_metadata_v3(document).problems == ()
 
 
@@ -116,7 +115,7 @@ def _documents(value: object) -> object:
 def test_documents_as_written_and_pickle() -> None:
     """Consolidated metadata built from models writes each child's document as the child wrote it, and so does a group it is given to. Both pickle like any other model."""
     child = ZarrV3ArrayMetadata({**ARRAY, "data_type": {"name": "uint8"}})
-    held = _consolidated(None, a=child)
+    held = _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=child)
     assert held.to_json()["metadata"]["a"] == child.to_json()
     group = ZarrV3GroupMetadata.create_default(consolidated_metadata=held)
     written = cast("Any", group.to_json())["consolidated_metadata"]
@@ -134,9 +133,9 @@ def test_error_a_model_that_conflicts_with_the_scope_is_refused_at_its_path() ->
     assert problem.loc == ("metadata", "a", "codecs", 0)
     assert problem.kind == "invalid_value"
     assert problem.message == (
-        "expected a document read in the scope of the consolidated metadata, got a model that "
-        "reads the codec 'bytes' by CodecDefinition(name='bytes') of EmptyConfiguration, which "
-        "that scope reads by CodecDefinition(name='bytes') of BytesCodecConfiguration"
+        "expected a document read in the context of the consolidated metadata, got a model that "
+        "reads the codec 'bytes' by ArrayBytesCodecDefinition(name='bytes') of EmptyConfiguration, which "
+        "that context reads by ArrayBytesCodecDefinition(name='bytes') of BytesCodecConfiguration"
     )
 
 
@@ -147,7 +146,7 @@ def test_error_a_model_that_would_lose_a_meaning_is_refused_at_its_path() -> Non
         _consolidated(CORE_CONTEXT, a=child)
     (problem,) = raised.value.problems
     assert problem.loc == ("metadata", "a", "codecs", 1)
-    assert problem.message.endswith("which that scope leaves unclaimed")
+    assert problem.message.endswith("which that context leaves unclaimed")
 
 
 def test_error_a_gain_that_surfaces_a_problem_is_reported_at_the_problem() -> None:
@@ -179,10 +178,10 @@ def test_error_the_reader_reports_a_conflicting_model_as_the_constructor_does() 
 
 
 def test_a_group_writes_the_consolidated_metadata_it_is_given_in_its_own_scope() -> None:
-    """A `ZarrV3ConsolidatedMetadata` given to `update` is written as its document. It does not bring its own scope into the group: the group's `context` stays its own, and reading the written member in that scope gives the models in it."""
+    """A `ZarrV3ConsolidatedMetadata` given to `replace` is written as its document. It does not bring its own scope into the group: the group's `context` stays its own, and reading the written member in that scope gives the models in it."""
     held = _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=ZarrV3ArrayMetadata(ARRAY))
     group = ZarrV3GroupMetadata.create_default(context=CORE_CONTEXT, attributes={"t": 1})
-    updated = group.update(consolidated_metadata=held)
+    updated = group.replace(consolidated_metadata=held)
     assert updated.context == CORE_CONTEXT
     assert updated.attributes == {"t": 1}
     assert updated.consolidated_metadata == held.to_json()
@@ -192,12 +191,15 @@ def test_a_group_writes_the_consolidated_metadata_it_is_given_in_its_own_scope()
 
 
 def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_scope() -> None:
-    """A `ZarrV3ConsolidatedMetadata` read in another scope is read again in the group's scope before the group writes it, as a listing of node models is. A model read with a private `bytes` conflicts with the core `bytes` the group reads, so `update` and `create_default` refuse it at the child's path."""
+    """A `ZarrV3ConsolidatedMetadata` read in another scope is read again in the group's scope before the group writes it, as a listing of node models is. A model read with a private `bytes` conflicts with the core `bytes` the group reads, so `replace` and `create_default` refuse it at the child's path."""
     held = _consolidated(PRIVATE, a=ZarrV3ArrayMetadata(ARRAY, context=PRIVATE))
     group = ZarrV3GroupMetadata.create_default(context=CORE_AND_EXTENSIONS_CONTEXT)
     for write in (
-        lambda: group.update(consolidated_metadata=held),
+        lambda: group.replace(consolidated_metadata=held),
         lambda: ZarrV3GroupMetadata.create_default(
+            context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
+        ),
+        lambda: default_group_metadata_v3(
             context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
         ),
     ):
@@ -212,7 +214,7 @@ def test_error_a_group_refuses_consolidated_metadata_that_would_lose_a_meaning()
     """A listing read in a scope that claims `zstd`, given to a group whose scope leaves `zstd` unclaimed, would lose information when the group's scope reads it, so the group refuses it at the child's path."""
     held = _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=ZarrV3ArrayMetadata(WITH_ZSTD))
     with pytest.raises(MetadataValidationError) as raised:
-        ZarrV3GroupMetadata.create_default(context=CORE_CONTEXT).update(consolidated_metadata=held)
+        ZarrV3GroupMetadata.create_default(context=CORE_CONTEXT).replace(consolidated_metadata=held)
     assert [problem.loc for problem in raised.value.problems] == [
         ("consolidated_metadata", "metadata", "a", "codecs", 1)
     ]
@@ -322,8 +324,8 @@ def test_error_a_data_type_conflict_names_the_kind_and_the_written_name() -> Non
     (problem,) = raised.value.problems
     assert problem.loc == ("metadata", "a", "data_type")
     assert problem.message == (
-        "expected a document read in the scope of the consolidated metadata, got a model that "
-        "reads the data type 'r16' by another definition than the one that scope reads it by, "
+        "expected a document read in the context of the consolidated metadata, got a model that "
+        "reads the data type 'r16' by another definition than the one that context reads it by, "
         "DataTypeDefinition(name='r*') of RawBytesConfiguration"
     )
 
@@ -339,9 +341,9 @@ def test_error_a_conflict_between_definitions_alike_says_they_differ() -> None:
         _consolidated(CORE_CONTEXT, a=child)
     (problem,) = raised.value.problems
     assert problem.message == (
-        "expected a document read in the scope of the consolidated metadata, got a model that "
-        "reads the codec 'gzip' by another definition than the one that scope reads it by, "
-        "CodecDefinition(name='gzip') of GzipCodecConfiguration"
+        "expected a document read in the context of the consolidated metadata, got a model that "
+        "reads the codec 'gzip' by another definition than the one that context reads it by, "
+        "BytesBytesCodecDefinition(name='gzip') of GzipCodecConfiguration"
     )
 
 

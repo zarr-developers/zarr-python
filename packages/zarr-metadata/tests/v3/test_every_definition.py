@@ -12,6 +12,7 @@ import pickle
 from typing import Any
 
 import pytest
+from typing_extensions import TypedDict
 
 from zarr_metadata import ValidationProblem
 from zarr_metadata._json import value_at
@@ -26,7 +27,7 @@ from zarr_metadata.definition import (
 )
 from zarr_metadata.definition._definition import canonicalize
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC
-from zarr_metadata.v3.data_type.raw import RAW_BYTES_DATA_TYPE, RawBytesConfiguration
+from zarr_metadata.v3.data_type.raw import RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
@@ -301,7 +302,8 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
             },
         ),
         # A member set to its spec default is left out: a key encoding's
-        # separator, a shard's index location, and zstd's checksum.
+        # separator, a shard's index location, zstd's checksum, and the
+        # rounding of `cast_value`.
         ({"name": "default", "configuration": {"separator": "/"}}, {"name": "default"}),
         ({"name": "v2", "configuration": {"separator": "."}}, {"name": "v2"}),
         (
@@ -333,6 +335,59 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
             {"name": "zstd", "configuration": {"level": 3, "checksum": False}},
             {"name": "zstd", "configuration": {"level": 3}},
         ),
+        (
+            {
+                "name": "cast_value",
+                "configuration": {"data_type": "uint8", "rounding": "nearest-even"},
+            },
+            {"name": "cast_value", "configuration": {"data_type": "uint8"}},
+        ),
+        # A rounding other than the default is kept.
+        (
+            {
+                "name": "cast_value",
+                "configuration": {"data_type": "uint8", "rounding": "towards-zero"},
+            },
+            {
+                "name": "cast_value",
+                "configuration": {"data_type": "uint8", "rounding": "towards-zero"},
+            },
+        ),
+        # An absent `out_of_range` has a meaning of its own, so a written
+        # one is always kept.
+        (
+            {
+                "name": "cast_value",
+                "configuration": {"data_type": "uint8", "out_of_range": "clamp"},
+            },
+            {
+                "name": "cast_value",
+                "configuration": {"data_type": "uint8", "out_of_range": "clamp"},
+            },
+        ),
+        # NumPy's two spellings of microseconds are one unit.
+        (
+            {"name": "numpy.datetime64", "configuration": {"unit": "μs", "scale_factor": 10}},
+            {"name": "numpy.datetime64", "configuration": {"unit": "us", "scale_factor": 10}},
+        ),
+        (
+            {"name": "numpy.timedelta64", "configuration": {"unit": "μs", "scale_factor": 1}},
+            {"name": "numpy.timedelta64", "configuration": {"unit": "us", "scale_factor": 1}},
+        ),
+        # A `must_understand` of `false` lets a reader ignore the codec, so it
+        # is kept. A `true` is left out, as "name-alone" above shows.
+        (
+            {"name": "crc32c", "configuration": {}, "must_understand": False},
+            {"name": "crc32c", "must_understand": False},
+        ),
+        (
+            {
+                "name": "zstd",
+                "configuration": {"level": 3, "checksum": False},
+                "must_understand": False,
+            },
+            {"name": "zstd", "configuration": {"level": 3}, "must_understand": False},
+        ),
     ],
     ids=[
         "blosc-noshuffle",
@@ -345,12 +400,21 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
         "v2-separator",
         "sharding-index-location",
         "zstd-checksum",
+        "cast-value-rounding",
+        "cast-value-other-rounding",
+        "cast-value-out-of-range",
+        "datetime64-microseconds",
+        "timedelta64-microseconds",
+        "must-understand-false",
+        "must-understand-false-configured",
     ],
 )
 def test_the_simplest_spelling(declaration: dict[str, Any], simplest: object) -> None:
     kinds = {
         "rectilinear": ChunkGridDefinition,
         "int8": DataTypeDefinition,
+        "numpy.datetime64": DataTypeDefinition,
+        "numpy.timedelta64": DataTypeDefinition,
         "default": ChunkKeyEncodingDefinition,
         "v2": ChunkKeyEncodingDefinition,
     }
@@ -385,11 +449,17 @@ def test_raw_bits_read_as_r_star_with_the_size_their_name_carries(
     )
 
 
+class AnyRawSize(TypedDict, closed=True):
+    """A raw-bits configuration of any size, which the package's own type does not allow."""
+
+    bits: int
+
+
 def test_a_reader_reads_raw_bits_its_own_way_by_defining_r_star() -> None:
     # This definition accepts any size. Filed under `r*` in place of the
     # package's own, it reads every raw-bits name. Filed back, the package's
     # definition reads them again.
-    mine = DataTypeDefinition(name="r*", configuration=RawBytesConfiguration)
+    mine = DataTypeDefinition(name="r*", configuration=AnyRawSize)
     context = CORE_AND_EXTENSIONS_CONTEXT.copy(
         update={"data_types": {**CORE_AND_EXTENSIONS_CONTEXT.data_types, "r*": mine}}
     )
@@ -474,8 +544,8 @@ def _shard(codecs: list[object], index_codecs: list[object]) -> dict[str, object
             [(("configuration", "fields", 0, "x"), "unknown_key")],
         ),
         (
-            {"name": "crc32c", "must_understand": False},
-            CodecDefinition,
+            {"name": "int8", "must_understand": False},
+            DataTypeDefinition,
             [(("must_understand",), "invalid_value")],
         ),
         (
@@ -900,12 +970,21 @@ def test_error_struct_field_type_is_judged_where_it_sits() -> None:
     ]
 
 
-@pytest.mark.parametrize("name", ["r12", "r0"])
-def test_error_a_raw_bytes_width_is_not_a_positive_multiple_of_8(name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("r12", 'bits in "r12": expected an integer > 0 that is a multiple of 8, got 12'),
+        ("r0", 'bits in "r0": expected an integer > 0 that is a multiple of 8, got 0'),
+    ],
+)
+def test_error_a_raw_bytes_width_is_not_a_positive_multiple_of_8(name: str, message: str) -> None:
     # Raw bits of a size the spec does not allow are reported, not left
     # unchecked. The document wrote a name, so the problem is located at
-    # the declaration.
-    assert _problems("data_type:r*", name) == [((), "invalid_value")]
+    # the declaration, and its message names the size the name spells.
+    _, problems = resolve(name, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
+    assert [(found.loc, found.kind, found.message) for found in problems] == [
+        ((), "invalid_value", message)
+    ]
 
 
 def test_error_a_configuration_written_beside_a_raw_bits_name() -> None:

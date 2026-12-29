@@ -10,7 +10,6 @@ is not checked.
 
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -27,7 +26,7 @@ from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
-    CodecDefinition,
+    BytesBytesCodecDefinition,
 )
 
 if TYPE_CHECKING:
@@ -48,10 +47,9 @@ class LenientGzipConfiguration(TypedDict, closed=True):
     level: int
 
 
-LENIENT_GZIP = CodecDefinition(
+LENIENT_GZIP = BytesBytesCodecDefinition(
     name="gzip",
     configuration=LenientGzipConfiguration,
-    kind="bytes_bytes",
     size="dynamic",
 )
 """A reader's own gzip definition, which accepts any level. A scope can be extended, and an extension can replace a definition."""
@@ -190,22 +188,29 @@ def test_error_an_envelope_is_judged_once() -> None:
     # envelope problem is reported once, and the configuration is still
     # checked.
     document = _document(
-        codecs=[BYTES, {"name": "gzip", "configuration": {"level": 5}, "must_understand": False}]
+        chunk_grid={
+            "name": "regular",
+            "configuration": {"chunk_shape": [1]},
+            "must_understand": False,
+        }
     )
     assert [
         (problem.loc, problem.kind) for problem in read_array_metadata_v3(document).problems
-    ] == [(("codecs", 1, "must_understand"), "invalid_value")]
+    ] == [(("chunk_grid", "must_understand"), "invalid_value")]
 
 
-def test_error_a_declaration_that_is_not_json_is_not_read() -> None:
-    # The JSON check runs first. The NaN is reported, and the configuration
-    # next to it is not read.
+def test_error_a_declaration_that_is_not_json_is_still_read() -> None:
+    # The bytes are reported where they sit, and the configuration next to
+    # them is still read, so its problem is reported too.
     document = _document(
         codecs=[
             BYTES,
-            {"name": "gzip", "configuration": {"level": 99}, "must_understand": math.nan},
+            {"name": "gzip", "configuration": {"level": 99}, "must_understand": b"yes"},
         ]
     )
     assert [
         (problem.loc, problem.kind) for problem in read_array_metadata_v3(document).problems
-    ] == [(("codecs", 1, "must_understand"), "invalid_value")]
+    ] == [
+        (("codecs", 1, "must_understand"), "invalid_type"),
+        (("codecs", 1, "configuration", "level"), "invalid_value"),
+    ]

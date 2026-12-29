@@ -21,7 +21,7 @@ from zarr_metadata.definition import (
 from zarr_metadata.json_schema import declaration_json_schema_v3
 from zarr_metadata.model import ZarrV3ArrayMetadata, ZarrV3GroupMetadata
 from zarr_metadata.problems import MetadataValidationError
-from zarr_metadata.typed_json import UserJSONValue
+from zarr_metadata.typed_json import JSONValue
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ArrayExtraFieldDefinition,
@@ -42,9 +42,9 @@ ACME_TILING = ArrayExtraFieldDefinition(name="acme.tiling", configuration=AcmeTi
 
 
 class AcmeNoteConfiguration(TypedDict, closed=True):
-    """The value of an `acme.note` member: any JSON, and the waiver."""
+    """The value of an `acme.note` member: any JSON, every number finite, and the waiver."""
 
-    note: UserJSONValue
+    note: JSONValue
     must_understand: NotRequired[bool]
 
 
@@ -193,15 +193,6 @@ def test_error_a_claimed_extra_field_with_a_bad_configuration() -> None:
         )
     assert [(p.loc, p.kind) for p in raised.value.problems] == [
         (("acme.tiling", "edge"), "invalid_value")
-    ]
-
-
-def test_error_a_non_finite_number_in_an_extra_field_that_holds_no_user_data() -> None:
-    """Every number in a claimed extra field must be finite unless its definition reads user data, as `CONSOLIDATED_METADATA_EXTRA_FIELD` does for the attributes of the documents it lists."""
-    with pytest.raises(MetadataValidationError) as raised:
-        ZarrV3ArrayMetadata({**ARRAY, "acme.note": {"note": [math.nan]}}, context=CONTEXT)
-    assert [(p.loc, p.kind) for p in raised.value.problems] == [
-        (("acme.note", "note", 0), "invalid_value")
     ]
 
 
@@ -360,16 +351,6 @@ def test_error_an_extra_field_configuration_that_refuses_the_waiver(configuratio
         TypeError, match="expected a configuration that takes must_understand as a boolean"
     ):
         ArrayExtraFieldDefinition(name="acme.bad", configuration=configuration)
-
-
-def test_error_finite_is_a_boolean() -> None:
-    """`finite` decides whether a member may hold non-finite numbers, so it must be a boolean: anything else is refused when the definition is built."""
-    with pytest.raises(TypeError, match="finite"):
-        ArrayExtraFieldDefinition(
-            name="acme.tiling",
-            configuration=AcmeTilingConfiguration,
-            finite=0,  # pyright: ignore[reportArgumentType]
-        )
 
 
 def test_error_an_extra_field_of_a_group_is_not_an_extra_field_of_an_array() -> None:

@@ -1,15 +1,14 @@
-"""A Zarr v3 hierarchy: the names and paths of its nodes, and the tree they form.
+"""The names and paths of the nodes of a Zarr v3 hierarchy, and the tree they form.
 
-`NodeName` and `NodePath` are modeled on the zarrs types with the same
-names. They enforce the spec's rules, including the reservation of
-`zarr.json`. `hierarchy_problems` takes the node type of each node, keyed
-by path, checks each path against the v3 rules, and then checks that the
-nodes form a valid tree with the shared `tree_problems`.
+`NodeName` and `NodePath` enforce the spec's rules, including the reservation of
+`zarr.json`. `hierarchy_problems` takes the node type of each node, keyed by path. It
+checks each path against the v3 rules, and then checks that the nodes form a valid tree
+with the shared `tree_problems`.
 
-Each function here reports at most one problem per value, with all the
-reasons in that one problem. This keeps the size of the report
-proportional to the size of the input: a path with a thousand bad names
-is one problem, not a thousand problems that each repeat the path.
+Each validator here reports at most one problem per value, with the reasons in its
+message. This keeps the size of the report proportional to the size of the input. A path
+with a thousand invalid names is one problem. Its message describes the first invalid
+name and counts the others.
 
 This module is private. Consumers import `NodeName` and `NodePath` from
 `zarr_metadata.v3`, and the validators from `zarr_metadata.model`.
@@ -30,26 +29,36 @@ if TYPE_CHECKING:
 NodeName = NewType("NodeName", str)
 """The name of a node in a Zarr v3 hierarchy.
 
-The root's name is `""`. Any other name is not empty, contains no `/`, is
-not made only of periods (such as `.` or `..`), does not start with the
-reserved `__`, and is not `zarr.json`. Names are case-sensitive: `foo` and
-`FOO` are two different names
+The root's name is `""`. Any other name is not empty, contains no `/`, is not made only
+of periods (such as `.` or `..`), does not start with the reserved `__`, and is not
+`zarr.json`. Names are case-sensitive: `foo` and `FOO` are two different names
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L818-L837).
 """
 
 NodePath = NewType("NodePath", str)
 """The path of a node in a Zarr v3 hierarchy.
 
-The root's path is `/`. Any other node's path is its parent's path,
-followed by `/` (unless the parent is the root), followed by its name. So
-a path starts with `/`, does not end with `/`, and has a node name between
-each pair of `/`
+The root's path is `/`. Any other node's path is its parent's path, followed by `/`
+(unless the parent is the root), followed by its name. A path therefore starts with `/`,
+does not end with `/`, and has a node name between each pair of `/`
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L211-L229).
 """
 
 
 def name_faults(name: str) -> list[str]:
-    """The reasons `name` is not a node name, each as a message. Empty for a valid node name, including the root's `""`."""
+    """Return the reasons a string is not a node name.
+
+    Parameters
+    ----------
+    name : str
+        The string to check.
+
+    Returns
+    -------
+    list of str
+        One message per reason. Empty for a valid node name. The empty string has no
+        faults here, because it is the root's name.
+    """
     faults: list[str] = []
     if "/" in name:
         faults.append('holds "/"')
@@ -63,7 +72,20 @@ def name_faults(name: str) -> list[str]:
 
 
 def names_faults(names: list[str]) -> list[str]:
-    """The reasons `names` (the names between a path's `/` characters) are not all valid node names below the root. Reports the first invalid name and how many more invalid names there are."""
+    """Return the reasons the names of a path are not all node names below the root.
+
+    Parameters
+    ----------
+    names : list of str
+        The names between the `/` characters of a path.
+
+    Returns
+    -------
+    list of str
+        Empty when every name is valid. Otherwise one message that describes the first
+        invalid name and, when there are more, one message that counts the others. An
+        empty name is invalid below the root.
+    """
     faulty = [name for name in names if name == "" or len(name_faults(name)) != 0]
     if len(faulty) == 0:
         return []
@@ -82,7 +104,20 @@ def names_faults(names: list[str]) -> list[str]:
 
 
 def path_faults(path: str) -> list[str]:
-    """The reasons `path` is not a node path, each as a message. Empty for a valid node path, including the root's `/`."""
+    """Return the reasons a string is not a node path.
+
+    Parameters
+    ----------
+    path : str
+        The string to check.
+
+    Returns
+    -------
+    list of str
+        One message per reason. Empty for a valid node path, including the root's `/`. A
+        path that does not start with `/` gets that reason alone. Otherwise the reasons
+        are a trailing `/`, and those `names_faults` returns for the names.
+    """
     if path == "/":
         return []
     if not path.startswith("/"):
@@ -96,21 +131,30 @@ def path_faults(path: str) -> list[str]:
 
 
 def hierarchy_problems(nodes: Mapping[str, NodeType | None]) -> tuple[ValidationProblem, ...]:
-    """The reasons `nodes` (the node type of each node, keyed by path) is not a Zarr v3 hierarchy. Reports one problem per affected node, at that node's path.
+    """Return the reasons a set of nodes is not a Zarr v3 hierarchy.
 
-    "A Zarr hierarchy is a tree structure, where each node in the tree is
-    either a group or an array. Group nodes may have children but array
-    nodes may not"
+    "A Zarr hierarchy is a tree structure, where each node in the tree is either a group
+    or an array. Group nodes may have children but array nodes may not"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L177-L181).
-    So each path must be a node path, and each node except the root must
-    have its parent in `nodes`, and that parent must be a group. A node
-    below an array is an `invalid_value` at the node's path. If groups are
-    missing above a node, the nearest missing group is reported once as a
-    `missing_key` at that group's path. The message says how many more
-    groups are missing above it, including the root. A node whose type is
-    unknown (None) is treated as a group. The cause of the unknown type is
-    a separate problem, reported at that node's location. A mapping
-    contains each path only once, so no two siblings can share a name.
+    Each path must therefore be a node path. Each node except the root must have its
+    parent in `nodes`, and that parent must be a group. A mapping contains each path
+    only once, and no two siblings can share a name.
+
+    Parameters
+    ----------
+    nodes : Mapping of str to NodeType or None
+        The node type of each node, keyed by path. A node whose type is unknown (None)
+        is treated as a group. The cause of the unknown type is a separate problem,
+        reported at that node's location.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        One problem per affected node, at that node's path. A path that is not a node
+        path is an `invalid_value`, and the node takes no part in the tree. A node below
+        an array is an `invalid_value`. If groups are missing above a node, the nearest
+        missing group is reported once as a `missing_key` at that group's path. The
+        message says how many more groups are missing above it, including the root.
     """
     problems: list[ValidationProblem] = []
     well_formed: list[str] = []
@@ -130,7 +174,19 @@ def _string_problems(value: object, what: str) -> tuple[ValidationProblem, ...]:
 
 
 def validate_node_name_v3(value: object) -> tuple[ValidationProblem, ...]:
-    """Every reason `value` is not a v3 node name, reported in one `invalid_value` problem, or an `invalid_type` problem if `value` is not a string."""
+    """Return the problem with using `value` as a v3 node name.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        Empty for a node name. One `invalid_type` problem if `value` is not a string.
+        Otherwise one `invalid_value` problem whose message gives every reason.
+    """
     if not isinstance(value, str):
         return with_input(_string_problems(value, "a node name"), value)
     faults = name_faults(value)
@@ -141,19 +197,61 @@ def validate_node_name_v3(value: object) -> tuple[ValidationProblem, ...]:
 
 
 def is_node_name_v3(value: object) -> TypeGuard[NodeName]:
-    """Whether `value` is a v3 node name, meaning `validate_node_name_v3` finds no problems."""
+    """Return whether `value` is a v3 node name.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    bool
+        True when `validate_node_name_v3` finds no problem.
+    """
     return len(validate_node_name_v3(value)) == 0
 
 
 def parse_node_name_v3(value: object) -> NodeName:
-    """Return `value` as a `NodeName`, or raise `MetadataValidationError` with every reason it is not one."""
+    """Return `value` as a `NodeName`.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    NodeName
+        `value`, unchanged.
+
+    Raises
+    ------
+    MetadataValidationError
+        If `value` is not a v3 node name. It holds the problem `validate_node_name_v3`
+        returns.
+    """
     if not is_node_name_v3(value):
         raise MetadataValidationError(validate_node_name_v3(value))
     return value
 
 
 def validate_node_path_v3(value: object) -> tuple[ValidationProblem, ...]:
-    """Every reason `value` is not a v3 node path, reported in one `invalid_value` problem, or an `invalid_type` problem if `value` is not a string."""
+    """Return the problem with using `value` as a v3 node path.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        Empty for a node path. One `invalid_type` problem if `value` is not a string.
+        Otherwise one `invalid_value` problem. For a path that does not start with `/`,
+        its message gives that reason alone. For any other path, it names a trailing
+        `/`, describes the first invalid name, and counts the other invalid names.
+    """
     if not isinstance(value, str):
         return with_input(_string_problems(value, "a node path"), value)
     faults = path_faults(value)
@@ -164,12 +262,40 @@ def validate_node_path_v3(value: object) -> tuple[ValidationProblem, ...]:
 
 
 def is_node_path_v3(value: object) -> TypeGuard[NodePath]:
-    """Whether `value` is a v3 node path, meaning `validate_node_path_v3` finds no problems."""
+    """Return whether `value` is a v3 node path.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    bool
+        True when `validate_node_path_v3` finds no problem.
+    """
     return len(validate_node_path_v3(value)) == 0
 
 
 def parse_node_path_v3(value: object) -> NodePath:
-    """Return `value` as a `NodePath`, or raise `MetadataValidationError` with every reason it is not one."""
+    """Return `value` as a `NodePath`.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+
+    Returns
+    -------
+    NodePath
+        `value`, unchanged.
+
+    Raises
+    ------
+    MetadataValidationError
+        If `value` is not a v3 node path. It holds the problem `validate_node_path_v3`
+        returns.
+    """
     if not is_node_path_v3(value):
         raise MetadataValidationError(validate_node_path_v3(value))
     return value

@@ -37,9 +37,17 @@ from zarr.core.indexing import BasicIndexer
 from zarr.storage import MemoryStore
 
 _DTYPES = st.sampled_from(["uint8", "int16", "float32"])
+# The whole-shard bulk decode also takes structured data types. Integer fields
+# only: structured arrays compare field-wise with `==`, so NaN would never match.
+_BULK_DTYPES = st.one_of(
+    _DTYPES.map(np.dtype),
+    st.just(np.dtype([("a", "<i4"), ("b", ">u2"), ("c", "u1")])),
+)
 
 
-def _spec(shape: tuple[int, ...], dtype: str, *, write_empty_chunks: bool = True) -> ArraySpec:
+def _spec(
+    shape: tuple[int, ...], dtype: str | np.dtype[Any], *, write_empty_chunks: bool = True
+) -> ArraySpec:
     zdtype = get_data_type_from_native_dtype(np.dtype(dtype))
     return ArraySpec(
         shape=shape,
@@ -110,8 +118,7 @@ def _shard_cases(draw: st.DrawFn) -> dict[str, Any]:
     chunk_shape = tuple(draw(st.integers(1, 4)) for _ in range(ndim))
     grid = tuple(draw(st.integers(1, 3)) for _ in range(ndim))
     shard_shape = tuple(c * g for c, g in zip(chunk_shape, grid, strict=True))
-    dtype = draw(_DTYPES)
-    data = draw(npst.arrays(dtype=np.dtype(dtype), shape=shard_shape))
+    data = draw(npst.arrays(dtype=draw(_BULK_DTYPES), shape=shard_shape))
     return {
         "chunk_shape": chunk_shape,
         "shard_shape": shard_shape,
@@ -128,15 +135,16 @@ def _shard_cases(draw: st.DrawFn) -> dict[str, Any]:
 @given(case=_shard_cases())
 def test_bulk_shard_decode_equals_general_decode(case: dict[str, Any]) -> None:
     """For dense fixed-size uncompressed shards, the vectorized bulk decode must
-    reproduce the general per-chunk decode exactly, whatever the endianness,
-    subchunk write order, or index location."""
+    reproduce the general per-chunk decode exactly, whatever the data type
+    (structured ones included), endianness, subchunk write order, or index
+    location."""
     codec = ShardingCodec(
         chunk_shape=case["chunk_shape"],
         codecs=[BytesCodec(endian=case["endian"])],
         index_location=case["index_location"],
         subchunk_write_order=case["subchunk_write_order"],
     )
-    spec = _spec(case["shard_shape"], str(case["data"].dtype), write_empty_chunks=True)
+    spec = _spec(case["shard_shape"], case["data"].dtype, write_empty_chunks=True)
     blob = codec._encode_sync(CPUNDBuffer.from_numpy_array(case["data"]), spec)
     assert blob is not None  # write_empty_chunks=True -> dense, never elided
 
