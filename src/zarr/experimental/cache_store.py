@@ -301,7 +301,13 @@ class CacheStore(WrapperStore[Store]):
             maybe_cached = await self._cache.get(key, prototype)
             if maybe_cached is not None:
                 self._state.hits += 1
-                await self._update_access_order(key)
+                if key in self._state.key_sizes:
+                    await self._update_access_order(key)
+                else:
+                    # Entry left by an earlier CacheStore over the same cache
+                    # store; register it so it counts toward max_size and can
+                    # be evicted (#4282).
+                    await self._track_entry(key, maybe_cached)
                 return maybe_cached
         else:
             # Byte-range read — use in-memory range cache
