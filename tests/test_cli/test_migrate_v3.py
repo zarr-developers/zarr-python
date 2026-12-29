@@ -1,3 +1,4 @@
+import logging
 import lzma
 from pathlib import Path
 from typing import Literal, cast
@@ -21,6 +22,7 @@ from zarr.core.common import JSON, ZarrFormat
 from zarr.core.dtype.npy.int import UInt8, UInt16
 from zarr.core.group import Group, GroupMetadata
 from zarr.core.metadata.v3 import ArrayV3Metadata
+from zarr.storage._common import StorePath
 from zarr.storage._local import LocalStore
 from zarr.types import AnyArray
 
@@ -731,3 +733,26 @@ def test_dry_run(
     paths = sorted(local_store.root.rglob("*"))
     expected_paths = [local_store.root / p for p in expected_paths_v2_metadata]
     assert paths == expected_paths
+
+
+def test_dry_run_remove_v2_metadata(
+    local_store: LocalStore,
+    expected_paths_v2_metadata: list[Path],
+    expected_v2_metadata: list[Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A dry run with --remove-v2-metadata logs the v2 files a real run would remove"""
+
+    create_nested_zarr(local_store)
+
+    with caplog.at_level(logging.INFO, logger="zarr"):
+        result = runner.invoke(
+            cli.app, ["migrate", "v3", str(local_store.root), "--remove-v2-metadata", "--dry-run"]
+        )
+    assert result.exit_code == 0
+
+    log = "\n".join(caplog.messages)
+    for path in expected_v2_metadata:
+        assert f"Deleting metadata at {StorePath(local_store, path.as_posix())}" in log
+    paths = sorted(local_store.root.rglob("*"))
+    assert paths == [local_store.root / p for p in expected_paths_v2_metadata]

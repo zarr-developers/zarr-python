@@ -116,8 +116,9 @@ def migrate(
     )
 
     if remove_v2_metadata:
-        # There should always be valid v3 metadata at the output location after migration, so force=False
-        sync(migrate_metadata.remove_metadata(write_store, 2, force=False, dry_run=dry_run))
+        # There should always be valid v3 metadata at the output location after migration, so force=False.
+        # A dry run doesn't write the v3 metadata, so there it needs force=True.
+        sync(migrate_metadata.remove_metadata(write_store, 2, force=dry_run, dry_run=dry_run))
 
 
 @app.command()  # type: ignore[untyped-decorator]

@@ -1,0 +1,1 @@
+`zarr migrate v3 --remove-v2-metadata --dry-run` now logs the files that would be created and removed. Before, it stopped with an error saying that no v3 metadata exists, although the same command without `--dry-run` works.
