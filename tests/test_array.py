@@ -778,6 +778,66 @@ class TestInfo:
             )
 
 
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("dtype", [VariableLengthBytes(), VariableLengthUTF8()])
+def test_info_variable_length_dtype(zarr_format: ZarrFormat, dtype: ZDType[Any, Any]) -> None:
+    arr = zarr.create_array(
+        store={},
+        shape=(8,),
+        dtype=dtype,
+        chunks=(4,),
+        zarr_format=zarr_format,
+    )
+    info = arr.info
+    assert info._count_bytes is None
+    assert "No. bytes" not in repr(info)
+    assert "Storage ratio" not in repr(info)
+
+    sample = b"a" * 100 if isinstance(dtype, VariableLengthBytes) else "a" * 100
+    arr[:] = [sample] * 8
+    info_complete = arr.info_complete()
+    assert info_complete._count_bytes is None
+    assert info_complete._count_chunks_initialized == 2
+    assert info_complete._count_bytes_stored is not None
+    assert info_complete._count_bytes_stored > 0
+    rendered = repr(info_complete)
+    assert "No. bytes          :" not in rendered
+    assert "No. bytes stored   :" in rendered
+    assert "Storage ratio" not in rendered
+
+
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("dtype", [VariableLengthBytes(), VariableLengthUTF8()])
+async def test_info_variable_length_dtype_async(
+    zarr_format: ZarrFormat, dtype: ZDType[Any, Any]
+) -> None:
+    arr = await zarr.api.asynchronous.create_array(
+        store={},
+        shape=(8,),
+        dtype=dtype,
+        chunks=(4,),
+        zarr_format=zarr_format,
+    )
+    info = arr.info
+    assert info._count_bytes is None
+    assert "No. bytes" not in repr(info)
+    assert "Storage ratio" not in repr(info)
+
+    sample = b"a" * 100 if isinstance(dtype, VariableLengthBytes) else "a" * 100
+    await arr.setitem(slice(None), [sample] * 8)
+    info_complete = await arr.info_complete()
+    assert info_complete._count_bytes is None
+    assert info_complete._count_chunks_initialized == 2
+    assert info_complete._count_bytes_stored is not None
+    assert info_complete._count_bytes_stored > 0
+    rendered = repr(info_complete)
+    assert "No. bytes          :" not in rendered
+    assert "No. bytes stored   :" in rendered
+    assert "Storage ratio" not in rendered
+
+
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 def test_resize_wrong_ndim_raises(store: MemoryStore, zarr_format: ZarrFormat) -> None:
     """
