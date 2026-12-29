@@ -506,7 +506,11 @@ async def make_store_path(
                 "'storage_options' was provided but unused. "
                 "'storage_options' is only used when the store is passed as an FSSpec URI string.",
             )
-        return store_like / path_normalized
+        store_path = store_like / path_normalized
+        if mode == "r":
+            # The store may be writable
+            return await StorePath.open(store_path.store, path=store_path.path, mode=mode)
+        return store_path
 
     elif _has_fsspec and isinstance(store_like, FSMap) and path:
         raise ValueError(
