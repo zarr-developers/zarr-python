@@ -1,3 +1,3 @@
 {
-  "all_zero_4_bytes": [0, 0, 0, 0]
+  "all_zero_4_bytes": {"data_type": "r32", "fill_value": [0, 0, 0, 0]}
 }

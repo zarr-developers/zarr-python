@@ -1,11 +1,10 @@
-"""
-`vlen-bytes` codec types (zarr-extensions).
+"""Types and definition of the `vlen-bytes` codec, from zarr-extensions.
+
+The codec has no configuration members. The `configuration` member is optional.
+The spec's example leaves it out, and zarr-python writes an empty object,
+`"configuration": {}`.
 
 See https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/codecs/vlen-bytes/README.md
-
-The codec has no configuration fields, so the `configuration` key is
-optional. The spec's example leaves it out, and zarr-python writes an
-empty object, `"configuration": {}`.
 """
 
 from collections.abc import Iterator
@@ -33,11 +32,12 @@ _COMPATIBLE: Final = frozenset({BYTES_DATA_TYPE_NAME, VARIABLE_LENGTH_BYTES_DATA
 def _chunk_rules(
     configuration: EmptyConfiguration, nested: Nested, chunk: Chunk
 ) -> Iterator[ValidationProblem]:
-    """Check that the data type is `bytes`, as the codec "is only compatible with the `"bytes"` data type" (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/codecs/vlen-bytes/README.md?plain=1#L30).
+    """Check that the data type is `bytes` or `variable_length_bytes`.
 
-    zarr-python's `variable_length_bytes` holds the same values under
-    another name, so it is compatible too. Only `ZARR_PYTHON_CONTEXT` reads
-    that data type.
+    The codec "is only compatible with the `"bytes"` data type"
+    (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/codecs/vlen-bytes/README.md?plain=1#L30).
+    zarr-python's `variable_length_bytes` holds the same values under another name. It
+    is compatible too. Only `ZARR_PYTHON_CONTEXT` reads that data type.
     """
     yield from vlen_problems(chunk, _COMPATIBLE)
 
@@ -48,11 +48,14 @@ VLEN_BYTES_CODEC: Final = ArrayBytesCodecDefinition(
     size="dynamic",
     chunk_rules=_chunk_rules,
 )
-"""The `vlen-bytes` codec, which serializes variable-length byte strings.
+"""The definition of the `vlen-bytes` codec for variable-length byte strings.
 
-It is "only compatible with the `"bytes"` data type"
+The chunk it encodes must be of data type `bytes` or `variable_length_bytes`. The
+spec says the codec is "only compatible with the `"bytes"` data type"
 (https://github.com/zarr-developers/zarr-extensions/blob/cadd1dab6c9aebafb66080b78b583f6507466b3d/codecs/vlen-bytes/README.md?plain=1#L30).
-The size of its output depends on the values, so it is dynamic.
+`variable_length_bytes` is zarr-python's name for the same values, and only
+`ZARR_PYTHON_CONTEXT` reads it. The size of the codec's output depends on the
+values, and its size is dynamic.
 """
 
 __all__ = [

@@ -1,4 +1,10 @@
 {
-  "int": 42,
-  "nat": "NaT"
+  "int": {
+    "data_type": {"name": "numpy.timedelta64", "configuration": {"unit": "s", "scale_factor": 1}},
+    "fill_value": 42
+  },
+  "nat": {
+    "data_type": {"name": "numpy.timedelta64", "configuration": {"unit": "s", "scale_factor": 1}},
+    "fill_value": "NaT"
+  }
 }

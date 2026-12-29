@@ -16,6 +16,7 @@ from zarr_metadata.model import (
     ZarrV3ConsolidatedMetadataInput,
     ZarrV3GroupMetadata,
     ZarrV3NodeMetadataInput,
+    default_group_metadata_v3,
     read_consolidated_metadata_v3,
     read_group_metadata_v3,
 )
@@ -44,7 +45,7 @@ INLINE: dict[str, Any] = {"kind": "inline", "must_understand": False}
 
 
 def _consolidated(
-    context: ZarrV3Context | None = None, **entries: object
+    context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT, **entries: object
 ) -> ZarrV3ConsolidatedMetadata:
     """The consolidated metadata that lists `entries`, read in `context`."""
     return ZarrV3ConsolidatedMetadata({**INLINE, "metadata": entries}, context=context)
@@ -114,7 +115,7 @@ def _documents(value: object) -> object:
 def test_documents_as_written_and_pickle() -> None:
     """Consolidated metadata built from models writes each child's document as the child wrote it, and so does a group it is given to. Both pickle like any other model."""
     child = ZarrV3ArrayMetadata({**ARRAY, "data_type": {"name": "uint8"}})
-    held = _consolidated(None, a=child)
+    held = _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=child)
     assert held.to_json()["metadata"]["a"] == child.to_json()
     group = ZarrV3GroupMetadata.create_default(consolidated_metadata=held)
     written = cast("Any", group.to_json())["consolidated_metadata"]
@@ -132,9 +133,9 @@ def test_error_a_model_that_conflicts_with_the_scope_is_refused_at_its_path() ->
     assert problem.loc == ("metadata", "a", "codecs", 0)
     assert problem.kind == "invalid_value"
     assert problem.message == (
-        "expected a document read in the scope of the consolidated metadata, got a model that "
+        "expected a document read in the context of the consolidated metadata, got a model that "
         "reads the codec 'bytes' by ArrayBytesCodecDefinition(name='bytes') of EmptyConfiguration, which "
-        "that scope reads by ArrayBytesCodecDefinition(name='bytes') of BytesCodecConfiguration"
+        "that context reads by ArrayBytesCodecDefinition(name='bytes') of BytesCodecConfiguration"
     )
 
 
@@ -145,7 +146,7 @@ def test_error_a_model_that_would_lose_a_meaning_is_refused_at_its_path() -> Non
         _consolidated(CORE_CONTEXT, a=child)
     (problem,) = raised.value.problems
     assert problem.loc == ("metadata", "a", "codecs", 1)
-    assert problem.message.endswith("which that scope leaves unclaimed")
+    assert problem.message.endswith("which that context leaves unclaimed")
 
 
 def test_error_a_gain_that_surfaces_a_problem_is_reported_at_the_problem() -> None:
@@ -196,6 +197,9 @@ def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_sco
     for write in (
         lambda: group.replace(consolidated_metadata=held),
         lambda: ZarrV3GroupMetadata.create_default(
+            context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
+        ),
+        lambda: default_group_metadata_v3(
             context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
         ),
     ):
@@ -320,8 +324,8 @@ def test_error_a_data_type_conflict_names_the_kind_and_the_written_name() -> Non
     (problem,) = raised.value.problems
     assert problem.loc == ("metadata", "a", "data_type")
     assert problem.message == (
-        "expected a document read in the scope of the consolidated metadata, got a model that "
-        "reads the data type 'r16' by another definition than the one that scope reads it by, "
+        "expected a document read in the context of the consolidated metadata, got a model that "
+        "reads the data type 'r16' by another definition than the one that context reads it by, "
         "DataTypeDefinition(name='r*') of RawBytesConfiguration"
     )
 
@@ -337,8 +341,8 @@ def test_error_a_conflict_between_definitions_alike_says_they_differ() -> None:
         _consolidated(CORE_CONTEXT, a=child)
     (problem,) = raised.value.problems
     assert problem.message == (
-        "expected a document read in the scope of the consolidated metadata, got a model that "
-        "reads the codec 'gzip' by another definition than the one that scope reads it by, "
+        "expected a document read in the context of the consolidated metadata, got a model that "
+        "reads the codec 'gzip' by another definition than the one that context reads it by, "
         "BytesBytesCodecDefinition(name='gzip') of GzipCodecConfiguration"
     )
 

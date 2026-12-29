@@ -1,5 +1,6 @@
 from typing import Any
 
+import numcodecs
 import numpy as np
 import pytest
 
@@ -9,6 +10,8 @@ from zarr.abc.codec import Codec, SupportsSyncCodec
 from zarr.abc.store import Store
 from zarr.codecs import ZstdCodec
 from zarr.codecs.vlen_utf8 import VLenBytesCodec, VLenUTF8Codec
+from zarr.core.array_spec import ArrayConfig, ArraySpec
+from zarr.core.buffer import Buffer, default_buffer_prototype
 from zarr.core.dtype import get_data_type_from_native_dtype
 from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.storage import StorePath
@@ -95,6 +98,57 @@ def test_vlen_f_contiguous(
     )
     a[:, :] = data
     assert np.array_equal(data, np.asarray(a[:, :], dtype=object))
+
+
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@pytest.mark.parametrize("dtype", ["S3", "V3"])
+def test_vlen_bytes_fixed_length(dtype: str) -> None:
+    """Test that the vlen-bytes codec can store an array of fixed-length bytes."""
+    data = np.array([b"abc", b"def", b"ghi", b"jkl"], dtype=dtype)
+    a = zarr.create_array(
+        {}, shape=data.shape, chunks=2, dtype=data.dtype, serializer=VLenBytesCodec()
+    )
+    a[:] = data
+    a[1:3] = data[1:3]
+    assert np.array_equal(a[:], data)
+
+
+def _vlen_bytes_spec(dtype: str) -> ArraySpec:
+    """A chunk of 2 elements."""
+    zdtype = get_data_type_from_native_dtype(np.dtype(dtype))
+    return ArraySpec(
+        shape=(2,),
+        dtype=zdtype,
+        fill_value=zdtype.default_scalar(),
+        config=ArrayConfig(order="C", write_empty_chunks=True),
+        prototype=default_buffer_prototype(),
+    )
+
+
+def _vlen_bytes_chunk(items: list[bytes]) -> Buffer:
+    encoded = numcodecs.VLenBytes().encode(np.array(items, dtype=object))
+    return default_buffer_prototype().buffer.from_bytes(bytes(encoded))
+
+
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@pytest.mark.parametrize("dtype", ["S3", "V3"])
+def test_vlen_bytes_fixed_length_too_long(dtype: str) -> None:
+    """Test that an item is refused if it is longer than the fixed-length data type of the array."""
+    chunk = _vlen_bytes_chunk([b"abc", b"abcdef"])
+    with pytest.raises(ValueError, match="longer than the data type"):
+        VLenBytesCodec()._decode_sync(chunk, _vlen_bytes_spec(dtype))
+
+
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@pytest.mark.parametrize("dtype", ["<i4", "<f8", "<M8[s]", "<m8[s]", "<U3", "?"])
+def test_vlen_bytes_other_dtype(dtype: str) -> None:
+    """
+    Test that a chunk is refused if the array has another data type than bytes. The items are
+    never converted, even if they could be.
+    """
+    chunk = _vlen_bytes_chunk([b"12", b"2020-01-01"])
+    with pytest.raises(ValueError, match="'vlen-bytes' codec cannot decode a chunk to data type"):
+        VLenBytesCodec()._decode_sync(chunk, _vlen_bytes_spec(dtype))
 
 
 def test_vlen_utf8_codec_supports_sync() -> None:

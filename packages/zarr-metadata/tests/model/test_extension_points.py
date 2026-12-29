@@ -188,11 +188,15 @@ def test_error_an_envelope_is_judged_once() -> None:
     # envelope problem is reported once, and the configuration is still
     # checked.
     document = _document(
-        codecs=[BYTES, {"name": "gzip", "configuration": {"level": 5}, "must_understand": False}]
+        chunk_grid={
+            "name": "regular",
+            "configuration": {"chunk_shape": [1]},
+            "must_understand": False,
+        }
     )
     assert [
         (problem.loc, problem.kind) for problem in read_array_metadata_v3(document).problems
-    ] == [(("codecs", 1, "must_understand"), "invalid_value")]
+    ] == [(("chunk_grid", "must_understand"), "invalid_value")]
 
 
 def test_error_a_declaration_that_is_not_json_is_still_read() -> None:
