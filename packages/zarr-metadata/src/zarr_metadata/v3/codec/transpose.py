@@ -1,5 +1,4 @@
-"""
-Transpose codec types.
+"""Types and definition of the `transpose` codec.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/codecs/transpose/index.html
 """
@@ -27,8 +26,7 @@ def _rules(
 ) -> Iterator[ValidationProblem]:
     """Check that `order` is a permutation of its own indices.
 
-    A chunk rule checks whether `order` matches the axes of the input
-    chunk.
+    A chunk rule checks whether `order` matches the axes of the input chunk.
     """
     order = configuration["order"]
     if sorted(order) != list(range(len(order))):
@@ -47,6 +45,7 @@ def _chunk_rules(
     "a permutation of 0, 1, ..., n-1, where n is the number of dimensions
     in the decoded chunk representation provided as input to this codec"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/codecs/transpose/index.rst#L63-L66).
+    Nothing is checked when the chunk's number of axes is unknown.
     """
     order = configuration["order"]
     if chunk.rank is not None and len(order) != chunk.rank:
@@ -59,13 +58,13 @@ def _chunk_rules(
 
 
 def _transition(configuration: TransposeCodecConfiguration, nested: Nested, chunk: Chunk) -> Chunk:
-    """Return the chunk with its axes reordered by `order`. The data type does not change.
+    """Return the chunk with its axes reordered by `order`.
 
-    "B_shape[i] = A_shape[order[i]]", where A is the input chunk and B is
-    the output chunk, with "the same data type as A"
+    The data type does not change. "B_shape[i] = A_shape[order[i]]", where A is the
+    input chunk and B is the output chunk, with "the same data type as A"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/codecs/transpose/index.rst#L73-L79).
-    If `order` has a different number of axes than the chunk, the output
-    lengths are unknown.
+    If `order` has a different number of axes than the chunk, the output lengths are
+    unknown.
     """
     lengths = chunk.lengths
     order = configuration["order"]
@@ -82,7 +81,12 @@ TRANSPOSE_CODEC: Final = ArrayArrayCodecDefinition(
     chunk_rules=_chunk_rules,
     transition=_transition,
 )
-"""The `transpose` codec."""
+"""The definition of the `transpose` codec, an array -> array codec of static size.
+
+`order` must be a permutation of `0..n-1`, with one entry per axis of the chunk
+the codec encodes. The output chunk has the input chunk's lengths permuted by
+`order`, and the same data type.
+"""
 
 
 __all__ = [

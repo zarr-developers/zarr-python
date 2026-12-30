@@ -1,5 +1,4 @@
-"""
-Zarr v3 `uint32` data type.
+"""Zarr v3 `uint32` data type.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
 """
@@ -26,7 +25,11 @@ UINT32_DATA_TYPE: Final = DataTypeDefinition(
     storage=multi_byte,
     number_class="integral",
 )
-"""The `uint32` data type. It is written as a bare name and has no configuration. Its fill value is an integer in its range."""
+"""The `uint32` data type, an unsigned 32-bit integer.
+
+It has no configuration. Its fill value is an integer from 0 to 2**32 - 1 and defaults
+to 0.
+"""
 
 
 __all__ = [

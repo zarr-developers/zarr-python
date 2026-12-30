@@ -322,3 +322,38 @@ def test_codecs_from_list_outcome_matches_order_rules(labels: list[str]) -> None
         aa, _ab, bb = codecs_from_list(codecs)
         assert labels.count(_AA) == len(aa)
         assert labels.count(_BB) == len(bb)
+
+
+@pytest.mark.filterwarnings("ignore::zarr.errors.ZarrUserWarning")
+@pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning")
+@pytest.mark.parametrize("dtype", ["S1", "<U1"])
+async def test_numcodecs_filter_decodes_timedelta_into_short_string(
+    pipeline_class: str, dtype: str
+) -> None:
+    """
+    Test that a stored chunk is refused if a `numcodecs.astype` filter decodes it to timedelta64
+    and the array has a short string data type. NumPy < 2.4.5 writes out of bounds when it
+    converts between those.
+    """
+    from zarr.codecs.numcodecs import AsType
+
+    codecs: dict[str, Any] = {
+        "filters": [AsType(encode_dtype="<m8[ns]", decode_dtype="<m8[ns]")],
+        # the serializer stores timedelta64, which has a byte order, for both arrays
+        "serializer": BytesCodec(endian="little"),
+        "compressors": None,
+    }
+    store = MemoryStore()
+    shape: dict[str, Any] = {"shape": (4,), "chunks": (4,)}
+    source = zarr.create_array(store, name="source", dtype="<m8[ns]", **shape, **codecs)
+    source[:] = np.full(4, 1234567, dtype="<m8[ns]")
+    target = zarr.create_array(store, name="target", dtype=dtype, **shape, **codecs)
+    # a chunk of the target cannot be written through the array, so copy an encoded one
+    chunk = await store.get("source/c/0", prototype=default_buffer_prototype())
+    assert chunk is not None
+    await store.set("target/c/0", chunk)
+    match = "'numcodecs.astype' codec decoded a chunk to data type timedelta64"
+    with pytest.raises(ValueError, match=match):
+        target[:]
+    with pytest.raises(ValueError, match=match):
+        target[1:2]

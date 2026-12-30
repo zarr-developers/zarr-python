@@ -1,4 +1,4 @@
 {
-  "tuple": [1, 2, 3],
-  "base64": "AQID"
+  "tuple": {"data_type": "bytes", "fill_value": [1, 2, 3]},
+  "base64": {"data_type": "bytes", "fill_value": "AQID"}
 }

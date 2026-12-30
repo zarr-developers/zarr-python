@@ -68,6 +68,9 @@ GROUP = ZarrV3GroupMetadata.from_json(
 )
 CONSOLIDATED = ZarrV3ConsolidatedMetadata(GROUP.consolidated_metadata)
 V2_ARRAY = ZarrV2ArrayMetadata.create_default(shape=(4,), attributes={"a": 1})
+V2_UNCLAIMED_ARRAY = ZarrV2ArrayMetadata(
+    {**V2_ARRAY.to_json(), "dtype": "<x4", "compressor": None, "fill_value": {}}
+)
 V2_GROUP = ZarrV2GroupMetadata.create_default(attributes={})
 V2_CONSOLIDATED = ZarrV2ConsolidatedMetadata.from_json(
     {"zarr_consolidated_format": 1, "metadata": {"a/.zattrs": {"x": 1}}}
@@ -170,10 +173,11 @@ def test_a_v3_model_shares_no_container_with_what_it_was_built_of(
     ("model", "member"),
     [
         (V2_ARRAY, "attributes"),
+        (V2_UNCLAIMED_ARRAY, "fill_value"),
         (V2_GROUP, "attributes"),
         (V2_CONSOLIDATED, "metadata"),
     ],
-    ids=["v2-array-attributes", "v2-group-attributes", "v2-consolidated"],
+    ids=["v2-array-attributes", "v2-array-fill-value", "v2-group-attributes", "v2-consolidated"],
 )
 def test_a_v2_model_shares_no_container_with_what_it_was_built_of(
     model: object, member: str
@@ -185,6 +189,27 @@ def test_a_v2_model_shares_no_container_with_what_it_was_built_of(
     cast("dict[str, object]", held["acme.x"])["z"] = math.nan
     assert built.to_json()[member] == {"acme.x": {"must_understand": False}}
     assert type(built).from_key_value(built.to_key_value()) == built
+
+
+@pytest.mark.parametrize(
+    ("model", "member"),
+    [
+        (V2_ARRAY, "attributes"),
+        (V2_UNCLAIMED_ARRAY, "fill_value"),
+        (V2_GROUP, "attributes"),
+    ],
+    ids=["v2-array-attributes", "v2-array-fill-value", "v2-group-attributes"],
+)
+def test_a_v2_model_shows_no_container_of_what_it_was_built_of(model: object, member: str) -> None:
+    """A member that a v2 model shows is a copy of the container the model was built from: changing that container afterwards changes nothing in the member, in the model moved to another scope, or in its canonical form."""
+    held: dict[str, object] = {"acme.x": {"must_understand": False}}
+    built = _rebuilt(model, {member: held})
+    held["acme.y"] = math.nan
+    cast("dict[str, object]", held["acme.x"])["z"] = math.nan
+    assert getattr(built, member) == {"acme.x": {"must_understand": False}}
+    for other in (built.with_context(built.context), built.canonicalize()):
+        assert getattr(other, member) == {"acme.x": {"must_understand": False}}
+        assert other.to_json()[member] == {"acme.x": {"must_understand": False}}
 
 
 def test_a_model_is_read_when_built_and_written_as_it_is() -> None:

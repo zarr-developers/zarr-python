@@ -103,7 +103,7 @@ class ShardingCodecIndexLocation(metaclass=_DeprecatedStrEnumMeta):
 
 
 SubchunkWriteOrder = Literal["morton", "unordered", "lexicographic", "colexicographic"]
-SUBCHUNK_WRITE_ORDER: Final[tuple[str, str, str, str]] = (
+SUBCHUNK_WRITE_ORDER: Final[tuple[SubchunkWriteOrder, ...]] = (
     "morton",
     "unordered",
     "lexicographic",
