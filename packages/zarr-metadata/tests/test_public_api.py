@@ -334,6 +334,8 @@ _STANDALONE_VOCAB = frozenset(
         # What kind of numbers a data type's values are, as `StorageClass` says how they are stored.
         "NumberClass",
         "NodePath",
+        # The constraint on a string that `check` reads beside the annotated-types ones.
+        "Pattern",
         # The result of reading a declaration in a scope: `AcceptedDeclaration` (read by the
         # definition that claims its name), `UnclaimedDeclaration`, or `RefusedDeclaration`.
         # `ResolvedDeclaration` is the union of the three.

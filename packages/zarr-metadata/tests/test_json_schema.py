@@ -10,6 +10,7 @@ constraints that only a rule checks.
 from __future__ import annotations
 
 import json
+import re
 import types
 from collections.abc import Callable, Mapping
 from typing import Annotated, Any, Literal, NewType, NotRequired, cast
@@ -19,6 +20,7 @@ from annotated_types import Ge, Gt, Interval, Le, Len, Lt, MaxLen, MinLen, Multi
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 from jsonschema import Draft202012Validator
+from pydantic import TypeAdapter, ValidationError
 from typing_extensions import Doc, TypeAliasType, TypedDict
 
 from tests.v3.test_every_definition import CASES, KINDS
@@ -33,7 +35,7 @@ from zarr_metadata.json_schema import (
     node_metadata_json_schema_v3,
 )
 from zarr_metadata.model import read_node_metadata_v3
-from zarr_metadata.typed_json import JSONValue, check
+from zarr_metadata.typed_json import JSONValue, Pattern, check
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
 from zarr_metadata.v3.codec.gzip import GzipCodecConfiguration
@@ -205,6 +207,16 @@ SHAPES: list[tuple[str, type, dict[str, Any]]] = [
                 "maxItems": 3,
             }
         ),
+    ),
+    (
+        "a-pattern",
+        _holding(Annotated[str, Pattern("^[a-z]+$", "lower-case letters")]),
+        _held({"type": "string", "pattern": "^[a-z]+$"}),
+    ),
+    (
+        "a-pattern-and-a-length",
+        _holding(Annotated[str, MinLen(1), Pattern("^a")]),
+        _held({"type": "string", "minLength": 1, "pattern": "^a"}),
     ),
     # Metadata that is not a `Doc` adds nothing to the schema.
     ("note", _holding(Annotated[str, "a note"]), _held({"type": "string"})),
@@ -1152,3 +1164,57 @@ def test_the_schema_of_a_v2_array_document_names_each_declaration_by_its_alias(s
         "$ref": "#/$defs/ZarrV2DataTypeMetadata"
     }
     assert schema["$defs"]["ZarrV2CodecDeclaration"] == {"$ref": "#/$defs/ZarrV2CodecMetadata"}
+
+
+_PATTERNS = ["^[a-z]+$", "b", r"^[a-z][a-z0-9_.-]+(?![\s\S])", "^a|b$", "[0-9]{2}", "^$"]
+
+
+@given(
+    pattern=st.sampled_from(_PATTERNS),
+    text=st.text(alphabet="abAB09_.-\n ", max_size=5),
+)
+def test_the_checker_its_schema_and_pydantic_agree_on_a_pattern(pattern: str, text: str) -> None:
+    """A string matches a `Pattern` when Python's `re` finds the expression in it. `check`, the JSON Schema written for the type and a pydantic `TypeAdapter` over the type give the same answer for each string."""
+    holder = _holding(Annotated[str, Pattern(pattern)])
+    expected = re.search(pattern, text) is not None
+    value = {"value": text}
+    assert (len(check(value, holder)[1]) == 0) is expected
+    assert Draft202012Validator(json_schema(holder)).is_valid(value) is expected
+    adapter = TypeAdapter(holder)
+    assert Draft202012Validator(adapter.json_schema()).is_valid(value) is expected
+    if expected:
+        assert adapter.validate_python(value) == value
+    else:
+        with pytest.raises(ValidationError) as raised:
+            adapter.validate_python(value)
+        assert [each["type"] for each in raised.value.errors()] == ["string_pattern_mismatch"]
+
+
+def test_pydantic_writes_a_pattern_into_its_json_schema() -> None:
+    """pydantic's JSON Schema of a string type holds the `Pattern` of the type as `pattern`."""
+    schema = TypeAdapter(Annotated[str, Pattern("^a")]).json_schema()
+    assert schema == {"type": "string", "pattern": "^a"}
+
+
+def test_error_the_schema_of_a_type_with_two_patterns() -> None:
+    """A JSON Schema of a string takes one pattern. `json_schema` raises for a type that carries two. The checker refuses the type too."""
+    with pytest.raises(TypeError, match="a string type carries one pattern"):
+        json_schema(_holding(Annotated[str, Pattern("^a"), Pattern("b$")]))
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [Annotated[str, Pattern("^a"), Pattern("b$")], Annotated[str, Pattern("^a"), Pattern("^a")]],
+    ids=["two-patterns", "the-same-twice"],
+)
+def test_error_pydantic_writes_the_schema_of_a_type_with_two_patterns(annotation: object) -> None:
+    """A JSON Schema of a string takes one pattern. pydantic raises when it writes the schema of a type that carries two. The checker refuses the same types."""
+    adapter: TypeAdapter[str] = TypeAdapter(annotation)
+    with pytest.raises(TypeError, match="a string type carries one pattern"):
+        adapter.json_schema()
+
+
+def test_error_pydantic_reads_a_pattern_on_what_is_not_a_string() -> None:
+    """pydantic raises when it builds the schema of a type with a `Pattern` on something that is not a string. No value of the type reaches the regular expression."""
+    with pytest.raises(TypeError, match="a pattern is on a string, and a string or null is not"):
+        TypeAdapter(_annotated[str | None, Pattern("^a")])

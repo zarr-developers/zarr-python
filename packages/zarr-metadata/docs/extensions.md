@@ -89,6 +89,8 @@ names `acme.lz4` is then checked against this definition.
 - bounds on the length of an array or a string: `MinLen`, `MaxLen` or
   `Len`. For example, `Annotated[tuple[int, ...], MinLen(1)]` is never
   empty.
+- a regular expression that a string must match: `Pattern`, from
+  `zarr_metadata.typed_json`,
 - a note, as a string or a `Doc`.
 
 Any other `Annotated` metadata is refused when the definition is built.

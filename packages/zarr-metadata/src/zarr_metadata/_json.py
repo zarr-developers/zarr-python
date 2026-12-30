@@ -167,6 +167,8 @@ class ValidationProblem:
       `{"min_length": 1}` for an array document's `codecs`.
     - `expected`: the values of a closed set, in the order the message lists them. For
       example the values of a `Literal`, of `node_type`, or of `zarr_format`.
+    - `pattern`: the regular expression that a string does not match. For example the
+      pattern of an extension name, for a declaration whose name is not one.
     - `optional_at`: the locations of optional declarations, outermost first, that the
       caller could omit to resolve an `unclaimed_declaration` problem.
     """
