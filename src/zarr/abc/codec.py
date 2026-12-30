@@ -512,9 +512,12 @@ async def _batching_helper[CI: CodecInput, CO: CodecOutput](
     func: Callable[[CI, ArraySpec], Awaitable[CO | None]],
     batch_info: Iterable[tuple[CI | None, ArraySpec]],
 ) -> list[CO | None]:
+    # Bound to a name so that mypy solves `CO` from `func` alone. Passed inline,
+    # the `list[CO | None]` return context makes it infer `CO | None` for `CO`.
+    wrapped = _noop_for_none(func)
     return await concurrent_map(
         list(batch_info),
-        _noop_for_none(func),
+        wrapped,
         config.get("async.concurrency"),
     )
 
