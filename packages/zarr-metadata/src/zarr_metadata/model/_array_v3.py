@@ -31,7 +31,6 @@ from zarr_metadata.definition._definition import (
     default_fill_value,
     fill_value_problems,
     held,
-    read_found,
     resolve,
     resolve_refined,
     spelled_canonically,
@@ -49,6 +48,7 @@ from zarr_metadata.model._shared import (
     load_store_json,
     located_conflicts,
     member_changes,
+    read_declarations,
     reading_of,
     refined_document,
     simplest,
@@ -81,7 +81,7 @@ if TYPE_CHECKING:
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
-    from zarr_metadata.v3._definition import CodecDefinition, ExtraFieldDefinition
+    from zarr_metadata.v3._definition import ExtraFieldDefinition
     from zarr_metadata.v3.array import ZarrV3ArrayMetadataStoreKey
 
 
@@ -137,8 +137,9 @@ class ZarrV3ArrayMetadataReading:
     first codec receives a chunk of the chunk grid, with the array's data type. A codec
     that receives bytes has an `incoming` of None.
 
-    When a member of the document is missing or does not have its type, the chunks are
-    unknown. Every stage then has an `incoming` of None.
+    The chunks are unknown in a document that does not meet the conditions listed
+    under "Checks across the document" on the docs page "What the readers check". Every
+    stage then has an `incoming` of None.
     """
     storage_transformers: tuple[ResolvedDeclaration[StorageTransformerDefinition[Any]], ...] = ()
     """The storage transformer declarations as the context read them, in document order.
@@ -158,8 +159,9 @@ class ZarrV3ArrayMetadataReading:
 
     Empty when the document is valid in the context. Some checks compare one member with
     another: the fill value against the data type, the chunk grid and the dimension
-    names against the shape, and the codecs as a pipeline. They run only when every
-    member is present with its type. Fixing one problem can therefore reveal another.
+    names against the shape, and the codecs as a pipeline. They run only on a document
+    that meets the conditions listed under "Checks across the document" on the docs
+    page "What the readers check". Fixing one problem can therefore reveal another.
     """
     metadata: ZarrV3ArrayMetadata | None = None
     """The model of the document when `problems` is empty, None otherwise.
@@ -277,9 +279,9 @@ def read_array_v3(
         return ZarrV3ArrayMetadataReading(problems=not_an_object(value)), None
     # The document is read in two steps. First its TypedDict types each
     # member, as its annotation says: the one statement of what a member
-    # holds. Then what the annotations cannot say is checked on the typed
-    # members: each declaration as the scope reads it, and each member
-    # against the others.
+    # holds. Then what the annotations cannot say is checked: each
+    # declaration as the context reads it, and then each member against
+    # the members it depends on (`compare_members`).
     typed = typed_document(value, ZarrV3ArrayMetadataJSON, at)
     problems: list[ValidationProblem] = list(typed.problems)
     extra_fields, extra, found = read_extra_fields_v3(
@@ -295,29 +297,32 @@ def read_array_v3(
     # ignore it. The same holds for an unknown top-level extension *field*
     # with that member. Then `resolve` checks the configuration against the
     # definition in `context` that claims the name.
-    read: dict[str, ResolvedDeclaration[Any]] = {}
-    listed: dict[str, list[ResolvedDeclaration[Any]]] = {}
-    for declaration in typed.declarations:
-        resolved, found = read_found(declaration, context, at)
-        problems.extend(found)
-        key = cast("str", declaration.loc[len(at)])
-        if len(declaration.loc) == len(at) + 1:
-            read[key] = resolved
-        else:
-            listed.setdefault(key, []).append(resolved)
-    # Until the members can be compared, nothing is known about the chunk
-    # the first codec receives, so the codecs are not read as a pipeline.
+    declared, found = read_declarations(
+        typed, ZarrV3ArrayMetadataJSON, ArrayDeclarationsV3, context, at
+    )
+    problems.extend(found)
+    # The members are compared when the document is typed. Until then
+    # nothing is known about the chunk the first codec receives, so the
+    # codecs are not read as a pipeline. A typed document holds each
+    # required member, so the context read each declaration named here.
+    pipeline = unread_pipeline(declared.get("codecs", ()))
     document = typed.document
-    pipeline = unread_pipeline(listed.get("codecs", ()))
-    if document is not None:
-        pipeline, found = compare_members(document, read, listed["codecs"])
+    if (
+        document is not None
+        and "data_type" in declared
+        and "chunk_grid" in declared
+        and "codecs" in declared
+    ):
+        pipeline, found = compare_members(
+            document, declared["data_type"], declared["chunk_grid"], declared["codecs"]
+        )
         problems.extend(found)
     reading = ZarrV3ArrayMetadataReading(
-        data_type=read.get("data_type", UNSET),
-        chunk_grid=read.get("chunk_grid", UNSET),
-        chunk_key_encoding=read.get("chunk_key_encoding", UNSET),
+        data_type=declared.get("data_type", UNSET),
+        chunk_grid=declared.get("chunk_grid", UNSET),
+        chunk_key_encoding=declared.get("chunk_key_encoding", UNSET),
         pipeline=pipeline,
-        storage_transformers=tuple(listed.get("storage_transformers", ())),
+        storage_transformers=declared.get("storage_transformers", ()),
         extra_fields=MappingProxyType(extra),
         problems=with_input(problems, value),
     )
@@ -333,16 +338,35 @@ def read_array_v3(
     )
 
 
+class ArrayDeclarationsV3(TypedDict, total=False):
+    """The declarations of a v3 array document, as a context read them.
+
+    A member has no key when the document leaves it out or it has a problem of its type.
+    """
+
+    data_type: ResolvedDeclaration[DataTypeDefinition[Any]]
+    """The data type as the context read it."""
+    chunk_grid: ResolvedDeclaration[ChunkGridDefinition[Any]]
+    """The chunk grid as the context read it."""
+    chunk_key_encoding: ResolvedDeclaration[ChunkKeyEncodingDefinition[Any]]
+    """The chunk key encoding as the context read it."""
+    codecs: tuple[ResolvedDeclaration[CodecDefinition[Any]], ...]
+    """Each codec as the context read it."""
+    storage_transformers: tuple[ResolvedDeclaration[StorageTransformerDefinition[Any]], ...]
+    """Each storage transformer as the context read it."""
+
+
 def compare_members(
     document: ZarrV3ArrayMetadataJSON,
-    read: Mapping[str, ResolvedDeclaration[Any]],
+    data_type: ResolvedDeclaration[DataTypeDefinition[Any]],
+    chunk_grid: ResolvedDeclaration[ChunkGridDefinition[Any]],
     codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]],
 ) -> tuple[tuple[Stage, ...], list[ValidationProblem]]:
     """Check each member of a typed v3 array document against the members it depends on.
 
-    The checks need every required member present with its type. `read_array_v3` runs
-    them only when `TypedDocument.document` is not None. A member that is missing or
-    does not have its type is therefore reported on its own.
+    The checks need a typed document. `read_array_v3` runs them only when
+    `TypedDocument.document` is not None. A problem that leaves the document untyped
+    is therefore reported on its own.
 
     A declaration with a problem of its own is compared as the context read it. A data
     type or a chunk grid that is refused or unclaimed says nothing about the fill value,
@@ -353,9 +377,10 @@ def compare_members(
     ----------
     document : ZarrV3ArrayMetadataJSON
         The typed document.
-    read : Mapping of str to ResolvedDeclaration
-        The `data_type`, `chunk_grid` and `chunk_key_encoding` declarations as a context
-        read them, keyed by member name.
+    data_type : ResolvedDeclaration
+        The `data_type` declaration as a context read it.
+    chunk_grid : ResolvedDeclaration
+        The `chunk_grid` declaration as a context read it.
     codecs : Sequence of ResolvedDeclaration
         The codec declarations as a context read them, in document order.
 
@@ -363,23 +388,23 @@ def compare_members(
     -------
     tuple of (tuple of Stage, list of ValidationProblem)
         The codecs read as a pipeline, and the problems found. The problems come in this
-        order: the fill value's, the chunk grid's, the codecs', then the dimension
+        order: the chunk grid's, the fill value's, the codecs', then the dimension
         names'.
     """
     shape = document["shape"]
-    # The fill value is checked against the data type the scope read. If
-    # nothing in scope claims the data type, the fill value is not checked.
-    problems = list(fill_value_problems(read["data_type"], document["fill_value"], ("fill_value",)))
     # The chunk grid is checked against the shape. The grid gives the chunk
     # lengths the first codec receives: one entry for each dimension of the
     # shape, None where the length is unknown.
-    lengths, found = chunk_grid_lengths(read["chunk_grid"], shape, ("chunk_grid",))
-    problems.extend(found)
+    lengths, found = chunk_grid_lengths(chunk_grid, shape, ("chunk_grid",))
+    problems = list(found)
+    # The fill value is checked against the data type the context read. If
+    # nothing in the context claims the data type, the fill value is not
+    # checked.
+    problems.extend(fill_value_problems(data_type, document["fill_value"], ("fill_value",)))
     # The codecs are read as a pipeline. The first codec receives the
     # grid's chunks, of the array's data type. The codecs are checked in
-    # order, each against the chunk it receives. A valid pipeline holds
-    # one array -> bytes codec, so it is not empty.
-    pipeline, found = read_pipeline(codecs, Chunk(lengths, read["data_type"]), ("codecs",))
+    # order, each against the chunk it receives.
+    pipeline, found = read_pipeline(codecs, Chunk(lengths, data_type), ("codecs",))
     problems.extend(found)
     # The names are checked against the shape: one name for each dimension.
     names = document.get("dimension_names")
@@ -1434,10 +1459,10 @@ def read_array_metadata_v3(
     - Each declaration, through the definition that claims its name in `context`.
       Examples of problems: a gzip `level` out of range, or a member that a codec's
       configuration does not declare.
-    - The fill value, against the data type as `context` read it. Example: an `int8`
-      fill value of 300.
     - The chunk grid, against the shape. Example: a regular grid with chunk lengths for
       two dimensions, over an array with three.
+    - The fill value, against the data type as `context` read it. Example: an `int8`
+      fill value of 300.
     - The codecs, as a pipeline, in order, each against the chunk it receives. Examples:
       a `transpose` whose `order` has a different number of axes, or a shard that its
       inner chunks do not divide. A shard's inner and index codecs are checked too.
@@ -1447,11 +1472,11 @@ def read_array_metadata_v3(
     data type with such a name. After a codec with such a name, the next codec receives
     a chunk with unknown shape and data type.
 
-    The last four checks compare one member with another. They run only when every
-    required member is present and each member has its type. Any other document reports
-    what is missing or does not have its type, and the problems of each declaration on
-    its own. Its codecs are not read as a pipeline. Fixing one of those problems can
-    therefore reveal a problem between two members.
+    The last four checks compare one member with another. They run only on a document
+    that meets the conditions listed under "Checks across the document" on the docs
+    page "What the readers check". Any other document reports the problems of each
+    member and of each declaration on its own. Its codecs are not read as a pipeline.
+    Fixing one of those problems can therefore reveal a problem between two members.
 
     Unknown top-level members are allowed, and are held in `extra_fields`. A reader must
     understand each one that does not say `"must_understand": false`. The model reports

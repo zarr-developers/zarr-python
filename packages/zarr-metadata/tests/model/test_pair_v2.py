@@ -290,10 +290,10 @@ def test_refines_orders_models_by_information() -> None:
 
 
 def test_error_a_document_with_a_problem_is_refused_at_construction() -> None:
-    """No model is invalid: the constructor raises with every problem the read finds."""
+    """No model is invalid: the constructor raises with every problem the read finds, those of a member's type before those of a declaration."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV2ArrayMetadata({**ARRAY, "dtype": "float32", "order": "Q"})
-    assert [p.loc for p in raised.value.problems] == [("dtype",), ("order",)]
+    assert [p.loc for p in raised.value.problems] == [("order",), ("dtype",)]
 
 
 def test_the_dataclass_machinery_is_gone() -> None:
@@ -320,11 +320,15 @@ GROUP: dict[str, Any] = {"zarr_format": 2, "attributes": {"g": [1]}}
 def test_a_group_is_its_document_read_in_its_scope(
     document: dict[str, Any], attributes: object
 ) -> None:
-    """A v2 group model is its document plus its scope. `attributes` holds the attributes as the read refined them, and is empty when no `.zattrs` exists, as a v3 model's `attributes` is empty when the document writes none. `zarr_format` and `node_type` are 2 and `"group"`, as a v3 group model has 3 and `"group"`. The model round-trips through its document, its store keys, pickle and copy, in any scope."""
+    """A v2 group model is its document plus its scope. `attributes` holds the attributes as the read refined them, and is empty when no `.zattrs` exists, as a v3 model's `attributes` is empty when the document writes none. `attributes` is read-only, and a model moved to another scope shows the same attributes. `zarr_format` and `node_type` are 2 and `"group"`, as a v3 group model has 3 and `"group"`. The model round-trips through its document, its store keys, pickle and copy, in any scope."""
     model = ZarrV2GroupMetadata(document, SMALL)
     assert model.context is SMALL
     assert (model.zarr_format, model.node_type) == (2, "group")
     assert model.attributes == attributes
+    with pytest.raises(TypeError):
+        cast("dict[str, object]", model.attributes)["b"] = 1
+    assert model.with_context(CORE_V2_CONTEXT).attributes == attributes
+    assert model.refined_in(CORE_V2_CONTEXT).attributes == attributes
     assert model.to_json() == ZarrV2GroupMetadata.from_json(document).to_json()
     assert ZarrV2GroupMetadata.from_key_value(model.to_key_value(), context=SMALL) == model
     assert pickle.loads(pickle.dumps(model)) == model
