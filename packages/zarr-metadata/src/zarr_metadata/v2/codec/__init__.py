@@ -1,11 +1,12 @@
-"""Zarr v2 codecs: the configuration shape, and one definition per numcodecs id that this package models.
+"""Zarr v2 codec declarations and the definitions of the numcodecs 0.16 codecs.
 
-In v2, compressors and filters are numcodecs configuration dicts: a required
-`id` field naming the codec, plus codec-specific parameters.
+A v2 compressor or filter is a JSON object in the form numcodecs writes. Its
+required `id` member names the codec. Its other members are the parameters of the
+codec.
 
-Each codec's definition and parameter TypedDict are in its submodule
-(`checksum`, `compression`, `filters`, `vlen`). This module holds the
-configuration shape and `CODECS_V2`, the tuple of every definition.
+Each codec's definition and parameter `TypedDict` are in a submodule (`checksum`,
+`compression`, `filters`, `vlen`). This module holds `ZarrV2CodecMetadata`, the type
+of a codec declaration, and `CODECS_V2`, the tuple of every definition.
 """
 
 from typing import Any, Final
@@ -61,7 +62,10 @@ CODECS_V2: Final[tuple[ZarrV2CodecDefinition[Any], ...]] = (
     ADLER32_CODEC_V2,
     FLETCHER32_CODEC_V2,
 )
-"""Every codec that numcodecs 0.16 configures and that this package models."""
+"""The definitions of the numcodecs 0.16 codecs that this package provides.
+
+`CORE_V2_CONTEXT` is built from this tuple.
+"""
 
 __all__ = [
     "CODECS_V2",

@@ -1,6 +1,6 @@
 {
-  "zero": 0,
-  "min": -32768,
-  "max": 32767,
-  "negative": -1
+  "zero": {"data_type": "int16", "fill_value": 0},
+  "min": {"data_type": "int16", "fill_value": -32768},
+  "max": {"data_type": "int16", "fill_value": 32767},
+  "negative": {"data_type": "int16", "fill_value": -1}
 }

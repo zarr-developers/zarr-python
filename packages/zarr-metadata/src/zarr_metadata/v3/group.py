@@ -1,4 +1,4 @@
-"""Zarr v3 group metadata types.
+"""Types of the Zarr v3 group metadata document.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#group-metadata
 """
@@ -13,10 +13,10 @@ from zarr_metadata.v3._common import ZarrV3ExtensionField
 
 
 class ZarrV3GroupMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
-    """
-    Zarr v3 group metadata document (the `zarr.json` content for a group).
+    """The JSON of a Zarr v3 group metadata document, the `zarr.json` of a group.
 
-    Extra keys may contain arbitrary JSON values.
+    A member the spec does not define is an extra field. Its value is any JSON, typed
+    `ZarrV3ExtensionField`.
 
     See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#group-metadata
     """
@@ -26,16 +26,23 @@ class ZarrV3GroupMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
     node_type: Literal["group"]
     """The kind of node the document describes, `"group"`."""
     attributes: NotRequired[Mapping[str, JSONValue]]
-    """User attributes: arbitrary JSON values by string key. A float here may also be NaN or an infinity, which is not JSON, and which Python's `json` module writes by default as the bare token `NaN`, `Infinity` or `-Infinity`."""
+    """The user attributes, a JSON object with any members.
+
+    A float here may also be NaN or an infinity. These are not JSON. Python's `json`
+    module writes them by default as the bare tokens `NaN`, `Infinity` and `-Infinity`.
+    """
 
 
 ZarrV3GroupMetadataStoreKey = Literal["zarr.json"]
-"""Literal type of the store key holding a v3 group's metadata document."""
+"""The type of the store key of a v3 group's metadata document, `"zarr.json"`.
+
+The same literal as `ZarrV3ArrayMetadataStoreKey`.
+"""
 
 ZARR_V3_GROUP_METADATA_STORE_KEY: Final[ZarrV3GroupMetadataStoreKey] = "zarr.json"
-"""The store key a v3 group's metadata document is persisted under.
+"""The store key of a v3 group's metadata document, `"zarr.json"`.
 
-v3 uses one key for both node types; the document's `node_type` field
+A v3 array's metadata document has the same key. The document's `node_type` member
 distinguishes a group from an array.
 """
 

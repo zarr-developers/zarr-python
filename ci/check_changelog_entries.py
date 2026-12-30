@@ -15,13 +15,9 @@ REPO_ROOT = Path(__file__).parent.parent.resolve()
 DEFAULT_DIRECTORY = REPO_ROOT / "changes"
 
 
-def is_int(s: str) -> bool:
-    try:
-        int(s)
-    except ValueError:
-        return False
-    else:
-        return True
+def is_issue_number(s: str) -> bool:
+    """Whether `s` is a positive integer written in digits, so not a placeholder like `0000`."""
+    return s.isascii() and s.isdigit() and int(s) > 0
 
 
 def check(directory: Path) -> int:
@@ -32,7 +28,7 @@ def check(directory: Path) -> int:
     print()
 
     bad_suffix = [e for e in entries if e.suffix != ".md"]
-    bad_issue_no = [e for e in entries if not is_int(e.name.split(".")[0])]
+    bad_issue_no = [e for e in entries if not is_issue_number(e.name.split(".")[0])]
     # Only flag bad_type for files that have already passed the prior two
     # checks; otherwise `e.name.split(".")[1]` may raise IndexError on a
     # malformed name like `notes.md`.
@@ -40,7 +36,7 @@ def check(directory: Path) -> int:
         e
         for e in entries
         if e.suffix == ".md"
-        and is_int(e.name.split(".")[0])
+        and is_issue_number(e.name.split(".")[0])
         and e.name.split(".")[1] not in VALID_CHANGELOG_TYPES
     ]
 
@@ -51,8 +47,8 @@ def check(directory: Path) -> int:
             print("\n".join(p.name for p in bad_suffix))
             print()
         if bad_issue_no:
-            print("Changelog entries without integer issue number")
-            print("----------------------------------------------")
+            print("Changelog entries without a positive integer issue number")
+            print("---------------------------------------------------------")
             print("\n".join(p.name for p in bad_issue_no))
             print()
         if bad_type:

@@ -1,12 +1,10 @@
 """The tree that the nodes of a Zarr hierarchy form, in either format.
 
-"A Zarr hierarchy is a tree structure, where each node in the tree is
-either a group or an array. Group nodes may have children but array
-nodes may not"
+"A Zarr hierarchy is a tree structure, where each node in the tree is either a group or
+an array. Group nodes may have children but array nodes may not"
 (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L177-L181).
-Zarr v2 hierarchies have the same structure. The rules for node names and
-paths differ between the formats, so each format checks its paths before
-it checks the tree.
+Zarr v2 hierarchies have the same structure. The rules for node names and paths differ
+between the formats. Each format checks its paths before it checks the tree.
 """
 
 from __future__ import annotations
@@ -19,19 +17,28 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 NodeType = Literal["array", "group"]
-"""The two kinds of node in a hierarchy."""
+"""The kind of a node in a hierarchy, an array or a group."""
 
 
 def tree_problems(nodes: Mapping[str, NodeType | None]) -> tuple[ValidationProblem, ...]:
-    """The reasons `nodes` (the node type of each node, keyed by a valid node path) do not form a tree. Reports one problem per affected node, at that node's path.
+    """Return the reasons that `nodes` do not form a tree.
 
-    Each node except the root must have its parent in `nodes`, and that
-    parent must be a group. A node below an array is an `invalid_value` at
-    the node's path. If groups are missing above a node, the nearest
-    missing group is reported once as a `missing_key` at that group's path.
-    The message says how many more groups are missing above it, including
-    the root. A node whose type is unknown (None) is treated as a group.
-    The paths are not checked; each format checks its own path rules first.
+    Each node except the root must have its parent in `nodes`, and that parent must be a
+    group. A node of unknown type (None) is treated as a group. The paths are not
+    checked. Each format checks its own path rules first.
+
+    Parameters
+    ----------
+    nodes : Mapping of str to NodeType or None
+        The node type of each node, keyed by a valid node path.
+
+    Returns
+    -------
+    tuple of ValidationProblem
+        A node below an array is an `invalid_value` at the node's path. If groups are
+        missing above a node, the nearest missing group is reported once as a
+        `missing_key` at that group's path. Its message says how many more groups are
+        missing above it, including the root. Empty when the nodes form a tree.
     """
     problems: list[ValidationProblem] = []
     tree = _Tree()
@@ -64,7 +71,11 @@ def tree_problems(nodes: Mapping[str, NodeType | None]) -> tuple[ValidationProbl
 
 
 class _Branch:
-    """A name in the tree of present paths: whether a node is present at it, the node's type, and the names below it."""
+    """A name in the tree of present paths.
+
+    It holds whether a node is present at the name, the node's type, and the names below
+    it.
+    """
 
     __slots__ = ("children", "held", "node_type")
 
@@ -75,11 +86,11 @@ class _Branch:
 
 
 class _Tree:
-    """The present paths as a tree of their names, so each path is walked once, in time proportional to its length.
+    """The present paths as a tree of their names.
 
-    Walking up a path by building each ancestor's string costs the path's
-    length for each ancestor. A hostile key of a million characters would
-    make that quadratic. Here a path is split once and walked name by name.
+    A path is split once and walked name by name, in time proportional to its length.
+    Building the string of each ancestor instead would take quadratic time, and a
+    hostile path may be a million characters long.
     """
 
     __slots__ = ("root",)
@@ -88,7 +99,7 @@ class _Tree:
         self.root = _Branch()
 
     def hold(self, path: str, node_type: NodeType | None) -> None:
-        """Mark the node at `path` (a node path) as present, with type `node_type`."""
+        """Mark the node at the node path `path` as present, with type `node_type`."""
         branch = self.root
         for name in _names(path):
             branch = branch.children.setdefault(name, _Branch())
@@ -96,7 +107,20 @@ class _Tree:
         branch.node_type = node_type
 
     def above(self, path: str) -> tuple[NodeType | None, int]:
-        """For the node at `path` (a node path below the root), return the type of the nearest present node above it and the number of groups missing between them. The type is `"group"` for a node of unknown type, and None if no node above is present."""
+        """Return the type of the nearest present node above the node at `path`.
+
+        Parameters
+        ----------
+        path : str
+            A node path below the root.
+
+        Returns
+        -------
+        tuple of (NodeType or None, int)
+            The type of the nearest present node above, and the number of groups missing
+            between the two. The type is `"group"` for a node of unknown type, and None
+            if no node above is present.
+        """
         names = _names(path)
         branch: _Branch | None = self.root
         holder: NodeType | None = None
@@ -111,7 +135,10 @@ class _Tree:
         return holder, len(names) - 1 - held_depth
 
     def holder_of(self, path: str) -> str:
-        """The path of the nearest present node above the node at `path`. `path` must be a node path below the root, with a present node above it."""
+        """Return the path of the nearest present node above the node at `path`.
+
+        `path` must be a node path below the root, with a present node above it.
+        """
         names = _names(path)
         branch: _Branch | None = self.root
         holder = "/"
@@ -125,7 +152,7 @@ class _Tree:
 
 
 def _names(path: str) -> list[str]:
-    """The names between a node path's `/` characters. Empty for the root's path."""
+    """Return the names between the `/` characters of a node path, none for the root."""
     return [] if path == "/" else path[1:].split("/")
 
 

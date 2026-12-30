@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import math
+import operator
 import warnings
 from asyncio import gather
 from collections.abc import Iterable, Mapping, Sequence
@@ -1785,7 +1786,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         data : array-like
             Data to be appended.
         axis : int
-            Axis along which to append.
+            Axis along which to append. Negative values count from the end.
 
         Returns
         -------
@@ -1793,8 +1794,8 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Notes
         -----
-        The size of all dimensions other than `axis` must match between this
-        array and `data`.
+        This array and `data` must have the same number of dimensions and
+        matching sizes along all dimensions other than `axis`.
         """
         return await _append(self, data, axis)
 
@@ -4006,7 +4007,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         data : array-like
             Data to be appended.
         axis : int
-            Axis along which to append.
+            Axis along which to append. Negative values count from the end.
 
         Returns
         -------
@@ -4014,8 +4015,8 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
 
         Notes
         -----
-        The size of all dimensions other than `axis` must match between this
-        array and `data`.
+        This array and `data` must have the same number of dimensions and
+        matching sizes along all dimensions other than `axis`.
 
         Examples
         --------
@@ -4153,9 +4154,54 @@ async def _shards_initialized(
         # it is not an initialized shard and must be excluded before relativizing.
         if array.store_path.path == "" or key != array.store_path.path
     ]
-    return tuple(
-        chunk_key for chunk_key in array._iter_shard_keys() if chunk_key in store_contents_relative
-    )
+    return _stored_shard_keys(array, store_contents_relative)
+
+
+def _stored_shard_keys(array: AnyAsyncArray, stored_keys: Sequence[str]) -> tuple[str, ...]:
+    """
+    Select the keys in `stored_keys` that are shard keys of `array` (chunk keys if the array
+    is not sharded), in the order in which the shard grid is iterated.
+
+    The stored keys are decoded instead of generating every key of the shard grid, so the
+    cost depends on the number of stored keys and not on the size of the grid.
+    """
+    metadata = array.metadata
+    grid_shape = array._shard_grid_shape
+    coords: set[tuple[int, ...]] = set()
+    try:
+        for key in stored_keys:
+            try:
+                coord = _decode_chunk_key(metadata, key)
+            except ValueError:
+                # not a chunk key, e.g. a metadata document
+                continue
+            if (
+                len(coord) == len(grid_shape)
+                and all(0 <= c < g for c, g in zip(coord, grid_shape, strict=True))
+                # `int` accepts more than one spelling of a number, e.g. "01" and "1_0"
+                and metadata.encode_chunk_key(coord) == key
+            ):
+                coords.add(coord)
+    except NotImplementedError:
+        # A chunk key encoding is not required to implement decoding.
+        stored = frozenset(stored_keys)
+        return tuple(key for key in array._iter_shard_keys() if key in stored)
+    return tuple(metadata.encode_chunk_key(coord) for coord in sorted(coords))
+
+
+def _decode_chunk_key(metadata: ArrayMetadata, key: str) -> tuple[int, ...]:
+    """
+    Decode a chunk key into chunk coordinates. Raises `ValueError` if `key` is not a chunk key.
+    """
+    if metadata.ndim == 0:
+        # The key of the only chunk of a 0-d array is a placeholder that a chunk key encoding
+        # does not have to decode to `()`, e.g. "0" for the v2 encoding.
+        if key == metadata.encode_chunk_key(()):
+            return ()
+        raise ValueError(f"Invalid chunk key: {key!r}")
+    if isinstance(metadata, ArrayV3Metadata):
+        return metadata.chunk_key_encoding.decode_chunk_key(key)
+    return tuple(map(int, key.split(metadata.dimension_separator)))
 
 
 type FiltersLike = (
@@ -6065,19 +6111,33 @@ async def _append(
     The size of all dimensions other than `axis` must match between the
     array and `data`.
     """
+    ndim = array.ndim
+    axis = operator.index(axis)
+    if not -ndim <= axis < ndim:
+        raise np.exceptions.AxisError(axis, ndim=ndim)
+    axis %= ndim
+
     # ensure data is array-like
     if not hasattr(data, "shape"):
         data = np.asanyarray(data)
+
+    data_ndim = len(data.shape)
+    if data_ndim != ndim:
+        raise ValueError(
+            "shape of data to append is not compatible with the array. "
+            "The data and array must have the same number of dimensions "
+            f"(got {data_ndim} and {ndim}, respectively)."
+        )
 
     self_shape_preserved = tuple(s for i, s in enumerate(array.shape) if i != axis)
     data_shape_preserved = tuple(s for i, s in enumerate(data.shape) if i != axis)
     if self_shape_preserved != data_shape_preserved:
         raise ValueError(
-            f"shape of data to append is not compatible with the array. "
-            f"The shape of the data is ({data_shape_preserved})"
-            f"and the shape of the array is ({self_shape_preserved})."
-            "All dimensions must match except for the dimension being "
-            "appended."
+            "shape of data to append is not compatible with the array. "
+            f"The shape of the data is {tuple(data.shape)} "
+            f"and the shape of the array is {array.shape}. "
+            f"All dimensions must match except for dimension {axis}, "
+            "the dimension being appended."
         )
     # remember old shape
     old_shape = array.shape
