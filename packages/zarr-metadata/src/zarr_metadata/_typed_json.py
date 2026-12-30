@@ -55,7 +55,6 @@ from typing import (
     TYPE_CHECKING,
     Annotated,
     Final,
-    ForwardRef,
     Literal,
     Never,
     NewType,
@@ -80,6 +79,7 @@ from zarr_metadata._json import (
     choices,
     copied,
     is_array,
+    is_canonical_json,
     is_list_or_tuple,
     is_object,
     listed,
@@ -565,17 +565,16 @@ def _extra_items_type(typeddict: type, extra_items: object) -> object:
     TypeError
         If a name in `extra_items` does not resolve in the module.
     """
-    if isinstance(extra_items, (str, ForwardRef)):
-        holder = type(
-            "_ExtraItems",
-            (),
-            {"__annotations__": {"extra": extra_items}, "__module__": typeddict.__module__},
-        )
-        try:
-            extra_items = get_type_hints(holder, include_extras=True)["extra"]
-        except NameError as error:
-            msg = f"{typeddict.__name__}: {error}; its extra_items must resolve in its module"
-            raise TypeError(msg) from error
+    holder = type(
+        "_ExtraItems",
+        (),
+        {"__annotations__": {"extra": extra_items}, "__module__": typeddict.__module__},
+    )
+    try:
+        extra_items = get_type_hints(holder, include_extras=True)["extra"]
+    except NameError as error:
+        msg = f"{typeddict.__name__}: {error}; its extra_items must resolve in its module"
+        raise TypeError(msg) from error
     return unqualified(extra_items)
 
 
@@ -1096,12 +1095,19 @@ def _by_tag(branches: Sequence[Branch], tag: Tag, value: object, loc: Loc) -> Pa
     A missing tag, or a tag value no branch has, is one problem at the tag's location.
     """
     key, picks = tag
-    if not is_object(value) or key not in value:
+    if not is_object(value):
+        return value, (missing_key(loc, key),)
+    deep = _too_deep(value, loc)
+    if len(deep) != 0:
+        return value, deep
+    if key not in value:
         return value, (missing_key(loc, key),)
     said = value[key]
     if not _plain(said) and not _container(said):
         refined, found = refine_json(said, (*loc, key))
-        said = said if len(found) != 0 else refined
+        if len(found) != 0:
+            return value, found
+        said = refined
     index = picks.get((type(said), said)) if _hashable(said) else None
     if index is None:
         return value, (outside_of((*loc, key), said, tuple(entry for _, entry in picks)),)
@@ -1741,7 +1747,7 @@ def _union(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
         member = _compile(branch, leaf, building)
         if member is None:
             return None
-        typeddict = strip_annotation(branch)[0]
+        typeddict = _unaliased(branch)
         keys = (
             frozenset(typeddict_keys(typeddict).members)
             if isinstance(typeddict, type) and is_typeddict(typeddict)
@@ -1784,7 +1790,7 @@ def _tag(arguments: Sequence[object]) -> Tag | None:
     A union of configurations writes this discriminator as `name`. None when a branch is
     not a TypedDict or no key qualifies.
     """
-    typeddicts = [strip_annotation(argument)[0] for argument in arguments]
+    typeddicts = [_unaliased(argument) for argument in arguments]
     if not all(isinstance(typed, type) and is_typeddict(typed) for typed in typeddicts):
         return None
     keys = [typeddict_keys(cast("type", typed)) for typed in typeddicts]
@@ -1794,7 +1800,7 @@ def _tag(arguments: Sequence[object]) -> Tag | None:
     for key in sorted(shared):
         picks: dict[tuple[type, object], int] = {}
         for index, each in enumerate(keys):
-            annotation = strip_annotation(each.members[key][0])[0]
+            annotation = _unaliased(each.members[key][0])
             if get_origin(annotation) is not Literal:
                 break
             values: tuple[object, ...] = get_args(annotation)
@@ -1834,14 +1840,19 @@ def _recursive(
     """Return the parser `compile_` builds for `key`.
 
     `key` is a TypedDict or alias that may refer to itself. None when `compile_` returns
-    None.
+    None, or when an alias resolves back to itself without passing through a container.
     """
     if key in building:
         return building[key]
     built: list[Parser] = []
-    building[key] = lambda value, loc: built[0](value, loc)
+
+    def placeholder(value: object, loc: Loc) -> Parsed:
+        return built[0](value, loc)
+
+    building[key] = placeholder
     parser = compile_()
-    if parser is None:
+    if parser is None or parser is placeholder:
+        building.pop(key, None)
         return None
     built.append(parser)
     building[key] = parser
@@ -1876,10 +1887,26 @@ def _alias(
     return _recursive(alias, building, lambda: _compile(alias_value(alias), leaf, building))
 
 
+_LITERAL_TYPES: Final[frozenset[type]] = frozenset({str, int, bool, types.NoneType})
+
+
+def _safe_repr(value: object) -> str:
+    """Return `repr(value)`, falling back to its type name when `repr` fails (e.g., huge ints)."""
+    try:
+        return repr(value)
+    except ValueError:
+        return f"<{type(value).__name__}>"
+
+
+def _literal_value(value: object) -> bool:
+    """Return whether `value` is a plain JSON literal (not an enum, bytes, or huge int)."""
+    return type(value) in _LITERAL_TYPES and is_canonical_json(value)
+
+
 def _literal(inner: object) -> Parser | None:
     values: tuple[object, ...] = get_args(inner)
-    if not all(value is None or isinstance(value, (str, int)) for value in values):
-        return None  # an enum member, or bytes: a JSON document cannot hold these
+    if not all(_literal_value(value) for value in values):
+        return None  # an enum member, bytes, or unwritable int: JSON cannot hold these
     # Sort the values, because `get_args` may not report them in the order
     # this `Literal` was written in. Two `Literal`s over the same values
     # compare and hash equal, so every later one resolves to the first one
@@ -2011,12 +2038,22 @@ def parser(annotation: object, leaf: Leaf) -> Parser:
         If the annotation, or a part of it, has no parser. For a TypedDict, the message
         names the part.
     """
-    found = parser_for(annotation, leaf)
+    try:
+        found = parser_for(annotation, leaf)
+    except TypeError as error:
+        inner = strip_annotation(annotation)[0]
+        if isinstance(inner, type) and is_typeddict(inner):
+            unread = unread_in(inner, leaf)
+            if unread is not None:
+                if unread.constraint:
+                    raise UnreadConstraintError(unread.message) from error
+                raise TypeError(unread.message) from error
+        raise
     if found is None:
         inner = strip_annotation(annotation)[0]
         unread = unread_in(inner, leaf) if isinstance(inner, type) and is_typeddict(inner) else None
         if unread is None:
-            msg = f"{annotation!r} is not a shape JSON takes"
+            msg = f"{_safe_repr(annotation)} is not a shape JSON takes"
             raise TypeError(msg)
         if unread.constraint:
             raise UnreadConstraintError(unread.message)
@@ -2460,10 +2497,14 @@ class Schemas:
             return {}
         origin = get_origin(inner)
         if origin is Literal:
+            raw_values: tuple[object, ...] = get_args(inner)
+            if not all(_literal_value(entry) for entry in raw_values):
+                msg = f"{_safe_repr(inner)} is not a shape JSON takes"
+                raise TypeError(msg)
             # Sort the values, as `_literal` does: `get_args` reports a
             # `Literal`'s values in the order of the first equal `Literal`
             # built in the process.
-            values: list[JSONValue] = sorted(get_args(inner), key=repr)
+            values: list[JSONValue] = sorted(cast("tuple[JSONValue, ...]", raw_values), key=repr)
             return {"const": values[0]} if len(values) == 1 else {"enum": values}
         if is_union(inner):
             return {"anyOf": [self.of(branch) for branch in get_args(inner)]}

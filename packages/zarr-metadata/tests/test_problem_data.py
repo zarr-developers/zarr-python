@@ -414,3 +414,34 @@ def test_error_a_problem_not_below_where_a_reader_counts_from_is_refused() -> No
     assert within((problem,), ("a",))[0].loc == ("b",)
     with pytest.raises(TypeError, match="does not sit below"):
         within((problem,), ("c",))
+
+
+def test_is_canonical_json_rejects_unwritable_int_and_mapping_proxy() -> None:
+    """Unwritable integers and read-only `MappingProxyType` views are not canonical JSON, so problems remain picklable and valid."""
+    import pickle
+    import sys
+
+    from zarr_metadata._json import JSON_DEPTH, frozen
+
+    huge = 10**5000
+    assert not is_canonical_json(huge)
+    with pytest.raises(TypeError, match="ctx is an object of JSON values"):
+        ValidationProblem((), "m", "invalid_value", ctx={"n": huge})
+
+    proxy = MappingProxyType({"level": "bad"})
+    assert not is_canonical_json(proxy)
+    _, problems = check(proxy, GzipLevelOnly)
+    assert len(problems) == 1
+    assert pickle.loads(pickle.dumps(problems[0])) == problems[0]
+
+    # `frozen` uses one stack frame per level so depth-JSON_DEPTH containers
+    # succeed even under a tight recursion limit.
+    deep: object = 0
+    for _ in range(JSON_DEPTH):
+        deep = [deep]
+    old_limit = sys.getrecursionlimit()
+    try:
+        sys.setrecursionlimit(JSON_DEPTH + 100)
+        assert isinstance(frozen(cast("Any", deep)), tuple)
+    finally:
+        sys.setrecursionlimit(old_limit)
