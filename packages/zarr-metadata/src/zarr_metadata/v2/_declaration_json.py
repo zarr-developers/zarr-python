@@ -1,7 +1,7 @@
-"""The JSON shapes of a v2 dtype and a v2 codec, and the v2 dtype declaration alias.
+"""The JSON shapes of a v2 dtype and a v2 codec, and the v2 declaration aliases.
 
 `zarr_metadata.v2.data_type` and `zarr_metadata.v2.codec` export the shapes.
-`zarr_metadata.v2.definition` exports the alias. They are defined here so that
+`zarr_metadata.v2.definition` exports the aliases. They are defined here so that
 the array document and the definitions can import them without a cycle.
 """
 
@@ -27,7 +27,8 @@ is a subarray field. The dtype of a record may itself be an array of field
 records.
 
 `ZarrV2DataTypeDeclaration` has the same shape. It annotates a member that a
-reader resolves as a nested declaration.
+reader resolves as a declaration: the `dtype` of an array document, or the type
+of a struct record.
 
 See https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#data-type-encoding
 """
@@ -52,15 +53,24 @@ class ZarrV2CodecMetadata(TypedDict, extra_items=JSONValue):
 
 
 ZarrV2DataTypeDeclaration = TypeAliasType("ZarrV2DataTypeDeclaration", ZarrV2DataTypeMetadata)
-"""The alias that annotates a member holding a nested v2 dtype.
+"""The alias that annotates a member holding a v2 dtype.
 
-The type of a struct record is annotated with it. It has the shape of
-`ZarrV2DataTypeMetadata`. A reader resolves a member annotated with it against
-the same context as the declaration that contains it.
+A document's `dtype` and the type of a struct record are annotated with it. It has
+the shape of `ZarrV2DataTypeMetadata`. A reader resolves a member annotated with it
+in the same context as the document or declaration that contains it.
+"""
+
+ZarrV2CodecDeclaration = TypeAliasType("ZarrV2CodecDeclaration", ZarrV2CodecMetadata)
+"""The alias that annotates a member holding a v2 codec.
+
+A document's `compressor` and each entry of its `filters` are annotated with it. It
+has the shape of `ZarrV2CodecMetadata`. A reader resolves a member annotated with it
+in the same context as the document or declaration that contains it.
 """
 
 
 __all__ = [
+    "ZarrV2CodecDeclaration",
     "ZarrV2CodecMetadata",
     "ZarrV2DataTypeDeclaration",
     "ZarrV2DataTypeMetadata",

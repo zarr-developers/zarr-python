@@ -34,6 +34,7 @@ from zarr_metadata.json_schema import (
 )
 from zarr_metadata.model import read_node_metadata_v3
 from zarr_metadata.typed_json import JSONValue, check
+from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
 from zarr_metadata.v3.codec.gzip import GzipCodecConfiguration
 from zarr_metadata.v3.definition import (
@@ -1135,3 +1136,19 @@ def test_the_schema_names_an_extension_as_the_reader_does(name: str) -> None:
         )
         or name == "r16"
     )
+
+
+@pytest.mark.parametrize("shape", [ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON])
+def test_the_schema_of_a_v2_array_document_names_each_declaration_by_its_alias(shape: type) -> None:
+    """A v2 array document annotates `dtype`, `compressor` and each entry of `filters` with a declaration alias, and its schema names each by that alias, which stands for the JSON a declaration is written as."""
+    schema = cast("dict[str, Any]", json_schema(shape))
+    codec = {"$ref": "#/$defs/ZarrV2CodecDeclaration"}
+    assert {key: schema["properties"][key] for key in ("dtype", "compressor", "filters")} == {
+        "dtype": {"$ref": "#/$defs/ZarrV2DataTypeDeclaration"},
+        "compressor": {"anyOf": [codec, {"type": "null"}]},
+        "filters": {"anyOf": [{"type": "array", "items": codec}, {"type": "null"}]},
+    }
+    assert schema["$defs"]["ZarrV2DataTypeDeclaration"] == {
+        "$ref": "#/$defs/ZarrV2DataTypeMetadata"
+    }
+    assert schema["$defs"]["ZarrV2CodecDeclaration"] == {"$ref": "#/$defs/ZarrV2CodecMetadata"}

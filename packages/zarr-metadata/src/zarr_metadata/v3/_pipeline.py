@@ -212,12 +212,13 @@ def unread_pipeline(
     """Return `codecs` as the stages of a pipeline that was not read.
 
     No codec is paired with a chunk, and no pipeline a codec contains is read. A reader
-    holds the codecs this way when it cannot say what chunk they receive, because a
-    member of the document is missing or does not have its type. Their order is not
-    checked, and no codec is checked against a chunk, until the members can be compared.
-    A codec that derives a chunk from its own configuration could otherwise report a
-    problem that the missing member decides. A shard derives such a chunk for its inner
-    codecs.
+    holds the codecs this way when it cannot say what chunk they receive. That is the
+    case in a document whose members are not compared with each other
+    (`TypedDocument.document` is None). The order of the codecs is not checked, and no
+    codec is checked against a chunk, until the members can be compared. A codec that
+    derives a chunk from its own configuration could otherwise report a problem that a
+    member with a problem of its own decides. A shard derives such a chunk for its
+    inner codecs.
 
     Parameters
     ----------

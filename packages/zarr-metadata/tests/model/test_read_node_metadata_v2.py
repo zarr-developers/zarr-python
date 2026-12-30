@@ -154,8 +154,8 @@ def test_error_a_node_file_that_holds_attributes_is_refused_alike_in_a_store_and
             {**ZARRAY, "dtype": "bogus", "order": "Q"},
             [
                 ((".zarray", "attributes"), "invalid_value"),
-                ((".zarray", "dtype"), "invalid_value"),
                 ((".zarray", "order"), "invalid_value"),
+                ((".zarray", "dtype"), "invalid_value"),
             ],
         ),
         (
@@ -247,7 +247,9 @@ def test_error_a_v2_node_with_a_bad_document_reports_its_problems() -> None:
     files = _files(_zarray={**ZARRAY, "shape": [-1]})
     reading = read_node_metadata_v2(files)
     assert type(reading) is ZarrV2ArrayMetadataReading
-    assert [(p.loc, p.kind) for p in reading.problems] == [((".zarray", "shape"), "invalid_value")]
+    assert [(p.loc, p.kind) for p in reading.problems] == [
+        ((".zarray", "shape", 0), "invalid_value")
+    ]
     assert reading.metadata is None
 
 
@@ -304,7 +306,7 @@ def test_error_read_consolidated_metadata_v2_reports_problems_instead_of_raising
     }
     reading = read_consolidated_metadata_v2(bad)
     assert [(p.loc, p.kind) for p in reading.problems] == [
-        (("metadata", "a/.zarray", "shape"), "invalid_value")
+        (("metadata", "a/.zarray", "shape", 0), "invalid_value")
     ]
     assert reading.metadata is None
     with pytest.raises(MetadataValidationError):
