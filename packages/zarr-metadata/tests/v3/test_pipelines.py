@@ -93,7 +93,7 @@ def _lower_mode(configuration: AcmePackConfiguration) -> AcmePackConfiguration:
 def _mode_for_chunk(
     configuration: AcmePackConfiguration, nested: Nested, chunk: Chunk
 ) -> AcmePackConfiguration:
-    """Without a `mode` of `"auto"`, which is what `acme.pack` does without a `mode` for a data type the scope read."""
+    """Without a `mode` of `"auto"`, which is what `acme.pack` does without a `mode` for a data type the context read."""
     if isinstance(chunk.data_type, AcceptedDeclaration) and configuration.get("mode") == "auto":
         return {}
     return configuration
@@ -189,7 +189,7 @@ def _lengths(*axes: set[int]) -> tuple[frozenset[int], ...]:
         # A codec that does not declare its output gives the next codec a
         # chunk with unknown shape and data type.
         (["acme.shuffle", "bytes"], CHUNK, [CHUNK, Chunk()]),
-        # So does a codec that nothing in scope claims, which might be of any
+        # So does a codec that nothing in the context claims, which might be of any
         # kind.
         (["zfpy", "bytes"], CHUNK, [CHUNK, Chunk()]),
         (["bytes", "zfpy"], CHUNK, [CHUNK, None]),
@@ -246,10 +246,10 @@ def _lengths(*axes: set[int]) -> tuple[frozenset[int], ...]:
             _of("float32"),
             [_of("float32"), _of("uint8")],
         ),
-        # A cast to a data type that nothing in scope claims outputs that
+        # A cast to a data type that nothing in the context claims outputs that
         # declaration, which says nothing about the values.
         ([_cast("acme.decimal"), "bytes"], _of("float32"), [_of("float32"), _of("acme.decimal")]),
-        # After a codec that nothing in scope claims, a cast still declares the
+        # After a codec that nothing in the context claims, a cast still declares the
         # data type it outputs. An arithmetic codec that receives an unknown
         # chunk is not rejected.
         (
@@ -446,7 +446,7 @@ def test_error_a_scalar_the_cast_maps_from_that_is_not_of_the_data_type_it_is_ha
 def test_error_an_arithmetic_codec_handed_a_data_type_its_spec_does_not_list(
     codec: JSONValue, data_type: JSONValue
 ) -> None:
-    # The codec comes before an array -> bytes codec that nothing in scope
+    # The codec comes before an array -> bytes codec that nothing in the context
     # claims, which is not checked.
     assert _problems([codec, "acme.vlen"], _of(data_type)) == [((0,), "invalid_value")]
 
@@ -631,7 +631,7 @@ def test_error_pipelines_that_give_something_else(given: object) -> None:
     [
         ("nowhere", ("uint8",)),
         ("types", ("uint8",)),
-        # Data types that nothing in scope claims are still read as data types.
+        # Data types that nothing in the context claims are still read as data types.
         ("types", ("acme.t",)),
     ],
 )
@@ -757,7 +757,7 @@ def test_a_codec_is_written_in_the_simplest_spelling_for_the_chunk_it_receives(
 
 
 def test_a_codec_with_a_problem_for_its_chunk_is_not_simplified() -> None:
-    """A codec the chunk rules find a problem with keeps its own configuration, and its `chunk_canonical` is not asked. A codec the scope refused has no simplest spelling."""
+    """A codec the chunk rules find a problem with keeps its own configuration, and its `chunk_canonical` is not asked. A codec the context refused has no simplest spelling."""
     # `bytes` does not encode values that vary in size, and `gzip` requires a level.
     stages, problems = _read([LITTLE, {"name": "gzip", "configuration": {}}], _of("string"))
     assert [problem.loc for problem in problems] == [(1, "configuration", "level"), (0,)]
@@ -892,7 +892,7 @@ def test_error_a_chunk_canonical_that_gives_something_else(given: object) -> Non
 
 
 def test_error_a_chunk_canonical_that_adds_a_nested_declaration() -> None:
-    # The codec it adds is one no scope read, so the result would hold a
+    # The codec it adds is one no context read, so the result would hold a
     # declaration that its `nested` does not.
     def chunk_canonical(
         configuration: AcmeLeveledConfiguration, nested: Nested, chunk: Chunk

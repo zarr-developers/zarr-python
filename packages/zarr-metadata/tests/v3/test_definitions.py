@@ -1,4 +1,4 @@
-"""Reading one declaration against its definition: type-checked, checked by rules, and read in a scope."""
+"""Reading one declaration against its definition: type-checked, checked by rules, and read in a context."""
 
 from __future__ import annotations
 
@@ -97,8 +97,8 @@ def acme_stack_rules(
             yield ValidationProblem(
                 ("codecs", index), "a stack does not hold itself", "invalid_value"
             )
-        # The rule also uses what the scope read: a codec of another kind is
-        # refused, and a codec that nothing in scope claims is not checked.
+        # The rule also uses what the context read: a codec of another kind is
+        # refused, and a codec that nothing in the context claims is not checked.
         inner = nested.get(("codecs", index))
         definition = (
             inner.definition
@@ -235,7 +235,7 @@ CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
 INT8: Final = AcceptedDeclaration(
     json="int8", name="int8", definition=INT8_DATA_TYPE, configuration={}
 )
-"""An `int8` declaration as a scope reads it: read by its definition, with no nested declarations."""
+"""An `int8` declaration as a context reads it: read by its definition, with no nested declarations."""
 
 
 def _locs(problems: tuple[ValidationProblem, ...]) -> list[tuple[tuple[str | int, ...], str]]:
@@ -252,7 +252,7 @@ def test_core_is_a_subset_of_core_and_extensions() -> None:
 
 
 def test_a_read_declaration_keeps_the_declarations_it_read_inside() -> None:
-    # Keyed by location in the configuration, as the scope read them.
+    # Keyed by location in the configuration, as the context read them.
     shard = {
         "name": "sharding_indexed",
         "configuration": {
@@ -273,7 +273,7 @@ def test_a_read_declaration_keeps_the_declarations_it_read_inside() -> None:
     assert isinstance(resolved, AcceptedDeclaration)
     assert resolved.nested[("data_type",)] == INT8
     # A declaration with no nested declarations has nothing inside. A declaration that nothing
-    # in scope claims holds no declarations at all. A declaration refused by its check
+    # in the context claims holds no declarations at all. A declaration refused by its check
     # or rules keeps the nested declarations it read.
     assert resolve("int8", DataTypeDefinition, CORE_CONTEXT)[0] == INT8
     unclaimed = {"name": "acme.cast", "configuration": {"data_type": "int8"}}
@@ -297,7 +297,7 @@ def test_a_read_declaration_keeps_the_declarations_it_read_inside() -> None:
         ({"configuration": {}}, CodecDefinition, None),
         (5, CodecDefinition, None),
     ],
-    ids=["bare-name", "object", "raw-bits", "out-of-scope", "no-name", "not-a-declaration"],
+    ids=["bare-name", "object", "raw-bits", "unclaimed", "no-name", "not-a-declaration"],
 )
 def test_a_reading_says_the_name_the_declaration_was_written_with(
     declaration: JSONValue, kind: type[Definition[Any]], name: str | None
@@ -306,7 +306,7 @@ def test_a_reading_says_the_name_the_declaration_was_written_with(
 
 
 KINDLESS: Final = Definition(name="acme.kindless", configuration=EmptyConfiguration)
-"""A definition with no kind, which no scope can file."""
+"""A definition with no kind, which no context can file."""
 
 
 @pytest.mark.parametrize(
@@ -569,7 +569,7 @@ def test_error_a_declaration_nothing_claims_built_by_hand_without_a_name() -> No
         # A name that carries its configuration is written on its own.
         ("r16", DataTypeDefinition, "r16"),
         ({"name": "r16", "configuration": {}}, DataTypeDefinition, "r16"),
-        # Nothing in scope claims it, so its configuration is kept as written.
+        # Nothing in the context claims it, so its configuration is kept as written.
         ("zfpy", CodecDefinition, {"name": "zfpy"}),
         (
             {"name": "zfpy", "configuration": {"x": [1]}},
@@ -691,7 +691,7 @@ def test_a_declaration_is_written_as_every_reader_takes_it(
             {"fast": {"name": "crc32c"}},
             [],
         ),
-        # Nothing in scope claims it, so it is not checked and not refused.
+        # Nothing in the context claims it, so it is not checked and not refused.
         (
             {"name": "zfpy", "configuration": {"x": 1}},
             CodecDefinition,
@@ -699,8 +699,8 @@ def test_a_declaration_is_written_as_every_reader_takes_it(
             None,
             [],
         ),
-        # A nested declaration is read in the same scope and stored as a document
-        # writes it. A nested declaration that is out of scope is not checked.
+        # A nested declaration is read in the same context and stored as a document
+        # writes it. A nested declaration that nothing in the context claims is not checked.
         (
             {"name": "acme.stack", "configuration": {"codecs": ["crc32c", "zfpy"]}},
             CodecDefinition,
@@ -726,11 +726,11 @@ def test_a_declaration_is_written_as_every_reader_takes_it(
         "recursive",
         "union-branch-that-read",
         "extra-items-of-declarations",
-        "out-of-scope",
+        "unclaimed",
         "nested",
     ],
 )
-def test_a_declaration_is_read_in_scope(
+def test_a_declaration_is_read_in_a_context(
     declaration: object,
     kind: type[Definition[Any]],
     variant: type,
@@ -1210,11 +1210,11 @@ def test_error_a_rule_about_the_whole_configuration_lands_on_it() -> None:
     assert _locs(read) == [(("configuration",), "invalid_value")]
 
 
-def test_error_a_rule_reads_the_declarations_the_configuration_holds_as_the_scope_read_them() -> (
+def test_error_a_rule_reads_the_declarations_the_configuration_holds_as_the_context_read_them() -> (
     None
 ):
     # `bytes` is an array -> bytes codec, which the stack's rule refuses
-    # based on what the scope read. `read_configuration` reads in no scope,
+    # based on what the context read. `read_configuration` reads in no context,
     # so its rule sees no nested readings.
     declaration = {"name": "acme.stack", "configuration": {"codecs": ["crc32c", "bytes"]}}
     resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
@@ -1233,7 +1233,7 @@ def test_error_a_nested_member_is_not_a_declaration() -> None:
 
 def test_check_needs_nothing_but_the_value_and_a_typeddict() -> None:
     # The first step checks JSON against a TypedDict. A nested declaration is only
-    # an envelope here, so no scope is needed and no name is checked.
+    # an envelope here, so no context is needed and no name is checked.
     assert check({"level": 5}, GzipCodecConfiguration) == ({"level": 5}, ())
     stack, problems = check({"codecs": ["gzip", {"name": "anything"}]}, AcmeStackConfiguration)
     assert (stack, problems) == ({"codecs": ("gzip", {"name": "anything"})}, ())
@@ -1290,7 +1290,7 @@ class _ClaimsWithNoFormat:
         return None
 
 
-class _BooleanFormatScope(_ClaimsWithNoFormat):
+class _BooleanFormatContext(_ClaimsWithNoFormat):
     """A value whose `zarr_format` is a boolean, which no format is."""
 
     zarr_format = True
@@ -1328,7 +1328,7 @@ class _HugeFormat(_ClaimsWithNoFormat):
         "CORE_CONTEXT",
         ZarrV3Context,
         _ClaimsWithNoFormat(),
-        _BooleanFormatScope(),
+        _BooleanFormatContext(),
         _ClassWithAFormat,
         _RaisingClaimant(),
         _HugeFormat(),
@@ -1336,7 +1336,7 @@ class _HugeFormat(_ClaimsWithNoFormat):
     ids=[
         "none",
         "a-string",
-        "the-scope-class",
+        "the-context-class",
         "no-format",
         "a-boolean-format",
         "a-class-with-a-format",
@@ -1344,8 +1344,8 @@ class _HugeFormat(_ClaimsWithNoFormat):
         "a-huge-format",
     ],
 )
-def test_error_resolve_refuses_what_is_not_a_scope(context: object) -> None:
-    """`resolve` reads a declaration in a scope, which it takes with no default. `None`, or any other value that is not a scope raises `TypeError` naming it, rather than failing part way."""
+def test_error_resolve_refuses_what_is_not_a_context(context: object) -> None:
+    """`resolve` reads a declaration in a context, which it takes with no default. `None`, or any other value that is not a context raises `TypeError` naming it, rather than failing part way."""
     with pytest.raises(TypeError, match="a declaration is read in a context"):
         resolve({"name": "bytes"}, CodecDefinition, context)  # pyright: ignore[reportArgumentType]
 
@@ -1404,7 +1404,7 @@ def test_read_configuration_is_the_check_and_then_the_rules() -> None:
     assert (mistyped, _locs(problems)) == (None, [(("level",), "invalid_type")])
 
 
-def test_a_scope_takes_a_name_over() -> None:
+def test_a_context_takes_a_name_over() -> None:
     strict = BytesBytesCodecDefinition(
         name="gzip",
         configuration=GzipCodecConfiguration,
@@ -1423,14 +1423,14 @@ def test_a_scope_takes_a_name_over() -> None:
     assert context.claimant(ChunkGridDefinition, "regular") is REGULAR_CHUNK_GRID
 
 
-def test_a_scope_is_shown_by_how_many_definitions_it_holds() -> None:
+def test_a_context_is_shown_by_how_many_definitions_it_holds() -> None:
     # Kept short, because `help` shows it as a validator's default argument.
     count = sum(len(CORE_CONTEXT.definitions_of(kind)) for kind in ZarrV3Context.kinds.values())
     assert repr(CORE_CONTEXT) == f"ZarrV3Context(<{count} definitions>)"
 
 
-def test_a_scope_pickles_as_its_definitions_and_copies_as_itself() -> None:
-    # A model holds the scope it was read in, and takes it along to another process.
+def test_a_context_pickles_as_its_definitions_and_copies_as_itself() -> None:
+    # A model holds the context it was read in, and takes it along to another process.
     again = pickle.loads(pickle.dumps(CORE_AND_EXTENSIONS_CONTEXT))
     assert again == CORE_AND_EXTENSIONS_CONTEXT
     assert again.codecs == CORE_AND_EXTENSIONS_CONTEXT.codecs
@@ -1677,7 +1677,7 @@ class AcmeUnresolvedConfiguration(TypedDict, closed=True):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class AcmeCodecDefinition(CodecDefinition[Any]):
-    """A reader's own codec subclass, under which no scope files anything."""
+    """A reader's own codec subclass, under which no context files anything."""
 
 
 def test_error_a_definition_configuration_is_a_typeddict() -> None:
@@ -1783,7 +1783,7 @@ def test_error_a_data_type_fill_value_no_checker_reads() -> None:
 
 
 def test_error_a_data_type_fill_value_holding_a_declaration() -> None:
-    # A fill value is a value of the data type, which no scope reads as a declaration.
+    # A fill value is a value of the data type, which no context reads as a declaration.
     with pytest.raises(
         TypeError, match="'acme.f': fill_value: ZarrV3CodecDeclaration holds a declaration"
     ):
@@ -1825,7 +1825,7 @@ def test_error_a_declaration_is_read_as_a_kind_of_metadata(kind: type[Definition
         resolve({"name": "gzip", "configuration": {"level": 99}}, kind, CONTEXT)
 
 
-def test_error_a_scope_refuses_a_definition_of_no_kind() -> None:
+def test_error_a_context_refuses_a_definition_of_no_kind() -> None:
     """A definition that is no kind of v3 declaration has no slot, and a slot refuses it, at run time as a type checker does."""
     kindless = Definition(name="acme.kindless", configuration=EmptyConfiguration)
     with pytest.raises(TypeError, match="a definition of no kind"):
@@ -1972,8 +1972,8 @@ def test_error_a_declaration_without_a_name_is_missing_one() -> None:
 @pytest.mark.parametrize("digits", [101, 4301])
 def test_raw_bits_of_more_than_a_hundred_digits_are_no_size_but_a_name(digits: int) -> None:
     # `int` refuses to convert more than 4,300 digits, and no real size has a
-    # hundred digits. Such a name is an extension name, which nothing in
-    # scope claims.
+    # hundred digits. Such a name is an extension name, which nothing in the
+    # context claims.
     resolved, problems = resolve(
         "r" + "1" * digits, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT
     )
@@ -2159,29 +2159,29 @@ def test_error_a_declaration_its_caller_found_not_to_be_json_is_refused_unread()
     assert (resolved, found) == resolve(declaration, CodecDefinition, CORE_CONTEXT, ("codecs", 0))
 
 
-def test_error_a_refined_declaration_is_not_read_in_a_scope_of_the_other_format() -> None:
+def test_error_a_refined_declaration_is_not_read_in_a_context_of_the_other_format() -> None:
     with pytest.raises(TypeError, match="got a v2 context"):
         resolve_refined("gzip", "gzip", (), CodecDefinition, CORE_V2_CONTEXT)
 
 
-V2_IN_A_V3_SCOPE = "a v2 codec is a declaration of a Zarr v2 document, read in a context of that format, got a v3 context"
-V3_IN_A_V2_SCOPE = "a codec is a declaration of a Zarr v3 document, read in a context of that format, got a v2 context"
+V2_IN_V3_MESSAGE = "a v2 codec is a declaration of a Zarr v2 document, read in a context of that format, got a v3 context"
+V3_IN_V2_MESSAGE = "a codec is a declaration of a Zarr v3 document, read in a context of that format, got a v2 context"
 
 
 @pytest.mark.parametrize(
     ("declaration", "kind", "context", "message"),
     [
-        ({"id": "gzip"}, ZarrV2CodecDefinition, CORE_CONTEXT, V2_IN_A_V3_SCOPE),
-        (5, ZarrV2CodecDefinition, CORE_CONTEXT, V2_IN_A_V3_SCOPE),
-        ({"name": "gzip"}, CodecDefinition, CORE_V2_CONTEXT, V3_IN_A_V2_SCOPE),
-        (5, CodecDefinition, CORE_V2_CONTEXT, V3_IN_A_V2_SCOPE),
+        ({"id": "gzip"}, ZarrV2CodecDefinition, CORE_CONTEXT, V2_IN_V3_MESSAGE),
+        (5, ZarrV2CodecDefinition, CORE_CONTEXT, V2_IN_V3_MESSAGE),
+        ({"name": "gzip"}, CodecDefinition, CORE_V2_CONTEXT, V3_IN_V2_MESSAGE),
+        (5, CodecDefinition, CORE_V2_CONTEXT, V3_IN_V2_MESSAGE),
     ],
     ids=["v2-named", "v2-nameless", "v3-named", "v3-nameless"],
 )
 def test_error_resolve_refuses_a_kind_of_the_other_format_whatever_the_declaration(
     declaration: object, kind: type[Definition[Any]], context: Context, message: str
 ) -> None:
-    """`resolve` with a kind of one format and a scope of the other raises one `TypeError`, before it reads the declaration. So the message is the same for a declaration with a name that a scope could look up and for a value with no name."""
+    """`resolve` with a kind of one format and a context of the other raises one `TypeError`, before it reads the declaration. So the message is the same for a declaration with a name that a context could look up and for a value with no name."""
     with pytest.raises(TypeError, match=f"^{re.escape(message)}$"):
         resolve(declaration, kind, context)
 

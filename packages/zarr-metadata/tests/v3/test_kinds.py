@@ -1,4 +1,4 @@
-"""Kinds of definition: the class a definition's kind is, and the scope of each format, which holds one slot per kind."""
+"""Kinds of definition: the class a definition's kind is, and the context of each format, which holds one slot per kind."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def test_a_kind_is_named_by_its_class_and_its_label() -> None:
 
 
 def test_error_a_class_that_declares_no_kind_is_of_none() -> None:
-    """A `Definition` subclass declared without `kind=True` has no kind: `kind_of` returns None, no slot of a scope takes a definition of that class, and `as_kind` rejects the class."""
+    """A `Definition` subclass declared without `kind=True` has no kind: `kind_of` returns None, no slot of a context takes a definition of that class, and `as_kind` rejects the class."""
     none = NoKind(name="nokind", configuration=EmptyConfiguration)
     assert kind_of(none) is None
     with pytest.raises(TypeError, match="a definition of no kind"):
@@ -92,16 +92,16 @@ def test_error_a_kind_declares_its_format() -> None:
         type("FormatOnADefinition", (CodecDefinition,), {}, format=3)
 
 
-def test_a_scope_has_the_format_of_its_class() -> None:
-    """A scope's `zarr_format` is the format of every kind its class holds: 3 for a `ZarrV3Context` and 2 for a `ZarrV2Context`, including one that files nothing."""
+def test_a_context_has_the_format_of_its_class() -> None:
+    """A context's `zarr_format` is the format of every kind its class holds: 3 for a `ZarrV3Context` and 2 for a `ZarrV2Context`, including one that files nothing."""
     assert CORE_CONTEXT.zarr_format == 3
     assert CORE_V2_CONTEXT.zarr_format == 2
     assert ZarrV3Context().zarr_format == 3
     assert ZarrV2Context().zarr_format == 2
 
 
-def test_error_a_scope_files_one_format() -> None:
-    """Definitions of two formats cannot share a scope: a slot refuses a definition of the other format's kind, in the constructor and in `copy(update=...)`, and `union` refuses scopes of two formats. Each raises `TypeError`."""
+def test_error_a_context_files_one_format() -> None:
+    """Definitions of two formats cannot share a context: a slot refuses a definition of the other format's kind, in the constructor and in `copy(update=...)`, and `union` refuses contexts of two formats. Each raises `TypeError`."""
     from zarr_metadata.v2.data_type.scalar import UINT_DATA_TYPE_V2
 
     with pytest.raises(TypeError, match="v2 data type"):
@@ -112,8 +112,8 @@ def test_error_a_scope_files_one_format() -> None:
         CORE_CONTEXT.union(CORE_V2_CONTEXT)  # pyright: ignore[reportArgumentType]
 
 
-def test_error_a_declaration_is_read_in_a_scope_of_its_format() -> None:
-    """`resolve` raises `TypeError` for a scope whose format differs from the kind's. In an empty scope of its format, it reads a declaration as unclaimed."""
+def test_error_a_declaration_is_read_in_a_context_of_its_format() -> None:
+    """`resolve` raises `TypeError` for a context whose format differs from the kind's. In an empty context of its format, it reads a declaration as unclaimed."""
     with pytest.raises(TypeError, match="format"):
         resolve("<u1", ZarrV2DataTypeDefinition, CORE_CONTEXT)
     with pytest.raises(TypeError, match="format"):

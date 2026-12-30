@@ -1,4 +1,4 @@
-"""Tests that every entry point reads in the scope it is given, and refuses any other value."""
+"""Tests that every entry point reads in the context it is given, and refuses any other value."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ BAD: dict[str, Any] = {
     **BASE,
     "codecs": (*BASE["codecs"], {"name": "gzip", "configuration": {"level": 12}}),
 }
-"""An array that the default scope refuses (a gzip level of 12) and that an empty scope does not check."""
+"""An array that the default context refuses (a gzip level of 12) and that an empty context does not check."""
 GROUP: dict[str, Any] = {
     "zarr_format": 3,
     "node_type": "group",
@@ -113,23 +113,23 @@ GROUP_ENTRY_POINTS: dict[str, Callable[..., object]] = {
 
 
 @pytest.mark.parametrize("read", ENTRY_POINTS.values(), ids=ENTRY_POINTS.keys())
-def test_every_entry_point_reads_in_the_scope_it_is_given(read: Callable[..., object]) -> None:
-    """Each entry point refuses a gzip level of 12 in the default scope, and accepts it in a scope that leaves gzip unclaimed. This shows that each entry point reads in the scope it is given."""
+def test_every_entry_point_reads_in_the_context_it_is_given(read: Callable[..., object]) -> None:
+    """Each entry point refuses a gzip level of 12 in the default context, and accepts it in a context that leaves gzip unclaimed. This shows that each entry point reads in the context it is given."""
     accepted = _accepts(read)
     assert accepted(EMPTY) is True
     assert accepted(CORE_AND_EXTENSIONS_CONTEXT) is False
 
 
 @pytest.mark.parametrize("read", GROUP_ENTRY_POINTS.values(), ids=GROUP_ENTRY_POINTS.keys())
-def test_a_group_reads_the_same_in_every_scope(read: Callable[..., object]) -> None:
-    """A group document has no declarations, and a group does not read the documents its consolidated metadata lists. So each group entry point accepts a group that lists `BAD`, in every scope."""
+def test_a_group_reads_the_same_in_every_context(read: Callable[..., object]) -> None:
+    """A group document has no declarations, and a group does not read the documents its consolidated metadata lists. So each group entry point accepts a group that lists `BAD`, in every context."""
     accepted = _accepts(read)
     assert accepted(EMPTY) is True
     assert accepted(CORE_AND_EXTENSIONS_CONTEXT) is True
 
 
-def test_the_json_schema_is_written_in_the_scope_it_is_given() -> None:
-    """`node_metadata_json_schema_v3` writes a different schema for an empty scope."""
+def test_the_json_schema_is_written_in_the_context_it_is_given() -> None:
+    """`node_metadata_json_schema_v3` writes a different schema for an empty context."""
     assert node_metadata_json_schema_v3(context=EMPTY) != node_metadata_json_schema_v3()
 
 
@@ -149,10 +149,10 @@ STORE_READERS: dict[str, Callable[..., object]] = {
 
 
 @pytest.mark.parametrize("name", STORE_READERS.keys())
-def test_error_a_v3_store_reader_refuses_a_scope_of_another_format_before_decoding(
+def test_error_a_v3_store_reader_refuses_a_context_of_another_format_before_decoding(
     name: str,
 ) -> None:
-    """A v3 entry point that reads a store's bytes raises `TypeError` for a v2 scope before it decodes the bytes, so the wrong scope is reported even when the bytes are not JSON. With a v3 scope, the same bytes raise `MetadataValidationError`."""
+    """A v3 entry point that reads a store's bytes raises `TypeError` for a v2 context before it decodes the bytes, so the wrong context is reported even when the bytes are not JSON. With a v3 context, the same bytes raise `MetadataValidationError`."""
     with pytest.raises(TypeError, match="context: expected a ZarrV3Context"):
         STORE_READERS[name](context=CORE_V2_CONTEXT)
     with pytest.raises(MetadataValidationError):

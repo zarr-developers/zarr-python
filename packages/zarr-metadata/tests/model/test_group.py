@@ -647,7 +647,7 @@ ACME_X = BytesBytesCodecDefinition(name="acme.x", configuration=EmptyConfigurati
 
 
 def test_group_replace_keeps_the_documents_it_holds() -> None:
-    """`replace` does not read the consolidated documents again: a child read in an extended scope keeps each declaration as it was read, and the group keeps its scope."""
+    """`replace` does not read the consolidated documents again: a child read in an extended context keeps each declaration as it was read, and the group keeps its context."""
     context = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(codecs=[ACME_X]))
     child = ZarrV3ArrayMetadata.create_default(
         context=context, shape=(4,), codecs=(LITTLE, {"name": "acme.x"})
@@ -663,7 +663,7 @@ def test_group_replace_keeps_the_documents_it_holds() -> None:
 
 
 def test_group_replace_writes_the_consolidated_metadata_it_is_given() -> None:
-    """`replace` takes consolidated metadata as a document writes it, or as a `ZarrV3ConsolidatedMetadata`, whose document it writes; the group holds the same member either way. `UNSET` removes it. `zstd` is an extension, so `CORE_CONTEXT` leaves it unclaimed, and the member read in the group's scope holds it as unclaimed."""
+    """`replace` takes consolidated metadata as a document writes it, or as a `ZarrV3ConsolidatedMetadata`, whose document it writes; the group holds the same member either way. `UNSET` removes it. `zstd` is an extension, so `CORE_CONTEXT` leaves it unclaimed, and the member read in the group's context holds it as unclaimed."""
     zstd = {"name": "zstd", "configuration": {"level": 3, "checksum": False}}
     member = cast("Any", _inline(a=_array(codecs=[LITTLE, zstd])))
     held = ZarrV3ConsolidatedMetadata(member, context=CORE_CONTEXT)

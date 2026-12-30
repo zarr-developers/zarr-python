@@ -2124,7 +2124,7 @@ def test_error_check_refuses_an_array_document_without_codecs() -> None:
 
 
 _NOT_DOCUMENTS: Final = frozenset({"ZarrV3ContextSlots", "ZarrV2ContextSlots"})
-"""TypedDicts that describe no document: the keyword arguments of a scope class, which hold definitions, not JSON."""
+"""TypedDicts that describe no document: the keyword arguments of a context class, which hold definitions, not JSON."""
 
 
 def _declared_typeddicts() -> list[type]:

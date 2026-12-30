@@ -1,4 +1,4 @@
-"""Tests that the v2 array validator reads its dtype, codecs and fill value in the v2 scope."""
+"""Tests that the v2 array validator reads its dtype, codecs and fill value in the v2 context."""
 
 from __future__ import annotations
 
@@ -43,8 +43,8 @@ BASE: dict[str, Any] = dict(ZarrV2ArrayMetadata.create_default().to_json())
         "null",
     ],
 )
-def test_a_v2_document_the_scope_reads_has_no_problem(changes: dict[str, Any]) -> None:
-    """Each of these validates with no problem: a dtype that the scope reads with a fill value that its family allows, a compressor or filters that the scope reads or leaves unclaimed, and a null fill value."""
+def test_a_v2_document_the_context_reads_has_no_problem(changes: dict[str, Any]) -> None:
+    """Each of these validates with no problem: a dtype that the context reads with a fill value that its family allows, a compressor or filters that the context reads or leaves unclaimed, and a null fill value."""
     assert read_array_metadata_v2({**BASE, **changes}).problems == ()
 
 
@@ -79,15 +79,15 @@ def test_a_v2_document_the_scope_reads_has_no_problem(changes: dict[str, Any]) -
         "filters-not-array",
     ],
 )
-def test_error_what_the_scope_refuses_is_a_problem_of_the_document(
+def test_error_what_the_context_refuses_is_a_problem_of_the_document(
     changes: dict[str, Any], at: Loc, kind: str
 ) -> None:
-    """A dtype, fill value, compressor or filter that the scope refuses produces one problem in the document, at the wrong field or parameter. Previously, the string content of a dtype and the parameters of a codec were not checked."""
+    """A dtype, fill value, compressor or filter that the context refuses produces one problem in the document, at the wrong field or parameter. Previously, the string content of a dtype and the parameters of a codec were not checked."""
     problems = read_array_metadata_v2({**BASE, **changes}).problems
     assert [(p.loc, p.kind) for p in problems] == [(at, kind)]
 
 
-def test_a_v2_model_refuses_a_dtype_the_scope_refuses() -> None:
-    """`ZarrV2ArrayMetadata` validates itself when built, so a dtype that the scope refuses raises like any other problem."""
+def test_a_v2_model_refuses_a_dtype_the_context_refuses() -> None:
+    """`ZarrV2ArrayMetadata` validates itself when built, so a dtype that the context refuses raises like any other problem."""
     with pytest.raises(MetadataValidationError, match="typestr"):
         ZarrV2ArrayMetadata.create_default(dtype="float32")

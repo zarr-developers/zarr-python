@@ -1,4 +1,4 @@
-"""The algebra of scopes: value semantics for `Context`, claims, refinement, disagreements and unions."""
+"""The algebra of contexts: value semantics for `Context`, claims, refinement, disagreements and unions."""
 
 from __future__ import annotations
 
@@ -83,25 +83,25 @@ def _read(
     ],
     ids=["order", "pickle", "core-vs-extensions", "subset", "empty"],
 )
-def test_a_scope_is_equal_to_another_by_the_definitions_it_files(
+def test_a_context_is_equal_to_another_by_the_definitions_it_files(
     left: ZarrV3Context, right: ZarrV3Context, equal: bool
 ) -> None:
-    """Two scopes are equal when they file the same definitions under the same names, however they were built. Equal scopes have equal hashes."""
+    """Two contexts are equal when they file the same definitions under the same names, however they were built. Equal contexts have equal hashes."""
     assert (left == right) is equal
     if equal:
         assert hash(left) == hash(right)
 
 
-def test_a_scope_is_a_set_member() -> None:
-    """A scope is hashable, so it can be a dict key or a set member. It was not hashable when its tables were mapping proxies."""
+def test_a_context_is_a_set_member() -> None:
+    """A context is hashable, so it can be a dict key or a set member. It was not hashable when its tables were mapping proxies."""
     assert (
         len({CORE_CONTEXT, CORE_AND_EXTENSIONS_CONTEXT, pickle.loads(pickle.dumps(CORE_CONTEXT))})
         == 2
     )
 
 
-def test_error_a_scope_conflict_says_each_disagreement() -> None:
-    """A scope conflict lists each `(kind, name)` with the claimed definition, the found definition, and the location, so a caller can see every disagreement at once."""
+def test_error_a_context_conflict_says_each_disagreement() -> None:
+    """A context conflict lists each `(kind, name)` with the claimed definition, the found definition, and the location, so a caller can see every disagreement at once."""
     error = ContextConflictError(
         (
             Conflict((CodecDefinition, "bytes"), BYTES_CODEC, None, ("codecs", 0)),
@@ -145,12 +145,12 @@ def test_error_a_scope_conflict_says_each_disagreement() -> None:
 def test_claims_of_says_what_a_reading_claimed_of_each_name(
     declaration: ResolvedDeclaration[Any], claims: dict[object, object]
 ) -> None:
-    """A reading's claims map each name written by the declaration, and by the declarations it holds, to the definition that read it. Each name is keyed as the scope files it (raw bits under `r*`), with None where nothing claimed the name. A declaration refused by a definition still claims that definition. A declaration with no name claims nothing."""
+    """A reading's claims map each name written by the declaration, and by the declarations it holds, to the definition that read it. Each name is keyed as the context files it (raw bits under `r*`), with None where nothing claimed the name. A declaration refused by a definition still claims that definition. A declaration with no name claims nothing."""
     assert claims_of(declarations_of(declaration)) == claims
 
 
 def test_error_claims_of_refuses_one_name_read_two_ways() -> None:
-    """Declarations read in two scopes that give one name two different definitions have no single set of claims. `claims_of` raises a `ContextConflictError` that names the key."""
+    """Declarations read in two contexts that give one name two different definitions have no single set of claims. `claims_of` raises a `ContextConflictError` that names the key."""
     declarations = [
         *declarations_of(_read("gzip", CodecDefinition, CORE_CONTEXT), ("codecs", 0)),
         *declarations_of(
@@ -172,7 +172,7 @@ ARRAY: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default(shape=(2,)).to_j
 """A `uint8` array of one chunk of two values."""
 GZIP_DECLARATION = {"name": "gzip", "configuration": {"level": 5}}
 GZIP_WITH_AN_UNKNOWN_KEY = {"name": "gzip", "configuration": {"level": 5, "extra": 1}}
-"""A gzip that the core definition reads with a problem, and that a scope without a gzip accepts as written."""
+"""A gzip that the core definition reads with a problem, and that a context without a gzip accepts as written."""
 STATIC_GZIP = dataclasses.replace(GZIP_CODEC, size="static")
 """A second definition under the core gzip's name that reads the same configurations."""
 ZSTD_DECLARATION = {"name": "zstd", "configuration": {"level": 3}}
@@ -263,7 +263,7 @@ def _array(codec: object, context: ZarrV3Context) -> ZarrV3ArrayMetadata:
 def test_refines_orders_readings_by_information(
     model: ZarrV3ArrayMetadata, other: ZarrV3ArrayMetadata, expected: bool
 ) -> None:
-    """A model refines another when it reads the same where both read, and gains where the other left a name unclaimed, including in the declarations a codec holds. A loss, a conflict, or two unclaimed declarations written differently do not refine. Neither does a document that the refining scope reads with a problem: what it wrote is not what the refining model holds."""
+    """A model refines another when it reads the same where both read, and gains where the other left a name unclaimed, including in the declarations a codec holds. A loss, a conflict, or two unclaimed declarations written differently do not refine. Neither does a document that the refining context reads with a problem: what it wrote is not what the refining model holds."""
     assert model.refines(other) is expected
 
 
@@ -284,7 +284,7 @@ READINGS = [_array(document, context) for document in DOCUMENTS for context in C
 def test_refines_is_a_partial_order_whose_bottom_is_equality(
     a: ZarrV3ArrayMetadata, b: ZarrV3ArrayMetadata, c: ZarrV3ArrayMetadata
 ) -> None:
-    """Over readings of documents in several scopes and spellings, `refines` is reflexive and transitive. Two models that refine each other are equal, and equal models are refined by the same models."""
+    """Over readings of documents in several contexts and spellings, `refines` is reflexive and transitive. Two models that refine each other are equal, and equal models are refined by the same models."""
     assert a.refines(a)
     if a.refines(b) and b.refines(c):
         assert a.refines(c)
@@ -320,13 +320,13 @@ def test_refines_is_a_partial_order_whose_bottom_is_equality(
     ],
     ids=["agrees", "gain", "loss", "conflict", "unclaimed-both", "raw-bits"],
 )
-def test_disagreements_says_where_a_scope_reads_claims_otherwise(
+def test_disagreements_says_where_a_context_reads_claims_otherwise(
     context: ZarrV3Context,
     claims: dict[Any, Any],
     gains: tuple[Any, ...],
     conflicts: tuple[Conflict, ...],
 ) -> None:
-    """A scope agrees with claims that it reads the same way. It gains where it claims a name the claims left unclaimed. It conflicts where it reads a name with another definition or with none. Models compare a scope they are moved to with their claims this way."""
+    """A context agrees with claims that it reads the same way. It gains where it claims a name the claims left unclaimed. It conflicts where it reads a name with another definition or with none. Models compare a context they are moved to with their claims this way."""
     found = disagreements(context, claims)
     assert isinstance(found, Disagreements)
     assert (found.gains, found.conflicts) == (gains, conflicts)
@@ -350,16 +350,16 @@ def test_disagreements_says_where_a_scope_reads_claims_otherwise(
     ],
     ids=["subset", "disjoint", "alone", "same", "same-name-two-kinds"],
 )
-def test_union_is_the_least_scope_above_each(
+def test_union_is_the_least_context_above_each(
     contexts: tuple[ZarrV3Context, ...], united: ZarrV3Context
 ) -> None:
-    """The union of scopes, their join in the order `refines` defines, files every definition that any of them files, once. The same name in two kinds counts as two names."""
+    """The union of contexts, their join in the order `refines` defines, files every definition that any of them files, once. The same name in two kinds counts as two names."""
     first, *others = contexts
     assert first.union(*others) == united
 
 
 def test_error_union_refuses_one_name_filed_two_ways() -> None:
-    """Scopes that file different definitions under one name have no union. `union` raises a `ContextConflictError` that names the key and both definitions."""
+    """Contexts that file different definitions under one name have no union. `union` raises a `ContextConflictError` that names the key and both definitions."""
     with pytest.raises(ContextConflictError) as raised:
         CORE_CONTEXT.union(ZarrV3Context(codecs=[MY_GZIP]))
     (conflict,) = raised.value.conflicts
@@ -388,7 +388,7 @@ def test_a_kind_is_named_in_words(kind: type[Definition[Any]], said: str) -> Non
 
 
 def test_a_gain_is_judged_by_what_the_definition_reads_not_by_spelling() -> None:
-    """A model refines one whose scope left a name unclaimed when its own scope, reading the other document, reads this model. Two spellings of one configuration count as the same gain, so `refines` is transitive through `==`. A spelling that the definition reads as something else is not a gain."""
+    """A model refines one whose context left a name unclaimed when its own context, reading the other document, reads this model. Two spellings of one configuration count as the same gain, so `refines` is transitive through `==`. A spelling that the definition reads as something else is not a gain."""
     nothing = ZarrV3Context()
     separated = {"name": "default", "configuration": {"separator": "/"}}
     spelled_out = ZarrV3ArrayMetadata({**ARRAY, "chunk_key_encoding": separated})
@@ -418,7 +418,7 @@ OTHER_GZIP = BytesBytesCodecDefinition(name="gzip", configuration=EmptyConfigura
 """A second definition under the core gzip's name, which makes a union conflict."""
 
 
-def test_a_scope_conflict_error_pickles_and_copies_with_its_conflicts() -> None:
+def test_a_context_conflict_error_pickles_and_copies_with_its_conflicts() -> None:
     """`ContextConflictError` keeps its conflicts and message through pickling and copying, as `MetadataValidationError` does. So a conflict reported in another process reads the same here."""
     import copy
 
@@ -464,7 +464,7 @@ def test_a_conflict_names_the_declaration_as_the_document_writes_it_and_tells_th
 
 
 def test_each_slot_is_a_read_only_view_by_name() -> None:
-    """A v3 scope has one slot per kind, as `ZarrV3Context.kinds` lists them: the five extension points, and the extra fields of arrays and of groups. Each slot maps the name each definition is filed under to the definition, and cannot be changed in place."""
+    """A v3 context has one slot per kind, as `ZarrV3Context.kinds` lists them: the five extension points, and the extra fields of arrays and of groups. Each slot maps the name each definition is filed under to the definition, and cannot be changed in place."""
     assert dict(ZarrV3Context.kinds) == {
         "data_types": DataTypeDefinition,
         "chunk_grids": ChunkGridDefinition,
@@ -490,7 +490,7 @@ def test_error_a_slot_refuses_a_definition_of_another_kind() -> None:
 
 
 def test_error_a_slot_refuses_two_definitions_under_one_name() -> None:
-    """Two different definitions under one name in a slot raise `ContextConflictError` naming both, because the scope could not tell which one reads the name. `copy(update=...)` is the way to replace a definition."""
+    """Two different definitions under one name in a slot raise `ContextConflictError` naming both, because the context could not tell which one reads the name. `copy(update=...)` is the way to replace a definition."""
     with pytest.raises(ContextConflictError) as raised:
         ZarrV3Context(codecs=[GZIP_CODEC, OTHER_GZIP])
     (conflict,) = raised.value.conflicts

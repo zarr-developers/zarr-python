@@ -1,4 +1,4 @@
-"""The scope of each format: `ZarrV3Context` and `ZarrV2Context` are separate classes that implement the `Context` protocol, and behave alike."""
+"""The context of each format: `ZarrV3Context` and `ZarrV2Context` are separate classes that implement the `Context` protocol, and behave alike."""
 
 from __future__ import annotations
 
@@ -59,14 +59,14 @@ FORMATS = [
 
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
-def test_the_scope_of_each_format_behaves_alike(
-    cls: Any,  # noqa: ANN401 - either scope class
+def test_the_context_of_each_format_behaves_alike(
+    cls: Any,  # noqa: ANN401 - either context class
     core: Context,
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """Both scope classes implement `Context` in the same way: the format they read, `claimant`, `definitions_of`, a view per slot, `copy` replacing a slot, `union`, equality and hashing by what each slot files, a short repr, and pickling and copying. A declaration is read in either one with `resolve`."""
+    """Both context classes implement `Context` in the same way: the format they read, `claimant`, `definitions_of`, a view per slot, `copy` replacing a slot, `union`, equality and hashing by what each slot files, a short repr, and pickling and copying. A declaration is read in either one with `resolve`."""
     built = cls(codecs=[gzip])
     assert built.zarr_format == zarr_format
     assert built.claimant(kind, "gzip") is gzip
@@ -89,13 +89,13 @@ def test_the_scope_of_each_format_behaves_alike(
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
 def test_copy_replaces_each_slot_it_is_given_and_keeps_the_rest(
-    cls: Any,  # noqa: ANN401 - either scope class
-    core: Any,  # noqa: ANN401 - either core scope
+    cls: Any,  # noqa: ANN401 - either context class
+    core: Any,  # noqa: ANN401 - either core context
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """`copy(update=...)`, like pydantic's `model_copy`, returns the scope with each slot it is given replaced whole, and every other slot kept. A slot is given as definitions, or as a mapping from each definition's name to it, so a slot of a scope passes back in as it is, or changed by name. The scope it is called on is unchanged."""
+    """`copy(update=...)`, like pydantic's `model_copy`, returns the context with each slot it is given replaced whole, and every other slot kept. A slot is given as definitions, or as a mapping from each definition's name to it, so a slot of a context passes back in as it is, or changed by name. The context it is called on is unchanged."""
     only = core.copy(update={"codecs": [gzip]})
     assert dict(only.codecs) == {"gzip": gzip}
     assert only.data_types == core.data_types
@@ -111,14 +111,14 @@ def test_copy_replaces_each_slot_it_is_given_and_keeps_the_rest(
 
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
-def test_union_adds_definitions_and_keeps_every_one_the_scope_has(
-    cls: Any,  # noqa: ANN401 - either scope class
-    core: Any,  # noqa: ANN401 - either core scope
+def test_union_adds_definitions_and_keeps_every_one_the_context_has(
+    cls: Any,  # noqa: ANN401 - either context class
+    core: Any,  # noqa: ANN401 - either core context
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """Adding definitions to a scope is a `union` with a scope of them: every definition the scope has is kept, in every slot. A definition the scope already files under its name is no conflict."""
+    """Adding definitions to a context is a `union` with a context of them: every definition the context has is kept, in every slot. A definition the context already files under its name is no conflict."""
     added = dataclasses.replace(gzip, name="acme.gzip")
     extended = core.union(cls(codecs=[added, gzip]))
     assert dict(extended.codecs) == {**core.codecs, "acme.gzip": added}
@@ -128,13 +128,13 @@ def test_union_adds_definitions_and_keeps_every_one_the_scope_has(
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
 def test_error_a_slot_given_as_a_mapping_files_each_definition_under_its_name(
-    cls: Any,  # noqa: ANN401 - either scope class
-    core: Any,  # noqa: ANN401 - either core scope
+    cls: Any,  # noqa: ANN401 - either context class
+    core: Any,  # noqa: ANN401 - either core context
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """A slot given as a mapping keys each definition by its own name, the name the scope files it under. Another key raises `TypeError` naming both, in the constructor and in `copy`, rather than filing the definition under a name it does not read, or ignoring a misspelled key."""
+    """A slot given as a mapping keys each definition by its own name, the name the context files it under. Another key raises `TypeError` naming both, in the constructor and in `copy`, rather than filing the definition under a name it does not read, or ignoring a misspelled key."""
     with pytest.raises(
         TypeError, match="codecs files each definition under its name, got 'gzip' under 'zstd'"
     ):
@@ -144,14 +144,14 @@ def test_error_a_slot_given_as_a_mapping_files_each_definition_under_its_name(
 
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
-def test_error_a_scope_has_only_the_slots_it_declares(
-    cls: Any,  # noqa: ANN401 - either scope class
-    core: Any,  # noqa: ANN401 - either core scope
+def test_error_a_context_has_only_the_slots_it_declares(
+    cls: Any,  # noqa: ANN401 - either context class
+    core: Any,  # noqa: ANN401 - either core context
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """A slot the scope does not declare raises `TypeError` naming it, in the constructor and in `copy`, as a type checker reports it."""
+    """A slot the context does not declare raises `TypeError` naming it, in the constructor and in `copy`, as a type checker reports it."""
     with pytest.raises(TypeError, match=f"a v{zarr_format} context has no slot 'codec'"):
         cls(codec=[gzip])
     with pytest.raises(TypeError, match=f"a v{zarr_format} context has no slot 'codec'"):
@@ -160,13 +160,13 @@ def test_error_a_scope_has_only_the_slots_it_declares(
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
 def test_error_union_refuses_one_name_filed_two_ways(
-    cls: Any,  # noqa: ANN401 - either scope class
+    cls: Any,  # noqa: ANN401 - either context class
     core: Context,
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """Scopes of either format that file different definitions under one name in a slot have no union: `union` raises `ContextConflictError` naming the kind and name. The two definitions read the same TypedDict, so the message says they differ rather than showing two identical descriptions."""
+    """Contexts of either format that file different definitions under one name in a slot have no union: `union` raises `ContextConflictError` naming the kind and name. The two definitions read the same TypedDict, so the message says they differ rather than showing two identical descriptions."""
     with pytest.raises(ContextConflictError) as raised:
         cls(codecs=[gzip]).union(cls(codecs=[_other(gzip)]))
     (conflict,) = raised.value.conflicts
@@ -176,27 +176,27 @@ def test_error_union_refuses_one_name_filed_two_ways(
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
 def test_error_a_slot_refuses_a_definition_of_the_other_format(
-    cls: Any,  # noqa: ANN401 - either scope class
+    cls: Any,  # noqa: ANN401 - either context class
     core: Context,
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """A scope's `codecs` slot holds its own format's codecs only: the other format's gzip raises `TypeError`."""
+    """A context's `codecs` slot holds its own format's codecs only: the other format's gzip raises `TypeError`."""
     other = GZIP_CODEC_V2 if zarr_format == 3 else GZIP_CODEC
     with pytest.raises(TypeError, match="codecs holds"):
         cls(codecs=[other])
 
 
 @pytest.mark.parametrize(("cls", "core", "kind", "gzip", "zarr_format"), FORMATS)
-def test_error_a_scope_refuses_a_kind_of_the_other_format(
-    cls: Any,  # noqa: ANN401 - either scope class
-    core: Any,  # noqa: ANN401 - either core scope
+def test_error_a_context_refuses_a_kind_of_the_other_format(
+    cls: Any,  # noqa: ANN401 - either context class
+    core: Any,  # noqa: ANN401 - either core context
     kind: Any,  # noqa: ANN401 - either codec kind
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """A scope holds the kinds of its own format only, so asking it for the definitions of the other format's codec kind, or for the one that claims a name, raises `TypeError` rather than answering that there are none."""
+    """A context holds the kinds of its own format only, so asking it for the definitions of the other format's codec kind, or for the one that claims a name, raises `TypeError` rather than answering that there are none."""
     other = ZarrV2CodecDefinition if zarr_format == 3 else CodecDefinition
     with pytest.raises(TypeError, match="kinds of its format"):
         core.definitions_of(other)
@@ -207,8 +207,8 @@ def test_error_a_scope_refuses_a_kind_of_the_other_format(
         core.claimant(other_data_type, "r*")
 
 
-class _LooksLikeAScope:
-    """A value with the `Context` protocol's members that is not one of this package's scope classes."""
+class _LooksLikeAContext:
+    """A value with the `Context` protocol's members that is not one of this package's context classes."""
 
     zarr_format = 3
 
@@ -216,7 +216,7 @@ class _LooksLikeAScope:
         return None
 
 
-class _BrokenScope:
+class _BrokenContext:
     """A value whose `zarr_format` raises."""
 
     @property
@@ -234,11 +234,11 @@ class _BooleanFormat:
     ("given", "named"),
     [
         ("nope", "got 'nope'"),
-        (_LooksLikeAScope(), "got a _LooksLikeAScope, a v3 context"),
-        (_BrokenScope(), "got <"),
+        (_LooksLikeAContext(), "got a _LooksLikeAContext, a v3 context"),
+        (_BrokenContext(), "got <"),
         (_BooleanFormat(), "got <"),
     ],
-    ids=["not-a-scope", "a-look-alike", "a-broken-format", "a-boolean-format"],
+    ids=["not-a-context", "a-look-alike", "a-broken-format", "a-boolean-format"],
 )
 @pytest.mark.parametrize(
     ("read", "document", "cls"),
@@ -248,14 +248,14 @@ class _BooleanFormat:
     ],
     ids=["v3", "v2"],
 )
-def test_error_a_reader_refuses_what_is_not_a_scope_of_its_format(
+def test_error_a_reader_refuses_what_is_not_a_context_of_its_format(
     read: Callable[..., object],
     document: object,
     cls: str,
     given: object,
     named: str,
 ) -> None:
-    """A reader of either format takes a scope of its format's class. Anything else raises `TypeError` naming the class the reader takes and what it was given, rather than failing inside the read or contradicting itself."""
+    """A reader of either format takes a context of its format's class. Anything else raises `TypeError` naming the class the reader takes and what it was given, rather than failing inside the read or contradicting itself."""
     with pytest.raises(TypeError, match=f"a {cls}, {named}"):
         read(document, context=given)
 
@@ -268,14 +268,14 @@ def test_error_a_reader_refuses_what_is_not_a_scope_of_its_format(
         (CORE_V2_CONTEXT, "nope", 2),
         (CORE_V2_CONTEXT, CORE_CONTEXT, 2),
     ],
-    ids=["v3-not-a-scope", "v3-a-v2-scope", "v2-not-a-scope", "v2-a-v3-scope"],
+    ids=["v3-not-a-context", "v3-a-v2-context", "v2-not-a-context", "v2-a-v3-context"],
 )
-def test_error_union_refuses_what_is_not_a_scope_of_its_format(
-    core: Any,  # noqa: ANN401 - either core scope
+def test_error_union_refuses_what_is_not_a_context_of_its_format(
+    core: Any,  # noqa: ANN401 - either core context
     given: object,
     zarr_format: int,
 ) -> None:
-    """A scope's `union` takes scopes of its own format only. A scope of the other format, or a value that is not a scope, raises `TypeError` naming what was given, for a v3 and a v2 context."""
+    """A context's `union` takes contexts of its own format only. A context of the other format, or a value that is not a context, raises `TypeError` naming what was given, for a v3 and a v2 context."""
     with pytest.raises(
         TypeError,
         match=f"a union of v{zarr_format} contexts takes v{zarr_format} contexts, got",
@@ -284,14 +284,14 @@ def test_error_union_refuses_what_is_not_a_scope_of_its_format(
 
 
 @pytest.mark.parametrize("cls", [ZarrV3Context, ZarrV2Context], ids=["v3", "v2"])
-def test_each_declared_slot_has_a_view(cls: Any) -> None:  # noqa: ANN401 - either scope class
-    """Each scope class reads its slots from its `...Slots` TypedDict, so the slots are declared once. The slots hold every kind of the format, as its own check of a kind knows them. Each slot has a view of the same name, which is the slot that holds its kind: a type checker cannot match a view's name to a declared slot, so this test does."""
+def test_each_declared_slot_has_a_view(cls: Any) -> None:  # noqa: ANN401 - either context class
+    """Each context class reads its slots from its `...Slots` TypedDict, so the slots are declared once. The slots hold every kind of the format, as its own check of a kind knows them. Each slot has a view of the same name, which is the slot that holds its kind: a type checker cannot match a view's name to a declared slot, so this test does."""
     slots_type = ZarrV3ContextSlots if cls is ZarrV3Context else ZarrV2ContextSlots
     assert list(cls.kinds) == list(slots_type.__annotations__)
     assert set(cls.kinds.values()) == (V3_KINDS if cls is ZarrV3Context else V2_KINDS)
-    scope: Any = CORE_CONTEXT if cls is ZarrV3Context else CORE_V2_CONTEXT
+    context: Any = CORE_CONTEXT if cls is ZarrV3Context else CORE_V2_CONTEXT
     for slot, kind in cls.kinds.items():
-        assert getattr(scope, slot) == scope.definitions_of(kind)
+        assert getattr(context, slot) == context.definitions_of(kind)
 
 
 @pytest.mark.parametrize(
@@ -308,7 +308,7 @@ def test_each_declared_slot_has_a_view(cls: Any) -> None:  # noqa: ANN401 - eith
 def test_error_a_slot_is_declared_as_definitions_of_a_kind_or_a_mapping_of_them(
     annotation: object,
 ) -> None:
-    """`slot_kinds` reads a slot's kind from its annotation, `Iterable[K] | Mapping[str, K]`, with one kind `K` in both. Any other annotation raises `TypeError` when the scope class is defined, so a wrong declaration cannot pass unnoticed."""
+    """`slot_kinds` reads a slot's kind from its annotation, `Iterable[K] | Mapping[str, K]`, with one kind `K` in both. Any other annotation raises `TypeError` when the context class is defined, so a wrong declaration cannot pass unnoticed."""
     wrong = type("Wrong", (), {"__annotations__": {"codecs": annotation}})
     with pytest.raises(
         TypeError,
@@ -318,7 +318,7 @@ def test_error_a_slot_is_declared_as_definitions_of_a_kind_or_a_mapping_of_them(
 
 
 def test_error_a_slot_holds_a_kind_of_its_format() -> None:
-    """`slot_kinds` checks each slot's kind with the format's own check, so a v3 context that declared a slot of v2 codecs raises `TypeError` when the scope class is defined."""
+    """`slot_kinds` checks each slot's kind with the format's own check, so a v3 context that declared a slot of v2 codecs raises `TypeError` when the context class is defined."""
 
     class Mixed(TypedDict, total=False):
         codecs: Iterable[ZarrV2CodecDefinition[Any]] | Mapping[str, ZarrV2CodecDefinition[Any]]

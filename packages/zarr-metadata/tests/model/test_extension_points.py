@@ -2,9 +2,9 @@
 
 The model checks a document's structure itself. The configuration of a
 codec, data type, chunk grid or chunk key encoding is checked by its
-definition. The definition is found in a scope (`CORE_AND_EXTENSIONS_CONTEXT`
+definition. The definition is found in a context (`CORE_AND_EXTENSIONS_CONTEXT`
 unless a caller passes another), and problems are reported at the declaration's
-location in the document. A name that no definition in the scope claims
+location in the document. A name that no definition in the context claims
 is not checked.
 """
 
@@ -52,7 +52,7 @@ LENIENT_GZIP = BytesBytesCodecDefinition(
     configuration=LenientGzipConfiguration,
     size="dynamic",
 )
-"""A reader's own gzip definition, which accepts any level. A scope can be extended, and an extension can replace a definition."""
+"""A reader's own gzip definition, which accepts any level. A context can be extended, and an extension can replace a definition."""
 
 BAD_GZIP_ARRAY = _document(codecs=[BYTES, {"name": "gzip", "configuration": {"level": 99}}])
 """An array whose gzip level the core `gzip` definition refuses and `LENIENT_GZIP` accepts."""
@@ -84,17 +84,17 @@ BAD_GZIP_ARRAY = _document(codecs=[BYTES, {"name": "gzip", "configuration": {"le
         "default",
         "a-codec-its-definition-allows",
         "a-name-nothing-claims",
-        "an-extension-outside-the-scope",
+        "an-extension-outside-the-context",
         "a-reader-s-own-definition",
         "a-zero-length-array",
     ],
 )
-def test_a_document_reads_through_the_definitions_in_its_scope(
+def test_a_document_reads_through_the_definitions_in_its_context(
     document: dict[str, Any], context: ZarrV3Context
 ) -> None:
-    # Definitions in the scope check their declarations. Declarations with no definition
-    # in the scope are left to the reader. The model reads in the same scope
-    # as the reader, and its output reads back in that scope as the same
+    # Definitions in the context check their declarations. Declarations with no definition
+    # in the context are left to the reader. The model reads in the same context
+    # as the reader, and its output reads back in that context as the same
     # model.
     reading = read_array_metadata_v3(document, context=context)
     assert reading.problems == ()
@@ -171,8 +171,8 @@ def test_error_an_array_in_consolidated_metadata() -> None:
     ] == [(("metadata", "a", "codecs", 1, "configuration", "level"), "invalid_value")]
 
 
-def test_an_array_in_consolidated_metadata_reads_in_the_scope_it_is_read_in() -> None:
-    """An array listed in consolidated metadata is read in the scope the member is read in: a lenient `gzip` accepts the level the core `gzip` refuses, and the model round-trips in that scope."""
+def test_an_array_in_consolidated_metadata_reads_in_the_context_it_is_read_in() -> None:
+    """An array listed in consolidated metadata is read in the context the member is read in: a lenient `gzip` accepts the level the core `gzip` refuses, and the model round-trips in that context."""
     member = {"kind": "inline", "must_understand": False, "metadata": {"a": BAD_GZIP_ARRAY}}
     lenient = CORE_CONTEXT.copy(update={"codecs": {**CORE_CONTEXT.codecs, "gzip": LENIENT_GZIP}})
     reading = read_consolidated_metadata_v3(member, context=lenient)

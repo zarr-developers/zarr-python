@@ -100,7 +100,7 @@ if TYPE_CHECKING:
     from zarr_metadata._common import JSONValue
     from zarr_metadata.v3._definition import Lengths
 
-_IN_SCOPE = frozenset(
+_AT_EXTENSION_POINTS = frozenset(
     (
         *ZARR_PYTHON_CONTEXT.data_types.values(),
         *ZARR_PYTHON_CONTEXT.chunk_grids.values(),
@@ -138,8 +138,8 @@ def _read(definition: Definition[Any], declaration: object) -> Any:  # noqa: ANN
 
 
 def test_every_definition_has_a_strategy() -> None:
-    """Each definition in scope has a strategy, and none is out of scope."""
-    assert frozenset(DEFAULT_STRATEGIES) == _IN_SCOPE
+    """Each definition that `ZARR_PYTHON_CONTEXT` holds at the spec's extension points has a strategy, and no other definition has one."""
+    assert frozenset(DEFAULT_STRATEGIES) == _AT_EXTENSION_POINTS
 
 
 @pytest.mark.parametrize("spellings", get_args(Spellings))
@@ -348,7 +348,7 @@ def test_a_cast_from_a_data_type_without_a_strategy_draws_numbers() -> None:
 
 @st.composite
 def _partly_known_chunks(draw: st.DrawFn) -> Chunk:
-    """A chunk some of which nothing says: its lengths along an axis or at all, or its data type, read by nothing in scope."""
+    """A chunk some of which nothing says: its lengths along an axis or at all, or its data type, read by nothing in the context."""
     chunk = draw(_chunks())
     lengths = draw(
         st.sampled_from(
@@ -364,7 +364,7 @@ def _partly_known_chunks(draw: st.DrawFn) -> Chunk:
 
 
 _UNREAD_DATA_TYPE = resolve({"name": "an.unread.type"}, DataTypeDefinition, ZARR_PYTHON_CONTEXT)[0]
-"""A data type field that nothing in scope claims: a chunk of it says nothing of its values."""
+"""A data type field that nothing in the context claims: a chunk of it says nothing of its values."""
 
 
 @given(data=st.data(), chunk=_chunks() | _partly_known_chunks())
@@ -588,7 +588,7 @@ def test_scale_offset_takes_a_data_type_the_package_does_not_define(data: st.Dat
     assert list(SCALE_OFFSET_CODEC.chunk_rules(configuration, {}, chunk)) == []
 
 
-def test_a_definition_no_v3_scope_holds_is_a_type_error() -> None:
+def test_a_definition_no_v3_context_holds_is_a_type_error() -> None:
     zlib = CORE_V2_CONTEXT.codecs["zlib"]
     with pytest.raises(TypeError, match="which no slot of a Zarr v3 context holds"):
         declarations(zlib, st.just({}))
@@ -992,9 +992,9 @@ _WITH_PLAIN_GZIP = DEFAULT_STRATEGIES | {
 def test_a_definition_named_as_a_default_is_read_as_itself(
     declaration: ZarrV3DeclarationJSON,
 ) -> None:
-    """It claims its name in the scope its draw is read in, though the strategies hold another, whose rules refuse an empty configuration."""
-    scope = context_with(_PLAIN_GZIP, DEFAULT_STRATEGIES)
-    read, problems = resolve(declaration, CodecDefinition, scope)
+    """It claims its name in the context its draw is read in, though the strategies hold another, whose rules refuse an empty configuration."""
+    context = context_with(_PLAIN_GZIP, DEFAULT_STRATEGIES)
+    read, problems = resolve(declaration, CodecDefinition, context)
     assert problems == ()
     assert isinstance(read, AcceptedDeclaration)
     assert read.definition is _PLAIN_GZIP

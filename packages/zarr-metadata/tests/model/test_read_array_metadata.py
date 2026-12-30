@@ -1,8 +1,8 @@
-"""Tests for reading a v3 array document: each declaration as a scope read it, and its codecs as a pipeline.
+"""Tests for reading a v3 array document: each declaration as a context read it, and its codecs as a pipeline.
 
 `read_array_metadata_v3` returns everything that one read of a document
 finds: each declaration with its location, the kind it was read as, and the
-scope's result for it; the chunk the codecs receive; each codec with the
+context's result for it; the chunk the codecs receive; each codec with the
 chunk it receives; every problem; and the document's model when there are
 no problems.
 """
@@ -100,7 +100,7 @@ def _shard(chunk_shape: list[int], codecs: list[object] | None = None, **more: o
             [(frozenset({4}), frozenset({6})), (frozenset({6}), frozenset({4}))],
         ),
         # The declarations a shard holds come after it, at their locations in its
-        # configuration. In the core spec's scope, an extension inside the
+        # configuration. In the core spec's context, an extension inside the
         # shard is unclaimed at its location.
         (
             _document(
@@ -157,7 +157,7 @@ def _shard(chunk_shape: list[int], codecs: list[object] | None = None, **more: o
             [(frozenset({8}), frozenset({8}))],
         ),
         # A struct's field types are read as data types, whether or not a
-        # definition in the scope claims them.
+        # definition in the context claims them.
         (
             _document(
                 data_type={
@@ -226,7 +226,7 @@ def _shard(chunk_shape: list[int], codecs: list[object] | None = None, **more: o
     ids=[
         "default",
         "transposed",
-        "a-shard-holding-an-extension-in-the-core-scope",
+        "a-shard-holding-an-extension-in-the-core-context",
         "a-shard-within-a-shard",
         "a-shard-its-check-refuses",
         "a-struct-s-field-types",
@@ -247,7 +247,7 @@ def test_a_document_reads_as_each_declaration_where_it_sits_and_its_codecs_as_a_
         (loc, declaration.read_as, type(declaration)) for loc, declaration in reading.declarations()
     ] == declarations
     # The first codec receives chunks of the array's data type, as the
-    # scope read it.
+    # context read it.
     first = reading.pipeline[0].incoming
     assert first is not None
     assert first.data_type is reading.data_type

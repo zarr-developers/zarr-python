@@ -103,11 +103,7 @@ def test_public_docstrings_use_markdown_code_spans() -> None:
 
 
 def test_public_docstrings_say_context_not_scope() -> None:
-    """The prose of every public docstring calls a `Context` a context.
-
-    An identifier that holds the old word, such as `ContextConflictError`, is
-    written in backticks and is not prose.
-    """
+    """The prose of every public docstring calls a `Context` a context."""
     offenders = [
         path
         for path, obj in PUBLIC_OBJECTS.items()
