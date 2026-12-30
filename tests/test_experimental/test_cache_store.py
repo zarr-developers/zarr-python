@@ -280,6 +280,24 @@ class TestCacheStore:
         assert not await cached._cache.exists("a")
         assert cached.cache_info()["current_size"] == 0
 
+    @pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 10)])
+    async def test_missing_source_key_releases_size_budget(
+        self, byte_range: RangeByteRequest | None
+    ) -> None:
+        source = MemoryStore()
+        # A zero max age makes every read go to the source store.
+        cached = CacheStore(source, cache_store=MemoryStore(), max_size=100, max_age_seconds=0)
+        proto = default_buffer_prototype()
+        await source.set("a", CPUBuffer.from_bytes(b"x" * 60))
+        value = await cached.get("a", proto, byte_range)
+        assert value is not None
+        assert cached.cache_info()["current_size"] == len(value)
+
+        # The key disappears from the source store behind the cache's back.
+        await source.delete("a")
+        assert await cached.get("a", proto, byte_range) is None
+        assert cached.cache_info()["current_size"] == 0
+
     async def test_delete_dir_empty_invalidates_both_caches(self) -> None:
         source = MemoryStore()
         cached = CacheStore(source, cache_store=MemoryStore())
