@@ -318,7 +318,7 @@ class Structured(ZDType[np.dtypes.VoidDType[int], np.void], HasItemSize):
             # Repack once, at the top level, before resolving the fields. Nested fields then
             # reach the registry already packed, so a padded nested field warns exactly once,
             # here, rather than once per level of nesting.
-            packed = cast("np.dtype[np.void]", repack_fields(dtype, recurse=True))
+            packed = repack_fields(dtype, recurse=True)
             if packed != dtype:
                 warnings.warn(
                     "The structured dtype is converted to a packed field layout. "

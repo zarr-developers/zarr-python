@@ -1,4 +1,3 @@
-# mypy: ignore-errors
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
@@ -48,7 +47,9 @@ class NDBufferUsingTestNDArrayLike(cpu.NDBuffer):
         fill_value: Any | None = None,
     ) -> Self:
         """Overwrite `NDBuffer.create` to create a TestNDArrayLike instance"""
-        ret = cls(TestNDArrayLike(shape=shape, dtype=dtype, order=order))
+        # numpy annotates methods such as `astype` as returning `ndarray`, not the subclass,
+        # so mypy does not accept an `ndarray` subclass as an `NDArrayLike`.
+        ret = cls(TestNDArrayLike(shape=tuple(shape), dtype=dtype, order=order))  # type: ignore[arg-type]
         if fill_value is not None:
             ret.fill(fill_value)
         return ret
@@ -84,13 +85,13 @@ class StoreExpectingTestBuffer(MemoryStore):
     async def get(
         self,
         key: str,
-        prototype: BufferPrototype,
-        byte_range: tuple[int, int | None] | None = None,
+        prototype: BufferPrototype | None = None,
+        byte_range: ByteRequest | None = None,
     ) -> Buffer | None:
-        if "json" not in key:
+        if "json" not in key and prototype is not None:
             assert prototype.buffer is TestBuffer
         ret = await super().get(key=key, prototype=prototype, byte_range=byte_range)
-        if ret is not None:
+        if ret is not None and prototype is not None:
             assert isinstance(ret, prototype.buffer)
         return ret
 
