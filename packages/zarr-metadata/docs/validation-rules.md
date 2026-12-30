@@ -50,12 +50,12 @@ The [Context](context.md) page shows this with an example.
 Some checks relate one part of a document to another. In a v3 document:
 
 - The
+  [chunk grid](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#chunk-grids)
+  is checked against the shape. The grid's definition does this check.
+- The
   [fill value](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#fill-value)
   is checked against the data type the document names. The data type's
   definition does this check.
-- The
-  [chunk grid](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#chunk-grids)
-  is checked against the shape. The grid's definition does this check.
 - The codecs are checked as a
   [pipeline](https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst#L931-L1024).
   In order, each codec's definition checks the codec against the chunk it
@@ -73,8 +73,13 @@ In a v2 document:
   is checked against the `dtype` the document names. The dtype's
   definition does this check.
 
-These checks compare one member with another. In both formats, they run
-only on a document in which:
+An array or group document is read in two steps, in v2 and in v3. First
+each member is checked against the type the document's TypedDict gives
+it. Then the members are read. The context reads each member that holds
+a declaration. After that, each member that depends on another member is
+checked against that member, with the checks listed above.
+
+The checks between members run only on a document in which:
 
 - Each key is a string.
 - Each member the document's TypedDict requires is present.
@@ -82,12 +87,12 @@ only on a document in which:
   A v2 array document is read with its attributes under `attributes`, so
   `attributes` is one of these members. A `.zattrs` that is not an object
   of JSON values stops the checks on its `.zarray`.
-- Each member that holds a declaration holds one. Every value in the
-  declaration has a JSON type and is nested no deeper than the limit
-  below.
+- Where the TypedDict asks for a declaration, the member holds a
+  declaration. Every value in the declaration has a JSON type and is
+  nested no deeper than the limit below.
     - In v3, a data type, chunk grid, chunk key encoding, codec or
-      storage transformer is a name, or an object with a `name`. If the
-      object writes a `configuration`, that is an object too.
+      storage transformer is a string, or an object with a string `name`.
+      If the object writes a `configuration`, that is an object too.
     - In v2, a `dtype` is a string other than `struct`, or an array. A
       `compressor` or an entry of `filters` is an object with a string
       `id`.
@@ -97,7 +102,7 @@ and each declaration on its own. It does not compare them. The codecs of
 a v3 document are not read as a pipeline, and their order is not checked.
 Fixing those problems can then show a problem between two members.
 
-Any other problem inside a declaration does not stop these checks. Four
+A problem inside a declaration does not stop these checks. Four
 examples:
 
 - a `level` out of range,
@@ -108,6 +113,32 @@ examples:
 A problem in a member the TypedDict does not declare does not stop them
 either. The declaration is compared as the context read it. A declaration
 the context refused says nothing about the members it is compared with.
+
+The problems of a document come in one order. Neither spec gives an
+order for the problems of a document, so this order is a choice of the
+package. The order in which the document writes its keys decides only
+the order of the problems at keys the TypedDict does not declare.
+
+1. A key that is not a string. In a document that takes no other members
+   (a v2 group), also each key the TypedDict does not declare. The
+   problems of this step come in the order the document writes the keys.
+2. The type of each member, in the order the TypedDict declares the
+   members. A missing member is reported in its place. Where a member
+   holds a declaration or a list of declarations, this step checks the
+   member up to the declaration: that a list of declarations is a list
+   or, in v2, `null`, and that a v2 `compressor` is an object or `null`.
+3. In a document that takes other members (an array, a v3 group), each
+   member the TypedDict does not declare, in the order the document
+   writes them.
+4. The declarations each member holds, in the order the TypedDict
+   declares the members. These problems include a value that should be a
+   declaration and is not one: a `data_type`, a `dtype` or an entry of
+   `codecs` that is a number, or a `compressor` with no `id`.
+5. Each check between members, in the order the list above gives the
+   checks of the format.
+
+A v2 node that is read from its files has one problem that comes before
+these: an `attributes` key inside `.zarray` or `.zgroup`.
 
 The readers do no arithmetic on element values. For example, they do not
 check whether a fill value survives a `cast_value` round trip.
@@ -196,8 +227,15 @@ are the package's own choice. Each rule below says which.
 **A reader walks at most 256 levels of nesting.**
 
 - This limit is the package's own choice. Neither spec limits nesting.
-- A value nested deeper is an `invalid_value` problem at the first level
-  past the limit, wherever it is.
+- A value nested deeper is an `invalid_value` problem at the first
+  level past the limit.
+- A value that has the wrong type nearer the root is reported for its
+  type. A list inside a `shape`, or a list where a v3 declaration
+  belongs, is an `invalid_type` problem at the member or its element.
+  The depth of the list does not change that problem.
+- A v2 `dtype`, a v2 `compressor` object and each entry of v2 `filters`
+  are checked as JSON before anything else, so nesting inside one is
+  always the `invalid_value`.
 - Measured on Python 3.11 and 3.14, reading a document at the limit uses
   up to two stack frames per level, about 515 in all. `copy.deepcopy` of
   a model uses up to three per level on Python 3.11, about 770 in all,

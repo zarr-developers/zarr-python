@@ -173,6 +173,10 @@ def test_error_typed_document_holds_no_v2_array_when_a_member_has_not_its_type(
         ({**GROUP, "attributes": [1]}, [(("attributes",), "invalid_type")]),
         ({**GROUP, "attributes": {1: 2}}, [(("attributes",), "invalid_type")]),
         ({**GROUP, "shape": [4]}, [(("shape",), "unknown_key")]),
+        (
+            {**GROUP, "shape": b"x"},
+            [(("shape",), "unknown_key"), (("shape",), "invalid_type")],
+        ),
         ({**GROUP, 1: 2}, [((), "invalid_type")]),
     ],
     ids=[
@@ -181,6 +185,7 @@ def test_error_typed_document_holds_no_v2_array_when_a_member_has_not_its_type(
         "attributes-that-are-an-array",
         "an-attribute-key-that-is-not-a-string",
         "a-member-the-spec-forbids",
+        "a-member-the-spec-forbids-that-is-not-json",
         "a-key-that-is-not-a-string",
     ],
 )
@@ -233,18 +238,30 @@ def test_error_typed_document_holds_no_v2_array_when_a_declaration_is_not_one(
     assert reading.problems[0].loc[0] == key
 
 
+TWO_CHUNKS = (("chunks",), "invalid_value")
+"""The problem of two chunk lengths over `_array()`'s one dimension."""
+NOT_OF_THE_DTYPE = (("fill_value",), "invalid_value")
+"""The problem of a fill value of 300 for `_array()`'s dtype."""
+
+
 @pytest.mark.parametrize(
-    ("member", "own"),
+    ("member", "expected"),
     [
-        ({}, []),
-        ({"compressor": ZLIB_99}, [(("compressor", "level"), "invalid_value")]),
-        ({"filters": [{"id": "delta"}]}, [(("filters", 0, "dtype"), "missing_key")]),
+        ({}, [TWO_CHUNKS, NOT_OF_THE_DTYPE]),
+        (
+            {"compressor": ZLIB_99},
+            [(("compressor", "level"), "invalid_value"), TWO_CHUNKS, NOT_OF_THE_DTYPE],
+        ),
+        (
+            {"filters": [{"id": "delta"}]},
+            [(("filters", 0, "dtype"), "missing_key"), TWO_CHUNKS, NOT_OF_THE_DTYPE],
+        ),
         (
             {"compressor": {"id": "zlib", "level": 1, "x": 1}},
-            [(("compressor", "x"), "unknown_key")],
+            [(("compressor", "x"), "unknown_key"), TWO_CHUNKS, NOT_OF_THE_DTYPE],
         ),
-        ({"extra": b"x"}, [(("extra",), "invalid_type")]),
-        ({"compressor": {"id": "acme"}}, []),
+        ({"extra": b"x"}, [(("extra",), "invalid_type"), TWO_CHUNKS, NOT_OF_THE_DTYPE]),
+        ({"compressor": {"id": "acme"}}, [TWO_CHUNKS, NOT_OF_THE_DTYPE]),
     ],
     ids=[
         "alone",
@@ -255,16 +272,12 @@ def test_error_typed_document_holds_no_v2_array_when_a_declaration_is_not_one(
         "a-compressor-nothing-claims",
     ],
 )
-def test_error_members_are_compared_in_a_typed_v2_document(
-    member: dict[str, object], own: list[tuple[Loc, str]]
+def test_error_a_v2_codec_with_a_problem_does_not_stop_the_checks(
+    member: dict[str, object], expected: list[tuple[Loc, str]]
 ) -> None:
-    """In a v2 document in which each member is present and has its type, the reader compares the members: here it finds two chunk lengths for an array of one dimension, and then a fill value that the dtype does not hold. A problem inside a codec, or in a member the spec does not define, is reported first and does not stop that."""
+    """In a v2 document in which each member is present and has its type, the reader checks each member against the members it depends on: here it finds two chunk lengths for an array of one dimension, and a fill value that the dtype does not hold. A problem inside a codec does not stop that. The problem of the codec comes before the problems the checks find, after any in a member the spec does not define."""
     reading = read_array_metadata_v2(_array(chunks=[2, 2], fill_value=300, **member))
-    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
-        *own,
-        (("chunks",), "invalid_value"),
-        (("fill_value",), "invalid_value"),
-    ]
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
 
 
 def test_a_fill_value_is_not_checked_against_a_dtype_nothing_claims() -> None:
@@ -276,7 +289,7 @@ def test_a_fill_value_is_not_checked_against_a_dtype_nothing_claims() -> None:
 
 
 def test_error_a_fill_value_is_not_checked_against_a_dtype_the_context_refuses() -> None:
-    """A dtype that the context refuses says nothing about the fill value, so the comparison finds nothing. The document is typed, and the dtype's own problem is the only one."""
+    """A dtype that the context refuses says nothing about the fill value, so the comparison finds nothing. The dtype's own problem is the only one."""
     refused = read_array_metadata_v2(_array(dtype="<f3", fill_value="anything"))
     assert [(problem.loc, problem.kind) for problem in refused.problems] == [
         (("dtype",), "invalid_value")
@@ -284,34 +297,69 @@ def test_error_a_fill_value_is_not_checked_against_a_dtype_the_context_refuses()
     assert isinstance(refused.dtype, RefusedDeclaration)
 
 
+def test_error_a_v2_dtype_with_a_problem_the_context_reads_does_not_stop_the_fill_value_check() -> (
+    None
+):
+    """A dtype with a problem is still read by the context, and the fill value is still checked against it. Here the problem is a record with a field of a size no float has. Both problems are reported."""
+    reading = read_array_metadata_v2(_array(dtype=[["a", "<f3"]], fill_value=300))
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
+        (("dtype", 0, 1), "invalid_value"),
+        (("fill_value",), "invalid_type"),
+    ]
+    assert isinstance(reading.dtype, AcceptedDeclaration)
+
+
 @pytest.mark.parametrize(
     ("doc", "expected"),
     [
-        # Each of these documents has a second problem that only comparing
-        # two members finds: a fill value the dtype does not hold, or two
-        # chunk lengths for one dimension.
+        # In each of these documents a member is missing, has not its type
+        # or is not a declaration. Each also has a problem between two
+        # other members, which is not reported until the first is fixed.
         (_array(shape="x", fill_value=300), [(("shape",), "invalid_type")]),
-        (_array(shape=[-1], fill_value="high"), [(("shape", 0), "invalid_value")]),
         (_array(order="Q", chunks=[2, 2]), [(("order",), "invalid_value")]),
         ({**_without("order"), "fill_value": 300}, [(("order",), "missing_key")]),
-        ({**_without("compressor"), "chunks": [2, 2]}, [(("compressor",), "missing_key")]),
-        (_array(zarr_format=3, fill_value=300), [(("zarr_format",), "invalid_value")]),
+        (
+            {**_without("compressor"), "chunks": [2, 2]},
+            [(("compressor",), "missing_key")],
+        ),
+        (
+            _array(zarr_format=3, fill_value=300),
+            [(("zarr_format",), "invalid_value")],
+        ),
+        # The attributes come from `.zattrs`: a problem there does not hide
+        # one in `.zarray`.
         (_array(attributes=5, chunks=[2, 2]), [(("attributes",), "invalid_type")]),
         (_array(filters=5, fill_value=300), [(("filters",), "invalid_type")]),
         # A member that holds something that is not a declaration.
-        (_array(compressor={"level": 1}, fill_value=300), [(("compressor", "id"), "missing_key")]),
+        (
+            _array(compressor={"level": 1}, fill_value=300),
+            [(("compressor", "id"), "missing_key")],
+        ),
         (_array(filters=[5], chunks=[2, 2]), [(("filters", 0), "invalid_type")]),
         (_array(dtype=5, chunks=[2, 2]), [(("dtype",), "invalid_type")]),
-        # A declaration's own problem is reported whether or not the members
-        # are compared.
+        # A declaration's own problem is reported with every other problem
+        # of the document.
         (
             _array(shape="x", compressor=ZLIB_99, fill_value=300),
-            [(("shape",), "invalid_type"), (("compressor", "level"), "invalid_value")],
+            [
+                (("shape",), "invalid_type"),
+                (("compressor", "level"), "invalid_value"),
+            ],
         ),
+        # In each of the documents below, the second problem is one that
+        # only a check needing the member with the first problem finds: two
+        # chunk lengths for one dimension, or a fill value the dtype does not
+        # hold.
+        (_array(shape="x", chunks=[2, 2]), [(("shape",), "invalid_type")]),
+        (_array(shape=[-1, 4], chunks=[2]), [(("shape", 0), "invalid_value")]),
+        ({**_without("shape"), "chunks": [2, 2]}, [(("shape",), "missing_key")]),
+        (_array(chunks="x", shape=[4, 4]), [(("chunks",), "invalid_type")]),
+        # A member that holds something that is not a declaration.
+        (_array(dtype=5, fill_value=300), [(("dtype",), "invalid_type")]),
+        (_array(dtype="struct", fill_value=300), [(("dtype",), "invalid_value")]),
     ],
     ids=[
-        "a-shape-that-is-not-an-array",
-        "a-negative-length",
+        "a-shape-that-is-not-an-array-and-a-fill-value-the-dtype-does-not-hold",
         "an-order-that-is-not-one",
         "no-order",
         "no-compressor",
@@ -320,14 +368,20 @@ def test_error_a_fill_value_is_not_checked_against_a_dtype_the_context_refuses()
         "filters-that-are-a-number",
         "a-compressor-with-no-id",
         "a-filter-that-is-a-number",
-        "a-dtype-that-is-a-number",
+        "a-dtype-that-is-a-number-and-two-chunk-lengths",
         "beside-a-codec-with-a-problem",
+        "a-shape-that-is-not-an-array-under-two-chunk-lengths",
+        "a-negative-length-over-one-chunk-length",
+        "no-shape-and-two-chunk-lengths",
+        "chunks-that-are-not-an-array-under-a-shape-of-two",
+        "a-dtype-that-is-a-number-and-a-fill-value-it-would-not-hold",
+        "a-dtype-named-struct-and-a-fill-value",
     ],
 )
-def test_error_members_are_not_compared_in_a_v2_document_that_is_not_typed(
+def test_error_no_check_between_v2_members_runs_in_a_document_that_is_not_typed(
     doc: dict[object, object], expected: list[tuple[Loc, str]]
 ) -> None:
-    """In a v2 document with a member that is missing, has not its type, or holds something that is not a declaration, the reader reports that, and each declaration's own problems, and does not compare one member with another. Each declaration is still in the reading."""
+    """The checks between members run only on a typed document. A member that is missing, has not its type or holds something that is not a declaration is reported, and a problem between two other members is not. A problem inside a declaration is still reported. Each declaration that was read is still in the reading."""
     reading = read_array_metadata_v2(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
@@ -375,6 +429,15 @@ def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed(
     assert (_kinds(reading.compressor), _kinds(reading.filters)) == (compressor, filters)
 
 
+def test_error_a_reading_of_a_v2_document_with_no_dtype_holds_no_dtype() -> None:
+    """The reading of a document with no `dtype` holds no dtype (`UNSET`), not a `null`."""
+    reading = read_array_metadata_v2(_without("dtype"))
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
+        (("dtype",), "missing_key")
+    ]
+    assert reading.dtype is UNSET
+
+
 _OUT_OF_ORDER: dict[object, object] = {
     "filters": [ZLIB_99, {"id": "delta"}],
     "order": "Q",
@@ -386,7 +449,7 @@ _OUT_OF_ORDER: dict[object, object] = {
     "zarr_format": 2,
     1: 2,
 }
-"""A v2 array document that writes its members in another order than its TypedDict declares them. It has a key that is not a string and no `fill_value`, and each other member has a problem."""
+"""A v2 array document that writes its members in another order than its TypedDict declares them. It has a key that is not a string and no `fill_value`, and each other member but `zarr_format` has a problem."""
 
 
 @pytest.mark.parametrize(
@@ -401,10 +464,10 @@ _OUT_OF_ORDER: dict[object, object] = {
                 ("fill_value",),
                 ("order",),
                 ("extra",),
+                ("dtype",),
+                ("compressor", "level"),
                 ("filters", 0, "level"),
                 ("filters", 1, "dtype"),
-                ("compressor", "level"),
-                ("dtype",),
             ],
         ),
         (
@@ -421,9 +484,9 @@ _OUT_OF_ORDER: dict[object, object] = {
             },
             [
                 ("extra",),
+                ("compressor", "level"),
                 ("filters", 0, "level"),
                 ("filters", 1, "dtype"),
-                ("compressor", "level"),
                 ("chunks",),
                 ("fill_value",),
             ],
@@ -431,10 +494,10 @@ _OUT_OF_ORDER: dict[object, object] = {
     ],
     ids=["a-document-that-is-not-typed", "a-typed-document"],
 )
-def test_error_problems_come_by_member_then_by_declaration_then_between_members(
+def test_error_problems_come_by_type_then_by_declaration_then_by_check(
     doc: dict[object, object], expected: list[Loc]
 ) -> None:
-    """The problems of a v2 array document come in a fixed order: a key that is not a string; then each member's own, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then each declaration's, in the order the document writes them, the entries of `filters` in their order; then, in a typed document, those between two members, `chunks` before the fill value."""
+    """The problems of a v2 array document come in a fixed order, in any order it writes its members in: a key that is not a string; then each member's type, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then the declarations each member holds, in the order the TypedDict declares the members, the entries of `filters` in their order; then each check of a member against the members it depends on, in the order the table of checks in `docs/validation-rules.md` lists them."""
     assert [problem.loc for problem in read_array_metadata_v2(doc).problems] == expected
 
 

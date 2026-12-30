@@ -1,13 +1,14 @@
 """Helpers that the Zarr v2 and v3 readers share.
 
-They read the declarations of a typed document, check the members of a document that
-is not typed, build the document a model holds and the documents of `create_default`
-and `replace`, and decode store JSON.
+They check the members of a document that is not typed, build the document a model
+holds and the documents of `create_default` and `replace`, and decode store JSON.
+`read_declarations` reads the declarations of a typed document.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 from itertools import repeat
 from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
@@ -30,9 +31,10 @@ from zarr_metadata.definition._definition import (
     RefusedDeclaration,
     UnclaimedDeclaration,
     canonical_of,
+    declaring_members,
     held,
     is_declaration,
-    read_found,
+    read_member,
 )
 from zarr_metadata.definition._scope import Conflict, claim_key
 from zarr_metadata.v3._definition import ExtraFieldDefinition
@@ -42,7 +44,59 @@ if TYPE_CHECKING:
 
     from zarr_metadata._common import JSONValue
     from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._definition import Context, ResolvedDeclaration, TypedDocument
+    from zarr_metadata.definition._definition import (
+        Context,
+        ResolvedDeclaration,
+        TypedDocument,
+    )
+
+
+D = TypeVar("D")
+
+
+@functools.cache
+def _declaring_in_order(shape: type) -> tuple[str, ...]:
+    """Return the members of `shape` that hold declarations, in the order `shape` declares them."""
+    declaring = declaring_members(shape)
+    return tuple(key for key in typeddict_keys(shape).members if key in declaring)
+
+
+def read_declarations(
+    typed: TypedDocument[Any], shape: type, declared: type[D], context: Context, at: Loc = ()
+) -> tuple[D, list[ValidationProblem]]:
+    """Read each member of a typed document that holds declarations, in `context`.
+
+    The members are read in the order `shape` declares them, so the problems come in
+    that order in v2 and in v3. A member that is missing or has a problem of its type
+    is not read.
+
+    Parameters
+    ----------
+    typed : TypedDocument
+        The document, typed by `typed_document`.
+    shape : type
+        The TypedDict of the document.
+    declared : type
+        A TypedDict with no required key. It declares each member of `shape` that holds
+        declarations, in the form `read_member` returns the member.
+    context : Context
+        The context to read the declarations in.
+    at : Loc, optional
+        The location of the document within the input document. Defaults to the root.
+
+    Returns
+    -------
+    tuple of (D, list of ValidationProblem)
+        The members as the context read them, by name, and every problem, located in
+        the document.
+    """
+    read: dict[str, object] = {}
+    problems: list[ValidationProblem] = []
+    for member in _declaring_in_order(shape):
+        if member in typed.members:
+            read[member], found = read_member(typed, member, context, at)
+            problems.extend(found)
+    return cast("D", read), problems
 
 
 def missing_keys(
@@ -547,49 +601,6 @@ def dimension_lengths(
     if any(item < 0 for item in value):
         return None, (ValidationProblem((key,), "expected non-negative integers", "invalid_value"),)
     return tuple(value), ()
-
-
-def read_declarations(
-    typed: TypedDocument[Any], context: Context, at: Loc
-) -> tuple[
-    dict[str, ResolvedDeclaration[Any]],
-    dict[str, list[ResolvedDeclaration[Any]]],
-    list[ValidationProblem],
-]:
-    """Read each declaration of a typed document in a context.
-
-    Parameters
-    ----------
-    typed : TypedDocument
-        The document, typed by `typed_document`.
-    context : Context
-        The context that reads each declaration.
-    at : Loc
-        The location of the document within the input document.
-
-    Returns
-    -------
-    tuple of (dict, dict, list of ValidationProblem)
-        The declarations that a member holds directly, by the member's name. Then
-        the declarations of each member that holds a list of them, in order, by the
-        member's name. Then every problem, located in the document. A member that
-        holds an empty list, or has a problem of its type, is in neither dict. A
-        declaration nested deeper than an entry of a member's list is listed under
-        the member's name, and its position is not kept. No document a reader types
-        has such a declaration.
-    """
-    read: dict[str, ResolvedDeclaration[Any]] = {}
-    listed: dict[str, list[ResolvedDeclaration[Any]]] = {}
-    problems: list[ValidationProblem] = []
-    for declaration in typed.declarations:
-        resolved, found = read_found(declaration, context, at)
-        problems.extend(found)
-        key = cast("str", declaration.loc[len(at)])
-        if len(declaration.loc) == len(at) + 1:
-            read[key] = resolved
-        else:
-            listed.setdefault(key, []).append(resolved)
-    return read, listed, problems
 
 
 class _HoldsReading(Protocol):

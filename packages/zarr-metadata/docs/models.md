@@ -26,8 +26,9 @@ found, as values. Nothing is raised.
     - a `RefusedDeclaration`, when a definition claims it but finds problems.
 - Each codec, with the chunk it receives once the members are compared.
 - Every problem the read found. The members are compared with each other
-  only once each has its type. So fixing a problem can show another
-  ([Checks across the document](validation-rules.md#checks-across-the-document)).
+  only on a document that meets the conditions in
+  [Checks across the document](validation-rules.md#checks-across-the-document).
+  So fixing a problem can show another.
 - The model, when there are no problems.
 
 The model's `from_json` returns that model, or raises
@@ -85,9 +86,11 @@ The other v3 readers work the same way:
   the model of either kind. They work like the models' own `from_json` and
   `from_key_value`.
 
-The v2 readers read a document in the same three steps. First each member
-is checked against its TypedDict. Then the context reads each declaration.
-Then the members are compared with each other.
+The v2 array and group readers read a document the same way. First each
+member is checked against its TypedDict. Then the context reads the
+declarations each member holds. Then the members are compared with each
+other, on a document that meets the conditions in
+[Checks across the document](validation-rules.md#checks-across-the-document).
 
 - `read_array_metadata_v2` reads an array document with its attributes
   under `attributes`. Its declarations are the `dtype`, the `compressor`

@@ -185,8 +185,9 @@ class ZarrV2ArrayMetadataReading:
     problems: tuple[ValidationProblem, ...] = ()
     """Every problem the read found in the document.
 
-    The members are compared with each other only when each has its type
-    (`compare_members_v2`). Fixing a problem here can then show another.
+    The members are compared with each other only on a document that meets the
+    conditions listed under "Checks across the document" on the docs page "What the
+    readers check". Fixing a problem here can then show another.
     """
     metadata: ZarrV2ArrayMetadata | None = None
     """The document's model when there are no problems, otherwise None.
@@ -242,8 +243,8 @@ def read_array_v2(
 
     A dtype or codec that `context` refuses is a problem. One that `context` does
     not claim is not a problem. `compressor` and `filters` are required members that
-    may be `null`. When each member has its type, the members are compared with each
-    other (`compare_members_v2`).
+    may be `null`. The members are compared with each other (`compare_members_v2`)
+    only when `TypedDocument.document` is not None.
 
     Parameters
     ----------
@@ -263,8 +264,8 @@ def read_array_v2(
         return ZarrV2ArrayMetadataReading(problems=not_an_object(value)), None
     # The document is read in the two steps of a v3 document. First its
     # TypedDict types each member. Then what the annotations cannot say is
-    # checked on the typed members: each declaration as the context reads
-    # it, and each member against the others.
+    # checked: each declaration as the context reads it, and then each
+    # member against the members it depends on (`compare_members_v2`).
     #
     # The group document is closed ("Other keys MUST NOT be present",
     # https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313).
@@ -279,15 +280,19 @@ def read_array_v2(
     problems.extend(found)
     # A typestr is read by its family's definition, a list of field records
     # as a struct, and a codec by the definition that claims its id.
-    read, listed, found = read_declarations(typed, context, ())
+    declared, found = read_declarations(
+        typed, ZarrV2ArrayMetadataJSON, ArrayDeclarationsV2, context
+    )
     problems.extend(found)
+    # The members are compared when the document is typed. A typed document
+    # holds each required member, so the context read the dtype.
     document = typed.document
-    if document is not None:
-        problems.extend(compare_members_v2(document, read["dtype"]))
+    if document is not None and "dtype" in declared:
+        problems.extend(compare_members_v2(document, declared["dtype"]))
     reading = ZarrV2ArrayMetadataReading(
-        dtype=read.get("dtype", UNSET),
-        compressor=_compressor_read(typed.members, read),
-        filters=_filters_read(typed.members, listed),
+        dtype=declared.get("dtype", UNSET),
+        compressor=declared.get("compressor", UNSET),
+        filters=declared.get("filters", UNSET),
         problems=with_input(problems, value),
     )
     if document is None or len(problems) != 0:
@@ -306,14 +311,33 @@ def read_array_v2(
     )
 
 
+class ArrayDeclarationsV2(TypedDict, total=False):
+    """The declarations of a v2 array document, as a context read them.
+
+    A member has no key when the document leaves it out or it has a problem of its type.
+    """
+
+    dtype: ResolvedDeclaration[ZarrV2DataTypeDefinition[Any]]
+    """The dtype as the context read it."""
+    compressor: ResolvedDeclaration[ZarrV2CodecDefinition[Any]] | None
+    """The compressor as the context read it, or None when the document writes `null`."""
+    filters: tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | None
+    """Each filter as the context read it, or None when the document writes `null`.
+
+    The spec asks for "A list of JSON objects providing codec configurations, or null"
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L76-L79),
+    so an empty list gives an empty tuple.
+    """
+
+
 def compare_members_v2(
     document: ZarrV2ArrayMetadataJSON, dtype: ResolvedDeclaration[ZarrV2DataTypeDefinition[Any]]
 ) -> list[ValidationProblem]:
     """Check each member of a typed v2 array document against the member it depends on.
 
-    The checks need every required member present with its type. `read_array_v2` runs
-    them only when `TypedDocument.document` is not None. A member that is missing or
-    does not have its type is therefore reported on its own.
+    The checks need a typed document. `read_array_v2` runs them only when
+    `TypedDocument.document` is not None. A problem that leaves the document untyped
+    is therefore reported on its own.
 
     A dtype with a problem of its own is compared as the context read it. A dtype that
     is refused or unclaimed says nothing about the fill value.
@@ -332,9 +356,10 @@ def compare_members_v2(
         the fill value.
     """
     problems: list[ValidationProblem] = []
-    # "A list of integers defining the length of each dimension of a chunk
-    # of the array" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L59-L60):
-    # a chunk has the array's dimensions, so one length for each.
+    # `chunks` is "A list of integers defining the length of each dimension
+    # of a chunk of the array"
+    # (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L59-L61).
+    # A chunk has the dimensions of the array, so one length for each.
     if len(document["chunks"]) != len(document["shape"]):
         problems.append(
             ValidationProblem(
@@ -379,43 +404,6 @@ def read_extra_fields_v2(
             values[key] = refined
         problems.extend(found)
     return values, tuple(problems)
-
-
-def _compressor_read(
-    members: Mapping[str, object], read: Mapping[str, ResolvedDeclaration[Any]]
-) -> ResolvedDeclaration[ZarrV2CodecDefinition[Any]] | UNSET | None:
-    """Return the `compressor` of a reading.
-
-    `members` holds each member of the document that has no problem of its type
-    (`TypedDocument.members`). `read` holds each declaration that a member holds
-    directly, as the context read it. The result is the codec as the context read it,
-    or None when the document writes `null`. It is `UNSET` when the document has no
-    `compressor`, or when its `compressor` is neither an object nor `null`.
-    """
-    if "compressor" in read:
-        return read["compressor"]
-    return None if "compressor" in members else UNSET
-
-
-def _filters_read(
-    members: Mapping[str, object], listed: Mapping[str, Sequence[ResolvedDeclaration[Any]]]
-) -> tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | UNSET | None:
-    """Return the `filters` of a reading.
-
-    `members` holds each member of the document that has no problem of its type
-    (`TypedDocument.members`). `listed` holds the declarations of each member that
-    holds a list of them, as the context read them. The result is each codec as the
-    context read it, or None when the document writes `null`. It is `UNSET` when the
-    document has no `filters`, or when its `filters` is neither an array nor `null`.
-    The spec asks for "A list of JSON objects providing codec configurations, or null"
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L76-L79),
-    so an empty list gives an empty tuple.
-    """
-    if "filters" not in members:
-        return UNSET
-    if members["filters"] is None:
-        return None
-    return tuple(listed.get("filters", ()))
 
 
 NODE_FILES_V2: Final = (
@@ -609,9 +597,10 @@ def read_array_metadata_v2(
     them. Each is an `AcceptedDeclaration` read by the definition that claims the
     typestr or codec id, an `UnclaimedDeclaration`, or a `RefusedDeclaration`. A
     dtype or codec that `context` refuses is a problem. One that `context` does not
-    claim is not a problem. When each member has its type, `chunks` is checked
-    against `shape`, and `fill_value` is checked against the dtype when `context`
-    claims it.
+    claim is not a problem. `chunks` is checked against `shape`, and `fill_value`
+    against a dtype that `context` accepts. These two checks run only on a document
+    that meets the conditions listed under "Checks across the document" on the docs
+    page "What the readers check".
 
     Parameters
     ----------
