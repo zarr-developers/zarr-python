@@ -515,7 +515,6 @@ class CodecDefinition(Definition[C], ABC, kind=True, format=3):
 
     label: ClassVar[str] = "codec"
     """The name of the kind in error messages, `"codec"`."""
-    _may_be_ignored: ClassVar[bool] = True
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (
         ZarrV3CodecDeclaration,
         ZarrV3StaticCodecDeclaration,
@@ -722,7 +721,6 @@ class StorageTransformerDefinition(Definition[C], kind=True, format=3):
 
     label: ClassVar[str] = "storage transformer"
     """The name of the kind in error messages, `"storage transformer"`."""
-    _may_be_ignored: ClassVar[bool] = True
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (
         ZarrV3StorageTransformerDeclaration,
     )

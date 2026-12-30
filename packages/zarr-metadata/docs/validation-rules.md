@@ -264,6 +264,9 @@ are the package's own choice. Each rule below says which.
 - What counts as a URI is the package's own choice: a scheme, a colon,
   and one or more URI characters. So the package accepts `"foo:bar"`,
   which the spec lists as an invalid name.
+- The type of a name, `ZarrV3ExtensionName`, carries the rule as a
+  `Pattern`. The readers, `check`, the JSON Schemas and pydantic all
+  read the rule from that type.
 
 **A codec or a storage transformer may say `must_understand: false`.
 A data type, a chunk grid and a chunk key encoding may not.**
@@ -301,6 +304,12 @@ A data type, a chunk grid and a chunk key encoding may not.**
   declarations again.
 - A reader may also skip an unknown extra field that says
   `must_understand: false`.
+- The types say the same. A codec or a storage transformer written as
+  an object is a `ZarrV3NamedConfigJSON`, whose `must_understand` is a
+  boolean. A data type, a chunk grid or a chunk key encoding is a
+  `ZarrV3MandatoryNamedConfigJSON`, whose `must_understand` is only
+  `true`. The readers check the envelope of a declaration against the
+  type of its kind.
 
 **A v3 `regular` chunk grid's chunk lengths must be at least 1**, even
 along a dimension of length 0. A v2 `chunks` length may be 0.

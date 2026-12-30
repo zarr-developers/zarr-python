@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any, Final, NotRequired, cast
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Final, NotRequired, cast
 
 import pytest
 from annotated_types import Ge, Predicate
@@ -55,7 +55,7 @@ from zarr_metadata.v2.definition import (
     ZarrV2CodecDefinition,
     ZarrV2DataTypeDeclaration,
 )
-from zarr_metadata.v3 import ZarrV3DeclarationJSON
+from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.chunk_grid.regular import REGULAR_CHUNK_GRID
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC, GzipCodecConfiguration
@@ -1663,6 +1663,10 @@ class AcmePlainConfiguration(TypedDict, closed=True):
     inner: ZarrV3DeclarationJSON
 
 
+class AcmePlainMandatoryConfiguration(TypedDict, closed=True):
+    inner: ZarrV3MandatoryDeclarationJSON
+
+
 class AcmeDecimal(TypedDict, closed=True):
     value: Decimal  # noqa: F821 - a name the running module does not define  # pyright: ignore[reportUndefinedVariable]
 
@@ -1692,14 +1696,26 @@ def test_error_a_configuration_says_what_its_other_keys_are() -> None:
         BytesBytesCodecDefinition(name="acme.loose", configuration=Loose, size="dynamic")
 
 
-def test_error_a_member_typed_as_plain_declaration_json_is_refused() -> None:
+class _KindWithNoAlias(Definition[Any], kind=True, format=3):
+    label: ClassVar[str] = "widget"
+
+
+def test_the_envelope_of_a_kind_with_no_alias_is_checked() -> None:
+    """A kind that declares no alias has no JSON type of its own. Its envelope is still checked, and a name that is not an extension name is refused."""
+    resolved, problems = resolve("Not A Name", _KindWithNoAlias, CORE_AND_EXTENSIONS_CONTEXT)
+    assert isinstance(resolved, RefusedDeclaration)
+    assert [(problem.loc, problem.kind) for problem in problems] == [((), "invalid_value")]
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [AcmePlainConfiguration, AcmePlainMandatoryConfiguration],
+    ids=["declaration", "mandatory-declaration"],
+)
+def test_error_a_member_typed_as_plain_declaration_json_is_refused(configuration: type) -> None:
     # It would be checked only as JSON, and its name would never be matched to a definition.
     with pytest.raises(TypeError, match="annotate it with the declaration alias of its kind"):
-        BytesBytesCodecDefinition(
-            name="acme.plain",
-            configuration=AcmePlainConfiguration,
-            size="dynamic",
-        )
+        BytesBytesCodecDefinition(name="acme.plain", configuration=configuration, size="dynamic")
 
 
 def test_error_a_configuration_whose_annotations_do_not_resolve() -> None:
@@ -1873,6 +1889,32 @@ def test_error_a_bad_name_is_a_problem_when_the_declaration_is_not_json_too() ->
         (("name",), "invalid_value"),
         (("configuration", "x"), "invalid_type"),
     ]
+
+
+class _AnyCase(str):
+    """A string that compares and hashes without regard to case."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, str) and str.lower(self) == str.lower(other)
+
+    def __hash__(self) -> int:
+        return hash(str.lower(self))
+
+
+def test_a_name_is_checked_as_it_is_written_not_as_a_string_it_equals() -> None:
+    """A name is checked by its own characters. A string of a subclass may equal a string with other characters. One that is not an extension name is refused after an equal name was read. One that is an extension name is read after an equal string was refused."""
+    assert resolve("crc32c", CodecDefinition, CORE_CONTEXT)[1] == ()
+    shouted, problems = resolve(_AnyCase("CRC32C"), CodecDefinition, CORE_CONTEXT)
+    assert isinstance(shouted, RefusedDeclaration)
+    assert [(p.loc, p.kind) for p in problems] == [((), "invalid_value")]
+
+    assert len(resolve("BYTES", CodecDefinition, CORE_CONTEXT)[1]) == 1
+    assert len(resolve(_AnyCase("BYTES"), CodecDefinition, CORE_CONTEXT)[1]) == 1
+    quiet, problems = resolve(_AnyCase("bytes"), CodecDefinition, CORE_CONTEXT)
+    assert not isinstance(quiet, RefusedDeclaration)
+    assert problems == ()
 
 
 @pytest.mark.parametrize(

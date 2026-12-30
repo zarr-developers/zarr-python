@@ -61,7 +61,7 @@ from __future__ import annotations
 
 from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, TypeVar, cast, overload
 
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import Definition, as_kind, canonicalize, kind_of
@@ -102,7 +102,7 @@ if TYPE_CHECKING:
     from hypothesis.strategies import SearchStrategy
 
     from zarr_metadata._common import JSONValue
-    from zarr_metadata.v3 import ZarrV3DeclarationJSON
+    from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
     from zarr_metadata.v3._context import ZarrV3Context
     from zarr_metadata.v3._definition import (
         Chunk,
@@ -490,6 +490,22 @@ def _checked(
     return declaration
 
 
+@overload
+def declarations(
+    definition: DataTypeDefinition[C] | ChunkGridDefinition[C] | ChunkKeyEncodingDefinition[C],
+    configurations: SearchStrategy[C] | UNSET = UNSET,
+    *,
+    spellings: Spellings = "all",
+    strategies: Strategies = DEFAULT_STRATEGIES,
+) -> SearchStrategy[ZarrV3MandatoryDeclarationJSON]: ...
+@overload
+def declarations(
+    definition: Definition[C],
+    configurations: SearchStrategy[C] | UNSET = UNSET,
+    *,
+    spellings: Spellings = "all",
+    strategies: Strategies = DEFAULT_STRATEGIES,
+) -> SearchStrategy[ZarrV3DeclarationJSON]: ...
 def declarations(
     definition: Definition[C],
     configurations: SearchStrategy[C] | UNSET = UNSET,
@@ -520,7 +536,9 @@ def declarations(
     Returns
     -------
     SearchStrategy of ZarrV3DeclarationJSON
-        A Hypothesis strategy for the declarations.
+        A Hypothesis strategy for the declarations. For a data type, a chunk grid or a
+        chunk key encoding, a type checker reads each as
+        `ZarrV3MandatoryDeclarationJSON`.
 
     Raises
     ------

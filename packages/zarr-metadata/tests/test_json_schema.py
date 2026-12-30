@@ -38,6 +38,7 @@ from zarr_metadata.model import read_node_metadata_v3
 from zarr_metadata.typed_json import JSONValue, Pattern, check
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
+from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
 from zarr_metadata.v3.codec.gzip import GzipCodecConfiguration
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
@@ -1218,3 +1219,96 @@ def test_error_pydantic_reads_a_pattern_on_what_is_not_a_string() -> None:
     """pydantic raises when it builds the schema of a type with a `Pattern` on something that is not a string. No value of the type reaches the regular expression."""
     with pytest.raises(TypeError, match="a pattern is on a string, and a string or null is not"):
         TypeAdapter(_annotated[str | None, Pattern("^a")])
+
+
+class _HoldsADeclaration(TypedDict, closed=True):
+    value: ZarrV3DeclarationJSON
+
+
+class _HoldsAMandatoryDeclaration(TypedDict, closed=True):
+    value: ZarrV3MandatoryDeclarationJSON
+
+
+@pytest.mark.parametrize(
+    ("kind", "holder", "takes_false"),
+    [
+        (CodecDefinition, _HoldsADeclaration, True),
+        (StorageTransformerDefinition, _HoldsADeclaration, True),
+        (DataTypeDefinition, _HoldsAMandatoryDeclaration, False),
+        (ChunkGridDefinition, _HoldsAMandatoryDeclaration, False),
+        (ChunkKeyEncodingDefinition, _HoldsAMandatoryDeclaration, False),
+    ],
+    ids=["codec", "storage-transformer", "data-type", "chunk-grid", "chunk-key-encoding"],
+)
+@pytest.mark.parametrize(
+    ("declaration", "accepted"),
+    [
+        ("acme", True),
+        ({"name": "acme"}, True),
+        ({"name": "acme", "configuration": {}}, True),
+        ({"name": "acme", "configuration": {"level": [1, None]}}, True),
+        ({"name": "acme", "must_understand": True}, True),
+        ({"name": "https://example.com/acme"}, True),
+        # None stands for "only a kind that a reader may ignore accepts this".
+        ({"name": "acme", "must_understand": False}, None),
+        ("Acme", False),
+        ("acme\n", False),
+        ("", False),
+        ({"name": "Acme"}, False),
+        ({"name": 5}, False),
+        ({}, False),
+        ({"name": "acme", "must_understand": 1}, False),
+        ({"name": "acme", "must_understand": 0}, False),
+        ({"name": "acme", "must_understand": "true"}, False),
+        ({"name": "acme", "must_understand": None}, False),
+        ({"name": "acme", "configuration": None}, False),
+        ({"name": "acme", "configuration": []}, False),
+        ({"name": "acme", "extra": 1}, False),
+        (5, False),
+        (None, False),
+        (["acme"], False),
+    ],
+)
+def test_the_type_of_a_declaration_says_what_the_reader_accepts(
+    kind: type[ZarrV3Kind],
+    holder: type,
+    takes_false: bool,
+    declaration: JSONValue,
+    accepted: bool | None,
+) -> None:
+    """The JSON type of a declaration says everything a reader checks of a declaration that no definition claims.
+
+    A codec and a storage transformer have the type `ZarrV3DeclarationJSON`. A data
+    type, a chunk grid and a chunk key encoding have `ZarrV3MandatoryDeclarationJSON`,
+    which does not take a `must_understand` of `false`. The reader, `check` over the
+    type, the JSON Schema of the type, the JSON Schema of the declaration and pydantic's
+    JSON Schema of the type all accept the same declarations.
+    """
+    expected = takes_false if accepted is None else accepted
+    empty = ZarrV3Context()
+    value = {"value": declaration}
+    assert (len(resolve(declaration, kind, empty)[1]) == 0) is expected
+    assert (len(check(value, holder)[1]) == 0) is expected
+    assert Draft202012Validator(json_schema(holder)).is_valid(value) is expected
+    written = declaration_json_schema_v3(kind, context=empty)
+    assert Draft202012Validator(written).is_valid(declaration) is expected
+    assert Draft202012Validator(TypeAdapter(holder).json_schema()).is_valid(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (CodecDefinition, ZarrV3DeclarationJSON),
+        (StorageTransformerDefinition, ZarrV3DeclarationJSON),
+        (DataTypeDefinition, ZarrV3MandatoryDeclarationJSON),
+        (ChunkGridDefinition, ZarrV3MandatoryDeclarationJSON),
+        (ChunkKeyEncodingDefinition, ZarrV3MandatoryDeclarationJSON),
+    ],
+    ids=["codec", "storage-transformer", "data-type", "chunk-grid", "chunk-key-encoding"],
+)
+def test_every_alias_of_a_kind_names_the_type_of_its_declaration(
+    kind: type[ZarrV3Kind], expected: object
+) -> None:
+    """A kind with two aliases, such as a codec, names one JSON type with both. The reader checks an envelope against the type of the first alias."""
+    assert len(kind.declaration_aliases) != 0
+    assert all(alias.__value__ == expected for alias in kind.declaration_aliases)

@@ -514,10 +514,11 @@ class FixedLengthUtf32(TypedDict, closed=True):
     """The data type's name, `"fixed_length_utf32"`."""
     configuration: FixedLengthUtf32Configuration
     """The data type's parameters."""
-    must_understand: NotRequired[bool]
+    must_understand: NotRequired[Literal[True]]
     """Whether a reader that does not recognize this data type must refuse the document.
 
-    Absent means `true`. The spec does not permit `false` for a data type
+    Absent means `true`, and `true` is the only value. The spec does not permit `false`
+    for a data type
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).
     """
 
@@ -559,10 +560,11 @@ class NullTerminatedBytes(TypedDict, closed=True):
     """The data type's name, `"null_terminated_bytes"`."""
     configuration: NullTerminatedBytesConfiguration
     """The data type's parameters."""
-    must_understand: NotRequired[bool]
+    must_understand: NotRequired[Literal[True]]
     """Whether a reader that does not recognize this data type must refuse the document.
 
-    Absent means `true`. The spec does not permit `false` for a data type
+    Absent means `true`, and `true` is the only value. The spec does not permit `false`
+    for a data type
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).
     """
 
@@ -604,10 +606,11 @@ class ZarrPythonRawBytes(TypedDict, closed=True):
     """The data type's name, `"raw_bytes"`."""
     configuration: ZarrPythonRawBytesConfiguration
     """The data type's parameters."""
-    must_understand: NotRequired[bool]
+    must_understand: NotRequired[Literal[True]]
     """Whether a reader that does not recognize this data type must refuse the document.
 
-    Absent means `true`. The spec does not permit `false` for a data type
+    Absent means `true`, and `true` is the only value. The spec does not permit `false`
+    for a data type
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).
     """
 
@@ -651,10 +654,11 @@ class NumpyDatetime64(TypedDict, closed=True):
     """The data type's name, `"numpy.datetime64"`."""
     configuration: NumpyDatetime64Configuration
     """The data type's parameters."""
-    must_understand: NotRequired[bool]
+    must_understand: NotRequired[Literal[True]]
     """Whether a reader that does not recognize this data type must refuse the document.
 
-    Absent means `true`. The spec does not permit `false` for a data type
+    Absent means `true`, and `true` is the only value. The spec does not permit `false`
+    for a data type
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).
     """
 
@@ -697,10 +701,11 @@ class NumpyTimedelta64(TypedDict, closed=True):
     """The data type's name, `"numpy.timedelta64"`."""
     configuration: NumpyTimedelta64Configuration
     """The data type's parameters."""
-    must_understand: NotRequired[bool]
+    must_understand: NotRequired[Literal[True]]
     """Whether a reader that does not recognize this data type must refuse the document.
 
-    Absent means `true`. The spec does not permit `false` for a data type
+    Absent means `true`, and `true` is the only value. The spec does not permit `false`
+    for a data type
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).
     """
 
@@ -754,10 +759,11 @@ class Struct(TypedDict, closed=True):
     """The data type's name, `"struct"`."""
     configuration: StructConfiguration
     """The data type's parameters."""
-    must_understand: NotRequired[bool]
+    must_understand: NotRequired[Literal[True]]
     """Whether a reader that does not recognize this data type must refuse the document.
 
-    Absent means `true`. The spec does not permit `false` for a data type
+    Absent means `true`, and `true` is the only value. The spec does not permit `false`
+    for a data type
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).
     """
 

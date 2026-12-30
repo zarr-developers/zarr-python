@@ -1,8 +1,8 @@
 """Private input types from which pydantic generates the JSON schemas of documents.
 
-These repeat the document TypedDicts in a stricter form. Extension names match the
-spec's pattern. `must_understand` is `true` at the data type, the chunk grid and the
-chunk key encoding.
+These repeat the public document TypedDicts in a form pydantic builds a schema from.
+The types of a declaration have no `ReadOnly` member. pydantic warns about one. A v3
+group document declares `consolidated_metadata`.
 
 pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
 own `$defs`, such as the ones `zarr_metadata.json_schema` writes. The v3 document
@@ -13,7 +13,6 @@ accept the same documents.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping  # resolved by Pydantic at runtime
 from typing import Annotated, Literal, NotRequired
 
@@ -21,8 +20,7 @@ from annotated_types import MinLen
 from pydantic import Field
 from typing_extensions import TypedDict
 
-from zarr_metadata._common import JSONValue
-from zarr_metadata.definition._envelope import EXTENSION_NAME_SCHEMA_PATTERN
+from zarr_metadata._common import JSONValue, ZarrV3ExtensionName
 from zarr_metadata.v2.codec import (  # resolved by Pydantic at runtime
     ZarrV2CodecMetadata,
 )
@@ -31,14 +29,11 @@ from zarr_metadata.v2.data_type import (  # resolved by Pydantic at runtime
 )
 
 NonNegativeInt = Annotated[int, Field(ge=0)]
-ExtensionName = Annotated[str, Field(pattern=re.compile(EXTENSION_NAME_SCHEMA_PATTERN))]
+ExtensionName = ZarrV3ExtensionName
 """An extension name that `well_named` accepts.
 
-The schema pydantic generates from it rejects the names the reader rejects.
-
-The pattern is compiled to make pydantic match it with Python's `re`. The pattern ends
-in a look-ahead. `re` supports look-aheads and pydantic's own regex engine does not.
-pydantic writes the pattern into the schema unchanged.
+The schema pydantic generates from it rejects the names the reader rejects. The type
+carries the pattern as a `Pattern`, which pydantic writes into the schema unchanged.
 """
 
 

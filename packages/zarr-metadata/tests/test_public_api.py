@@ -41,7 +41,10 @@ EXPECTED = [
     "ZarrV3ConsolidatedMetadataJSON",
     "ZarrV3ConsolidatedMetadataEnvelopeJSON",
     "ZarrV3NamedConfigJSON",
+    "ZarrV3ExtensionName",
     "ZarrV3DeclarationJSON",
+    "ZarrV3MandatoryNamedConfigJSON",
+    "ZarrV3MandatoryDeclarationJSON",
     "JSONValue",
     # Category A' — metadata models (in-memory dataclasses over the documents)
     "ZarrV2ArrayMetadata",

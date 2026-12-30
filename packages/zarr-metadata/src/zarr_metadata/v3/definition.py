@@ -48,8 +48,9 @@ declaration is still read.
   locates the index from a size it knows before reading it. A codec of dynamic size in
   such a member is a problem at its location. The size of an unclaimed codec is unknown
   and is not checked.
-- `ZarrV3DeclarationJSON` describes the same JSON but is checked only as JSON. A
-  definition refuses a configuration with a member typed with it.
+- `ZarrV3DeclarationJSON` and `ZarrV3MandatoryDeclarationJSON` describe the same JSON
+  but are checked only as JSON. A definition refuses a configuration with a member typed
+  with either.
 - An extension with nothing to configure uses `EmptyConfiguration` and is written with
   its name only.
 

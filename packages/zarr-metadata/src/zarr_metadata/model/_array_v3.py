@@ -56,7 +56,11 @@ from zarr_metadata.model._shared import (
     unclaimed_declarations_of,
     whole_document,
 )
-from zarr_metadata.v3._common import ZarrV3DeclarationJSON, ZarrV3ExtensionField
+from zarr_metadata.v3._common import (
+    ZarrV3DeclarationJSON,
+    ZarrV3ExtensionField,
+    ZarrV3MandatoryDeclarationJSON,
+)
 from zarr_metadata.v3._context import ZarrV3Context
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 from zarr_metadata.v3._definition import (
@@ -518,11 +522,11 @@ class ZarrV3ArrayMetadataUpdate(TypedDict, total=False, closed=True):
 
     shape: tuple[int, ...]
     """The length of each dimension."""
-    data_type: ZarrV3DeclarationJSON
+    data_type: ZarrV3MandatoryDeclarationJSON
     """The declaration of the data type of the array's elements."""
-    chunk_grid: ZarrV3DeclarationJSON
+    chunk_grid: ZarrV3MandatoryDeclarationJSON
     """The declaration of the chunk grid, the division of the array into chunks."""
-    chunk_key_encoding: ZarrV3DeclarationJSON
+    chunk_key_encoding: ZarrV3MandatoryDeclarationJSON
     """The declaration of how a chunk's grid coordinates become its store key."""
     fill_value: JSONValue
     """The value of an element in a chunk that was never written."""
