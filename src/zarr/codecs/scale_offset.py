@@ -90,12 +90,12 @@ def _encode_int_native(
 def _encode_int_widened(
     arr: npt.NDArray[np.integer[Any]], offset: np.integer[Any], scale: np.integer[Any]
 ) -> npt.NDArray[np.integer[Any]]:
-    """Overflow-checked integer encode for int8..int64 and uint8..uint32.
+    """Overflow-checked integer encode for int8..int32 and uint8..uint32.
 
     Exists because numpy integer arithmetic silently wraps on overflow, which the spec
-    forbids. We widen to int64, perform the arithmetic there (int64 holds the product of any
-    two values from these dtypes), range-check against the target dtype, then cast back.
-    uint64 cannot use this path because its range exceeds int64 — see ``_encode_uint64``.
+    forbids. We widen to int64, perform the arithmetic there, range-check against the
+    target dtype, then cast back. int64 and uint64 cannot use this path because widening
+    to int64 does not widen them — see ``_encode_big_int``.
     """
     wide_arr = arr.astype(_WIDE_INT, copy=False)
     result = (wide_arr - _WIDE_INT.type(offset)) * _WIDE_INT.type(scale)
@@ -125,15 +125,17 @@ def _encode_float(
 
 def _check_py_int_range(
     result: np.ndarray[tuple[Any, ...], np.dtype[Any]],
-    target: np.dtype[np.unsignedinteger[Any]],
+    target: np.dtype[np.integer[Any]],
 ) -> None:
     """Range-check an ``object``-dtype ndarray holding Python ints against ``target``'s iinfo.
 
-    Exists as a uint64-specific counterpart to ``_check_int_range``. That one compares numpy
+    Exists as a 64-bit counterpart to ``_check_int_range``. That one compares numpy
     integers against ``iinfo``; here the values are unbounded Python ints produced by
-    ``_encode_uint64`` / ``_decode_uint64``, so we rely on Python's arbitrary-precision
+    ``_encode_big_int`` / ``_decode_big_int``, so we rely on Python's arbitrary-precision
     comparison to detect values outside the target dtype's range.
     """
+    if result.size == 0:
+        return
     info = np.iinfo(target)
     # np.min/np.max on an object array returns a Python int (which compares correctly with iinfo).
     # Works uniformly for 0-d arrays where .flat iteration is awkward.
@@ -146,13 +148,15 @@ def _check_py_int_range(
         )
 
 
-def _encode_uint64(
-    arr: npt.NDArray[np.unsignedinteger[Any]], offset: int, scale: int
-) -> npt.NDArray[np.unsignedinteger[Any]]:
-    """Encode uint64 via Python-int arithmetic in an ``object``-dtype array.
+def _encode_big_int(
+    arr: npt.NDArray[np.integer[Any]], offset: int, scale: int
+) -> npt.NDArray[np.integer[Any]]:
+    """Encode int64/uint64 via Python-int arithmetic in an ``object``-dtype array.
 
-    Exists because uint64's range [0, 2**64) exceeds int64, so the int64 widening used by
-    ``_encode_int_widened`` would itself overflow. Python ints are unbounded, so computing
+    Exists because neither 64-bit dtype can be widened to int64: uint64's range exceeds
+    int64, and int64 widened to int64 is unchanged, so ``_encode_int_widened`` would
+    silently wrap on overflow for both.
+    Python ints are unbounded, so computing
     via ``object`` dtype is correct by construction. The trade-off is speed: object-dtype
     arithmetic is interpreted per element and is roughly 10x slower than ufunc paths.
     """
@@ -160,17 +164,17 @@ def _encode_uint64(
     # np.asarray restores ndarray-ness in the 0-d/scalar edge case.
     result = np.asarray((obj - offset) * scale, dtype=object)
     _check_py_int_range(result, arr.dtype)
-    return cast("npt.NDArray[np.unsignedinteger[Any]]", result.astype(arr.dtype, copy=False))
+    return cast("npt.NDArray[np.integer[Any]]", result.astype(arr.dtype, copy=False))
 
 
-def _decode_uint64(
-    arr: npt.NDArray[np.unsignedinteger[Any]], offset: int, scale: int
-) -> npt.NDArray[np.unsignedinteger[Any]]:
-    """Decode uint64 via Python-int arithmetic. See ``_encode_uint64`` for why."""
+def _decode_big_int(
+    arr: npt.NDArray[np.integer[Any]], offset: int, scale: int
+) -> npt.NDArray[np.integer[Any]]:
+    """Decode int64/uint64 via Python-int arithmetic. See ``_encode_big_int`` for why."""
     obj = arr.astype(object, copy=False)
     result = np.asarray((obj // scale) + offset, dtype=object)
     _check_py_int_range(result, arr.dtype)
-    return cast("npt.NDArray[np.unsignedinteger[Any]]", result.astype(arr.dtype, copy=False))
+    return cast("npt.NDArray[np.integer[Any]]", result.astype(arr.dtype, copy=False))
 
 
 def _decode_int_native(
@@ -247,8 +251,8 @@ def _encode_native(
     # uint64 is split out first because its full range (up to 2**64-1) doesn't fit in int64,
     # so the widening strategy used for every other integer dtype would itself overflow.
     if arr.dtype == np.uint64:
-        u_arr = cast("npt.NDArray[np.unsignedinteger[Any]]", arr)
-        return _encode_uint64(u_arr, int(offset), int(scale))
+        u_arr = cast("npt.NDArray[np.integer[Any]]", arr)
+        return _encode_big_int(u_arr, int(offset), int(scale))
     if np.issubdtype(arr.dtype, np.integer):
         i_arr = cast("npt.NDArray[np.integer[Any]]", arr)
         i_offset = cast("np.integer[Any]", offset)
@@ -257,6 +261,10 @@ def _encode_native(
         # skip the int64 widening and run the arithmetic directly in the input dtype.
         if _encode_fits_natively(arr.dtype, int(offset), int(scale)):
             return _encode_int_native(i_arr, i_offset, i_scale)
+        # int64 cannot be widened to int64, so overflow-checked arithmetic for it
+        # needs Python ints, like uint64 above.
+        if arr.dtype == np.int64:
+            return _encode_big_int(i_arr, int(offset), int(scale))
         return _encode_int_widened(i_arr, i_offset, i_scale)
     # Float path: arithmetic stays in-dtype (no widening); only guard against numpy
     # silently promoting a narrower float to a wider one via scalar type mismatch.
@@ -292,9 +300,9 @@ def _decode_native(
     # only correct option. Exactness check runs first so non-divisible inputs fail before the
     # slower object-dtype arithmetic.
     if arr.dtype == np.uint64:
-        u_arr = cast("npt.NDArray[np.unsignedinteger[Any]]", arr)
+        u_arr = cast("npt.NDArray[np.integer[Any]]", arr)
         _check_exact_division(u_arr, cast("np.integer[Any]", scale), scale_repr)
-        return _decode_uint64(u_arr, int(offset), int(scale))
+        return _decode_big_int(u_arr, int(offset), int(scale))
     if np.issubdtype(arr.dtype, np.integer):
         i_arr = cast("npt.NDArray[np.integer[Any]]", arr)
         i_offset = cast("np.integer[Any]", offset)
@@ -306,6 +314,9 @@ def _decode_native(
         # Fast path mirrors _encode: static proof that ``x // scale + offset`` stays in dtype.
         if _decode_fits_natively(arr.dtype, int(offset), int(scale)):
             return _decode_int_native(i_arr, i_offset, i_scale)
+        # int64 cannot be widened to int64; see _encode.
+        if arr.dtype == np.int64:
+            return _decode_big_int(i_arr, int(offset), int(scale))
         return _decode_int_widened(i_arr, i_offset, i_scale)
     # Float path: division is well-defined; only guard against dtype promotion.
     f_arr = cast("npt.NDArray[np.floating[Any]]", arr)

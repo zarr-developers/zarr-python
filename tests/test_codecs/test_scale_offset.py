@@ -380,6 +380,20 @@ def test_encode_rejects_signed_integer_overflow() -> None:
         arr[:] = np.array([0, 1, 2], dtype="int8")
 
 
+def test_encode_rejects_int64_overflow() -> None:
+    arr = zarr.create_array(
+        store={},
+        shape=(1,),
+        dtype="int64",
+        chunks=(1,),
+        filters=[ScaleOffset(offset=0, scale=2)],
+        compressors=None,
+        fill_value=0,
+    )
+    with pytest.raises(ValueError, match="outside the range of dtype int64"):
+        arr[:] = np.array([np.iinfo(np.int64).max], dtype="int64")
+
+
 def test_encode_rejects_unsigned_integer_underflow() -> None:
     """Encoding raises when value - offset underflows an unsigned dtype."""
     arr = zarr.create_array(
@@ -441,6 +455,23 @@ async def test_decode_rejects_integer_overflow_on_offset_add() -> None:
     )
     await arr.store_path.store.set("c/0", buf)
     with pytest.raises(ValueError, match="outside the range of dtype int8"):
+        arr[:]
+
+
+async def test_decode_rejects_int64_overflow_on_offset_add() -> None:
+    store = MemoryStore()
+    arr = zarr.create_array(
+        store=store,
+        shape=(1,),
+        dtype="int64",
+        chunks=(1,),
+        filters=[ScaleOffset(offset=np.iinfo(np.int64).max, scale=1)],
+        compressors=None,
+        fill_value=0,
+    )
+    buf = default_buffer_prototype().buffer.from_bytes(np.array([1], dtype="<i8").tobytes())
+    await arr.store_path.store.set("c/0", buf)
+    with pytest.raises(ValueError, match="outside the range of dtype int64"):
         arr[:]
 
 
