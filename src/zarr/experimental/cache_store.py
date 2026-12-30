@@ -238,7 +238,8 @@ class CacheStore(WrapperStore[Store]):
         """
         self._state.cache_order.pop(entry_key, None)
         self._state.key_insert_times.pop(entry_key, None)
-        self._state.key_sizes.pop(entry_key, None)
+        entry_size = self._state.key_sizes.pop(entry_key, 0)
+        self._state.current_size = max(0, self._state.current_size - entry_size)
 
     def _invalidate_range_entries(self, key: str) -> None:
         """Remove all byte-range entries for *key* from the range cache and tracking.
@@ -425,7 +426,6 @@ class CacheStore(WrapperStore[Store]):
                     self._invalidate_range_entries(key)
             for entry_key in list(self._state.key_sizes):
                 if isinstance(entry_key, str) and entry_key.startswith(prefix):
-                    self._state.current_size -= self._state.key_sizes[entry_key]
                     self._remove_from_tracking(entry_key)
 
     def cache_info(self) -> dict[str, Any]:
