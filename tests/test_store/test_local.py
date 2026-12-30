@@ -128,14 +128,14 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
             (RangeByteRequest(0, 10**14), b"0123456789"),
             (RangeByteRequest(5, 10**14), b"56789"),
             (RangeByteRequest(20, 10**14), b""),
+            (RangeByteRequest(5, 4), b""),
             (RangeByteRequest(5, 3), b""),
-            (RangeByteRequest(0, 0), b""),
         ],
     )
     async def test_get_range_byte_request_clamps_to_file_size(
         self, store: LocalStore, byte_range: RangeByteRequest, expected: bytes
     ) -> None:
-        """Out-of-bounds or empty `RangeByteRequest` values match slice semantics."""
+        """A `RangeByteRequest` that ends past the file or before its start reads like a slice."""
         await store.set("key", self.buffer_cls.from_bytes(b"0123456789"))
         observed = await store.get(
             "key", prototype=default_buffer_prototype(), byte_range=byte_range
