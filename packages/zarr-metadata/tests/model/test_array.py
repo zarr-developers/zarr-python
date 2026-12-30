@@ -23,6 +23,7 @@ from zarr_metadata._json import (
     prefixed,
     validate_json,
 )
+from zarr_metadata._typed_json import alias_value, typeddict_keys
 from zarr_metadata.definition import (
     AcceptedDeclaration,
     ConstantFillValue,
@@ -78,7 +79,7 @@ from zarr_metadata.v3.definition import (
 if TYPE_CHECKING:
     from zarr_metadata.typed_json import JSONValue
     from zarr_metadata.v2.codec import ZarrV2CodecMetadata
-    from zarr_metadata.v3 import ZarrV3NamedConfigJSON
+    from zarr_metadata.v3 import ZarrV3MandatoryNamedConfigJSON, ZarrV3NamedConfigJSON
     from zarr_metadata.v3.definition import ZarrV3CodecDeclaration
 
 # --- public exports --------------------------------------------------------
@@ -2856,9 +2857,20 @@ def test_v3_create_default_chunk_grid_follows_shape() -> None:
     }
 
 
+@pytest.mark.parametrize("member", ["data_type", "chunk_grid", "chunk_key_encoding"])
+def test_a_keyword_of_replace_has_the_type_of_the_member_it_replaces(member: str) -> None:
+    """A keyword of `replace` and `create_default` for a declaration that a reader must understand has the JSON type of that member of the document."""
+    keyword = typeddict_keys(ZarrV3ArrayMetadataUpdate).members[member][0]
+    written = typeddict_keys(ZarrV3ArrayMetadataJSON).members[member][0]
+    assert keyword == alias_value(written)
+
+
 def test_v3_create_default_explicit_chunk_grid_respected() -> None:
     """An explicit chunk_grid override wins over the shape-derived default."""
-    grid: ZarrV3NamedConfigJSON = {"name": "regular", "configuration": {"chunk_shape": (10, 10)}}
+    grid: ZarrV3MandatoryNamedConfigJSON = {
+        "name": "regular",
+        "configuration": {"chunk_shape": (10, 10)},
+    }
     model = ZarrV3ArrayMetadata.create_default(shape=(100, 100), chunk_grid=grid)
     assert model.chunk_grid.to_json() == grid
 

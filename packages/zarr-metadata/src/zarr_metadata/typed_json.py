@@ -34,9 +34,13 @@ annotations:
   `Annotated[tuple[int, ...], MinLen(1)]` is a non-empty array. The length of a string
   is its number of code points, the count JSON Schema uses. A value outside the bounds
   is an `invalid_value` problem. Its message states what the type allows. Its `ctx`
-  holds the bounds under the names pydantic uses (`ge`, `min_length`). `Annotated` may
-  also carry a note: a string or a `Doc`. Any other metadata raises `TypeError`,
-  because `check` would not enforce a constraint it does not support.
+  holds the bounds under the names pydantic uses (`ge`, `min_length`).
+- A string type may carry a regular expression that it must match, written with
+  `Pattern`: `Annotated[str, Pattern("^[a-z]+$")]`. annotated-types has no such
+  constraint, so this module exports one. A string that does not match is an
+  `invalid_value` problem. Its `ctx` holds the expression under `pattern`.
+- `Annotated` may also carry a note: a string or a `Doc`. Any other metadata raises
+  `TypeError`, because `check` would not enforce a constraint it does not support.
 - A union of TypedDicts may have a key that each branch requires as a `Literal` of
   values unique to that branch. The value of that key then selects the branch, and
   the problems are the problems of that branch. Otherwise the value is checked by the
@@ -98,11 +102,13 @@ for problem in problems:
 from zarr_metadata._common import JSONValue
 from zarr_metadata._typed_json import (
     Loc,
+    Pattern,
     check,
 )
 
 __all__ = [
     "JSONValue",
     "Loc",
+    "Pattern",
     "check",
 ]

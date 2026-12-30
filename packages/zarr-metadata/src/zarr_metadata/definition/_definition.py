@@ -58,6 +58,9 @@ from typing_extensions import TypeAliasType, TypeVar, is_typeddict
 from zarr_metadata._common import (
     EmptyConfiguration,
     JSONValue,
+    ZarrV3DeclarationJSON,
+    ZarrV3MandatoryDeclarationJSON,
+    ZarrV3MandatoryNamedConfigJSON,
     ZarrV3NamedConfigJSON,
 )
 from zarr_metadata._json import (
@@ -79,6 +82,7 @@ from zarr_metadata._typed_json import (
     Loc,
     Parsed,
     Parser,
+    alias_value,
     is_alias,
     parser,
     problem,
@@ -472,15 +476,6 @@ class Definition(Generic[C]):
 
     For a codec, these are `ZarrV3CodecDeclaration` and `ZarrV3StaticCodecDeclaration`.
     """
-    _may_be_ignored: ClassVar[bool] = False
-    """Whether the envelope of this kind may say `"must_understand": false`.
-
-    A reader that does not understand such a declaration may ignore it. True for a v3
-    codec and a v3 storage transformer. An extra field has no envelope, and its value
-    holds the member. The spec does not support `false` for a data type, a chunk grid or
-    a chunk key encoding
-    (https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst?plain=1#L1551-L1564).
-    """
 
     name: str
     """The name a document uses for the declaration.
@@ -604,7 +599,7 @@ class Definition(Generic[C]):
         Problems
             The problems, located in the declaration.
         """
-        return envelope_problems(value, loc, allow_must_understand_false=cls._may_be_ignored)
+        return envelope_problems(value, loc, declaration=declaration_type(cls))
 
     @classmethod
     def _must_understand(cls, json: JSONValue | UNSET) -> bool:
@@ -624,7 +619,7 @@ class Definition(Generic[C]):
             member.
         """
         return not (
-            cls._may_be_ignored and is_object(json) and json.get("must_understand") is False
+            _may_be_ignored(cls) and is_object(json) and json.get("must_understand") is False
         )
 
     @classmethod
@@ -1295,22 +1290,23 @@ def _declaration(annotation: object) -> Parser | None:
 def _vetting(annotation: object) -> Parser | None:
     """Return `_declaration(annotation)` after rejecting an unreadable annotation.
 
-    A member typed with the envelope's own TypedDict (`ZarrV3NamedConfigJSON`) is
-    checked as plain JSON. Its name would never be mapped to a definition and its
-    configuration would never be checked. A TypedDict that does not declare what it
-    allows for members it does not declare is open, and such a member would never be
-    reported.
+    A member typed with one of the envelope's own TypedDicts (`ZarrV3NamedConfigJSON` or
+    `ZarrV3MandatoryNamedConfigJSON`) is checked as plain JSON. Its name would never be
+    mapped to a definition and its configuration would never be checked. A TypedDict
+    that does not declare what it allows for members it does not declare is open, and
+    such a member would never be reported.
 
     Raises
     ------
     TypeError
-        If `annotation` is the envelope's TypedDict, or a TypedDict that does not
+        If `annotation` is one of the envelope's TypedDicts, or a TypedDict that does not
         declare what it allows for members it does not declare.
     """
-    if annotation is ZarrV3NamedConfigJSON:
+    if annotation is ZarrV3NamedConfigJSON or annotation is ZarrV3MandatoryNamedConfigJSON:
         msg = (
-            "a member typed ZarrV3DeclarationJSON checks as plain JSON, and is never read as "
-            "a declaration; annotate it with the declaration alias of its kind: "
+            "a member typed ZarrV3DeclarationJSON or ZarrV3MandatoryDeclarationJSON checks as "
+            "plain JSON, and is never read as a declaration; annotate it with the "
+            "declaration alias of its kind: "
             + ", ".join(alias.__name__ for alias in _DECLARATION_KINDS)
         )
         raise TypeError(msg)
@@ -2553,6 +2549,25 @@ def written_json(declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration) -
     return _with_must_understand(written, declaration)
 
 
+@functools.cache
+def declaration_type(kind: type[Definition[Any]]) -> object:
+    """Return the JSON type of a declaration of `kind`.
+
+    Every alias of a kind names this type. For a kind with no alias the type is
+    `ZarrV3MandatoryDeclarationJSON`. An extra field has no envelope. Its kind overrides
+    `_envelope_problems` and does not use this type.
+    """
+    aliases = kind.declaration_aliases
+    if len(aliases) == 0:
+        return ZarrV3MandatoryDeclarationJSON
+    return alias_value(aliases[0])
+
+
+def _may_be_ignored(kind: type[Definition[Any]]) -> bool:
+    """Return whether a declaration of `kind` may say `"must_understand": false`."""
+    return declaration_type(kind) == ZarrV3DeclarationJSON
+
+
 def _with_must_understand(
     written: JSONValue, declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration
 ) -> JSONValue:
@@ -2563,7 +2578,7 @@ def _with_must_understand(
     spelling keeps it. A `must_understand` of `true` is left out, because an absent
     member means `true`.
     """
-    if not declaration.read_as._may_be_ignored or declaration.must_understand:
+    if not _may_be_ignored(declaration.read_as) or declaration.must_understand:
         return written
     envelope: Mapping[str, JSONValue] = (
         written if isinstance(written, Mapping) else {"name": written}
@@ -3772,6 +3787,7 @@ __all__ = [
     "declaration_key",
     "declaration_kind",
     "declaration_locations",
+    "declaration_type",
     "declarations_of",
     "declaring_members",
     "document_json",

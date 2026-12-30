@@ -113,6 +113,8 @@ The TypedDict follows these rules:
 - An integer's type may carry one step, `MultipleOf`.
 - An array's or a string's type may bound its length with `MinLen`, `MaxLen` and
   `Len`. `Annotated[tuple[int, ...], MinLen(1)]` is never empty.
+- A string's type may carry a regular expression that the string must match, written
+  with `Pattern` from `zarr_metadata.typed_json`.
 - `Annotated` may also carry a note, as a string or a `Doc`. Any other metadata,
   such as a `Predicate`, is rejected when the definition is built. The checker would
   not enforce it.

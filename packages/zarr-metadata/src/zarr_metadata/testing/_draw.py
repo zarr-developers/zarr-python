@@ -49,7 +49,7 @@ if TYPE_CHECKING:
         DefinitionStrategy,
         Strategies,
     )
-    from zarr_metadata.v3 import ZarrV3DeclarationJSON
+    from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
     from zarr_metadata.v3._context import ZarrV3ContextSlots
     from zarr_metadata.v3._definition import Chunk, CodecSize
 
@@ -280,7 +280,7 @@ def _written_bare(definition: Definition[Any]) -> bool:
 @st.composite
 def any_spelling(
     draw: st.DrawFn, definition: Definition[Any], configurations: SearchStrategy[Any]
-) -> ZarrV3DeclarationJSON:
+) -> ZarrV3MandatoryDeclarationJSON:
     """Draw a configuration of `definition` and write it in an envelope the spec allows.
 
     An empty configuration is written as the bare name, as an object without a
@@ -300,7 +300,7 @@ def any_spelling(
 
     Returns
     -------
-    ZarrV3DeclarationJSON
+    ZarrV3MandatoryDeclarationJSON
         The drawn declaration.
     """
     configuration = cast("Mapping[str, JSONValue]", draw(configurations))
@@ -317,7 +317,7 @@ def any_spelling(
         declaration["configuration"] = configuration
     if draw(st.booleans()):
         declaration["must_understand"] = True
-    return cast("ZarrV3DeclarationJSON", declaration)
+    return cast("ZarrV3MandatoryDeclarationJSON", declaration)
 
 
 def data_type_names(strategies: Strategies) -> list[str]:
@@ -343,7 +343,7 @@ def data_type_names(strategies: Strategies) -> list[str]:
 @st.composite
 def data_type_declarations(
     draw: st.DrawFn, among: Sequence[str], strategies: Strategies
-) -> ZarrV3DeclarationJSON:
+) -> ZarrV3MandatoryDeclarationJSON:
     """Draw a data type declaration of one of the definitions named in `among`.
 
     Parameters
@@ -357,7 +357,7 @@ def data_type_declarations(
 
     Returns
     -------
-    ZarrV3DeclarationJSON
+    ZarrV3MandatoryDeclarationJSON
         The drawn declaration, in any spelling the spec allows.
     """
     definition = scope_of(strategies).data_types[draw(st.sampled_from(among))]

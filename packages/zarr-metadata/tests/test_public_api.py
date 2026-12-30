@@ -41,7 +41,10 @@ EXPECTED = [
     "ZarrV3ConsolidatedMetadataJSON",
     "ZarrV3ConsolidatedMetadataEnvelopeJSON",
     "ZarrV3NamedConfigJSON",
+    "ZarrV3ExtensionName",
     "ZarrV3DeclarationJSON",
+    "ZarrV3MandatoryNamedConfigJSON",
+    "ZarrV3MandatoryDeclarationJSON",
     "JSONValue",
     # Category A' — metadata models (in-memory dataclasses over the documents)
     "ZarrV2ArrayMetadata",
@@ -334,6 +337,8 @@ _STANDALONE_VOCAB = frozenset(
         # What kind of numbers a data type's values are, as `StorageClass` says how they are stored.
         "NumberClass",
         "NodePath",
+        # The constraint on a string that `check` reads beside the annotated-types ones.
+        "Pattern",
         # The result of reading a declaration in a scope: `AcceptedDeclaration` (read by the
         # definition that claims its name), `UnclaimedDeclaration`, or `RefusedDeclaration`.
         # `ResolvedDeclaration` is the union of the three.

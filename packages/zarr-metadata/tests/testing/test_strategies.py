@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, assert_type, cast, get_args, get_origin
 
 import pytest
 from hypothesis import event, find, given, settings
@@ -54,6 +54,7 @@ from zarr_metadata.testing.strategies import (
     pipelines,
 )
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
+from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
 from zarr_metadata.v3._definition import (
     chunk_grid_lengths,
     no_pipelines,
@@ -97,7 +98,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from zarr_metadata._common import JSONValue
-    from zarr_metadata.v3 import ZarrV3DeclarationJSON
     from zarr_metadata.v3._definition import Lengths
 
 _IN_SCOPE = frozenset(
@@ -410,6 +410,12 @@ def _declaration_forms(definition: Definition[Any]) -> list[DeclarationForm]:
     if definition.requires_configuration:
         return ["configured", "must_understand"]
     return ["bare", "object", "configured", "must_understand"]
+
+
+def test_declarations_are_typed_by_the_kind_of_their_definition() -> None:
+    """A type checker reads a declaration drawn for a data type as `ZarrV3MandatoryDeclarationJSON`, and one drawn for a codec as `ZarrV3DeclarationJSON`."""
+    assert_type(declarations(INT8_DATA_TYPE), st.SearchStrategy[ZarrV3MandatoryDeclarationJSON])
+    assert_type(declarations(GZIP_CODEC), st.SearchStrategy[ZarrV3DeclarationJSON])
 
 
 def _form_of(declaration: ZarrV3DeclarationJSON) -> set[DeclarationForm]:

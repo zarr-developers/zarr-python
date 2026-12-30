@@ -73,7 +73,7 @@ if TYPE_CHECKING:
 
     from zarr_metadata._common import JSONValue
     from zarr_metadata.testing._strategy import Strategies
-    from zarr_metadata.v3 import ZarrV3DeclarationJSON
+    from zarr_metadata.v3 import ZarrV3MandatoryDeclarationJSON
 
 FloatWidth = Literal[16, 32, 64]
 
@@ -341,7 +341,7 @@ A configuration has a unit and a scale factor, the number of units in one tick.
 """
 
 
-def _fixed_size(strategies: Strategies) -> st.SearchStrategy[ZarrV3DeclarationJSON]:
+def _fixed_size(strategies: Strategies) -> st.SearchStrategy[ZarrV3MandatoryDeclarationJSON]:
     """Return a strategy for a data type declaration whose values have a fixed size.
 
     A struct's field types must be such data types. "Variable-length data types (e.g.
