@@ -85,7 +85,7 @@ from zarr_metadata._typed_json import (
     typeddict_keys,
     unread_in,
 )
-from zarr_metadata.definition._envelope import ENVELOPE_KEYS, envelope_problems, name_problem
+from zarr_metadata.definition._envelope import envelope_problems, name_problem
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -1439,10 +1439,20 @@ def _checker(shape: type) -> _Checker:
 
 
 @functools.cache
-def _declaring(shape: type) -> frozenset[str]:
+def declaring_members(shape: type) -> frozenset[str]:
     """Return the members of `shape`, a TypedDict, whose values may hold a declaration.
 
-    A search for declarations walks only these members.
+    A context reads these members. A search for declarations walks only these members.
+
+    Parameters
+    ----------
+    shape : type
+        The TypedDict of a document.
+
+    Returns
+    -------
+    frozenset of str
+        The names of the members.
     """
     held: set[str] = set()
     for key, (annotation, _) in typeddict_keys(shape).members.items():
@@ -1492,16 +1502,19 @@ def _as_written(declaration: _NestedDeclaration) -> JSONValue:
     return None if declaration.json is UNSET else declaration.json
 
 
-def _envelope_keys_only(declaration: _NestedDeclaration) -> JSONValue:
-    """Return a nested declaration as written, without undeclared envelope members.
+def _without_unknown_envelope_keys(
+    declaration: _NestedDeclaration, unknown_keys: Mapping[Loc, set[str | int]]
+) -> JSONValue:
+    """Return a nested declaration as written, without its unknown envelope members.
 
-    The members its envelope TypedDict does not declare are reported and left out. The
-    checker treats a member that a closed TypedDict does not declare the same way.
+    `unknown_keys` holds, for the location of each envelope, the names of the members
+    that the check of the envelope reported as unknown.
     """
-    if not isinstance(declaration.json, Mapping):
-        return _as_written(declaration)
-    envelope = cast("Mapping[str, JSONValue]", declaration.json)
-    return {key: value for key, value in envelope.items() if key in ENVELOPE_KEYS}
+    written = _as_written(declaration)
+    keys = unknown_keys.get(declaration.loc)
+    if keys is None or not isinstance(written, Mapping):
+        return written
+    return {key: value for key, value in written.items() if key not in keys}
 
 
 def _put_back(
@@ -1728,13 +1741,24 @@ def _configuration_checked(
         `unknown_key` is found.
     """
     typed, found, nested = _typed(shape, value, loc)
-    problems = (
-        *found,
-        *(problem for declaration in nested for problem in _unread_problems(declaration)),
+    nested_problems = tuple(
+        problem for declaration in nested for problem in _unread_problems(declaration)
     )
+    problems = (*found, *nested_problems)
     if not _usable(problems):
         return None, problems
-    return cast("T", _put_back(typed, _envelope_keys_only, nested)), problems
+
+    # An unknown key is the only problem that still leaves a usable value. The problems
+    # the envelope check reported decide which keys are left out, for every kind of
+    # declaration.
+    unknown_keys: dict[Loc, set[str | int]] = {}
+    for issue in nested_problems:
+        if len(issue.loc) != 0:
+            unknown_keys.setdefault(issue.loc[:-1], set()).add(issue.loc[-1])
+    restored = _put_back(
+        typed, lambda declaration: _without_unknown_envelope_keys(declaration, unknown_keys), nested
+    )
+    return cast("T", restored), problems
 
 
 @dataclass(frozen=True, slots=True)
@@ -1750,17 +1774,28 @@ class TypedDocument(Generic[T]):
     Every required member is there, and each member holds what its annotation says. A
     declaration's envelope is checked only in part, as described below.
 
-    None when the document is not that. This happens when a member has a problem of its
-    type. It also happens when a member holds a declaration that is not JSON, has no
-    name, or has a configuration that is not an object (`_named`). A declaration is not
-    JSON when a value in it has no JSON type or is nested past the depth limit. A check
-    that compares one member with another therefore reads a typed document or does not
-    run. A definition's `rules` are run on the same condition.
+    None when the document is not that. This happens when a key is not a string, when a
+    required member is missing, and when a member has a problem of its type. In a
+    document that takes no other members (a v2 group), it also happens when the
+    document has a key the TypedDict does not declare. It also happens when a member
+    holds a declaration that is not JSON, has no name, or has a configuration that is
+    not an object (`_named`). A declaration is not JSON when a value in it has no JSON
+    type or is nested past the depth limit. A model is built only from a typed
+    document. A check of one member against another runs only on a typed document.
 
     The rest of a declaration's envelope is not checked here. A `must_understand` that
     is not a boolean, or a member the envelope does not declare, is reported when the
-    context reads the declaration. A check that reads the typed document reads each
-    declaration as the context read it, not from here.
+    context reads the declaration. A check reads each declaration as the context read
+    it, not from here.
+    """
+    members: dict[str, object]
+    """Each member the TypedDict declares that has no problem of its type, refined, by name.
+
+    The members are present whether or not `document` is None. When `document` is not
+    None, it holds the same members. The declarations a context reads are read from
+    here (`read_member`). `read_member` also takes from here whether a v2 `compressor`
+    or `filters` is `null`. A declaration is here as written, or None when it is not
+    JSON. `declarations` gives the location of each declaration.
     """
     declarations: tuple[_NestedDeclaration, ...]
     """Each declaration held by a member that has no problem of its type, in order.
@@ -1804,8 +1839,9 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
     Returns
     -------
     TypedDocument
-        The typed document. Its `document` is None unless `doc` is a `shape`. A check
-        that needs two members reads them from `document`.
+        The typed document. Its `document` is None unless `doc` is a `shape`. Its
+        `members` holds each member that has no problem of its type. A context reads
+        the declarations of those members.
     """
     keys = typeddict_keys(shape)
     extension_fields: dict[str, object] = {}
@@ -1832,7 +1868,7 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
             if key not in wrong
         }
     )
-    declaring = _declaring(shape)
+    declaring = declaring_members(shape)
     nested: list[_NestedDeclaration] = []
     members: dict[str, object] = {}
     for key, value in kept.items():
@@ -1845,7 +1881,11 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
     # document.
     sound = len(problems) == 0 and all(_named(declaration) for declaration in nested)
     return TypedDocument(
-        cast("T", members) if sound else None, tuple(nested), extension_fields, problems
+        cast("T", members) if sound else None,
+        members,
+        tuple(nested),
+        extension_fields,
+        problems,
     )
 
 
@@ -1885,6 +1925,59 @@ def read_found(
         declaration.loc,
     )
     return resolved, within((*found, *_sized(declaration, resolved)), at)
+
+
+def read_member(
+    typed: TypedDocument[Any], key: str, context: Context, at: Loc = ()
+) -> tuple[ResolvedDeclaration[Any] | tuple[ResolvedDeclaration[Any], ...] | None, Problems]:
+    """Read the declarations that a member of a typed document holds, in `context`.
+
+    Each declaration is read the way `read_found` reads it. A member that is a
+    declaration is read as that declaration. A member that is a list of declarations is
+    read as each one, in order, and an empty list gives an empty tuple. A v2
+    `compressor` or `filters` that is `null` is read as None: `typed_document` finds no
+    declaration there. A `null` where the annotation takes one declaration and no
+    `null` (a v3 `data_type`, a v2 `dtype`) is read as a declaration, and the context
+    refuses it. A declaration nested deeper than an entry of the member's list is
+    listed with the entries, and its position is not kept. No document a reader types
+    has such a declaration.
+
+    Parameters
+    ----------
+    typed : TypedDocument
+        The document, typed by `typed_document`.
+    key : str
+        The name of the member. Its annotation holds a declaration
+        (`declaring_members`), and it has no problem of its type
+        (`TypedDocument.members`).
+    context : Context
+        The context to read the declarations in.
+    at : Loc, optional
+        The location of the document within the input document. Defaults to the root.
+
+    Returns
+    -------
+    tuple of (ResolvedDeclaration or tuple of ResolvedDeclaration or None, Problems)
+        The member as the context read it. Then every problem, located in the document.
+        A member that holds a value that is not a declaration is still read, and the
+        context's reading reports the reason.
+    """
+    depth = len(at)
+    read: list[ResolvedDeclaration[Any]] = []
+    problems: list[ValidationProblem] = []
+    alone = False
+    for declaration in typed.declarations:
+        if declaration.loc[depth] != key:
+            continue
+        resolved, found = read_found(declaration, context, at)
+        read.append(resolved)
+        problems.extend(found)
+        alone = alone or len(declaration.loc) == depth + 1
+    if alone:
+        return read[0], tuple(problems)
+    if typed.members[key] is None:
+        return None, ()
+    return tuple(read), tuple(problems)
 
 
 def named_configuration(
@@ -3680,6 +3773,7 @@ __all__ = [
     "declaration_kind",
     "declaration_locations",
     "declarations_of",
+    "declaring_members",
     "document_json",
     "filed_under",
     "fill_value_as_written",
@@ -3695,6 +3789,7 @@ __all__ = [
     "no_fill_value_named",
     "no_rules",
     "read_found",
+    "read_member",
     "read_only",
     "resolve",
     "resolve_refined",

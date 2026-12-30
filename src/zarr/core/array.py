@@ -1613,7 +1613,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         )
         if hasattr(out_array, "shape"):
             # restore shape
-            out_array = cast("NDArrayLikeOrScalar", np.array(out_array).reshape(indexer.sel_shape))
+            out_array = np.array(out_array).reshape(indexer.sel_shape)
         return out_array
 
     async def _save_metadata(self, metadata: ArrayMetadata, ensure_parents: bool = False) -> None:
@@ -5916,7 +5916,7 @@ async def _set_selection(
         if isinstance(array_like, np._typing._SupportsArrayFunc):
             # TODO: need to handle array types that don't support __array_function__
             # like PyTorch and JAX
-            array_like_ = cast("np._typing._SupportsArrayFunc", array_like)
+            array_like_ = array_like
         value = np.asanyarray(value, dtype=value_dtype, like=array_like_)
     else:
         if not hasattr(value, "shape"):

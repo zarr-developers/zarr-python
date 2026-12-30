@@ -222,8 +222,8 @@ raw = {
 reading = read_array_metadata_v3(raw)
 for problem in reading.problems:
     print(problem.loc, problem.kind)
-# ('fill_value',) invalid_value
 # ('chunk_grid', 'configuration', 'chunk_shape') invalid_value
+# ('fill_value',) invalid_value
 # ('codecs', 0, 'configuration') missing_key
 ```
 

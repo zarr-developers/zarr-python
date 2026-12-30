@@ -1101,17 +1101,13 @@ class OIndex:
         fields, new_selection = pop_fields(selection)
         new_selection = ensure_tuple(new_selection)
         new_selection = replace_lists(new_selection)
-        return self.array.get_orthogonal_selection(
-            cast("OrthogonalSelection", new_selection), fields=fields
-        )
+        return self.array.get_orthogonal_selection(new_selection, fields=fields)
 
     def __setitem__(self, selection: OrthogonalSelection, value: npt.ArrayLike) -> None:
         fields, new_selection = pop_fields(selection)
         new_selection = ensure_tuple(new_selection)
         new_selection = replace_lists(new_selection)
-        return self.array.set_orthogonal_selection(
-            cast("OrthogonalSelection", new_selection), value, fields=fields
-        )
+        return self.array.set_orthogonal_selection(new_selection, value, fields=fields)
 
 
 @dataclass(frozen=True)
@@ -1128,9 +1124,7 @@ class AsyncOIndex[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         fields, new_selection = pop_fields(selection)
         new_selection = ensure_tuple(new_selection)
         new_selection = replace_lists(new_selection)
-        return await self.array.get_orthogonal_selection(
-            cast(OrthogonalSelection, new_selection), fields=fields
-        )
+        return await self.array.get_orthogonal_selection(new_selection, fields=fields)
 
 
 @dataclass(frozen=True)
@@ -1301,10 +1295,7 @@ class CoordinateIndexer(Indexer):
             if dim_sel.dtype.kind == "u":
                 boundscheck_indices(dim_sel, dim_len)
         # keep indices integral: uint64 against a signed offset promotes to float
-        selection_normalized = cast(
-            "CoordinateSelectionNormalized",
-            tuple(np.asarray(s, dtype=np.intp) for s in selection_normalized),
-        )
+        selection_normalized = tuple(np.asarray(s, dtype=np.intp) for s in selection_normalized)
 
         # Optimization for a single sorted, in-bounds, 1-D integer coordinate array over a
         # regular (fixed-size) chunk grid. The general path below makes several full passes over

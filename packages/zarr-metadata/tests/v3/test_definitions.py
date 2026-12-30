@@ -51,6 +51,7 @@ from zarr_metadata.typed_json import (
 )
 from zarr_metadata.v2.definition import (
     CORE_V2_CONTEXT,
+    ZarrV2CodecDeclaration,
     ZarrV2CodecDefinition,
     ZarrV2DataTypeDeclaration,
 )
@@ -369,6 +370,12 @@ class _HoldsANestedV2DataType(TypedDict, closed=True):
     nested: _HoldsAV2DataType
 
 
+class _HoldsAV2Codec(TypedDict, closed=True):
+    """A v3 configuration with a member that holds a v2 codec declaration."""
+
+    inner: ZarrV2CodecDeclaration
+
+
 class _HoldsV3Codecs(TypedDict, closed=True):
     """A v2 configuration with a member that holds an array of v3 codec declarations."""
 
@@ -406,6 +413,12 @@ class _HoldsV3Codecs(TypedDict, closed=True):
             lambda: ZarrV2CodecDefinition(name="acme_mix", configuration=_HoldsV3Codecs),
             "ZarrV3CodecDeclaration",
         ),
+        (
+            lambda: ArrayArrayCodecDefinition(
+                name="acme.mix", configuration=_HoldsAV2Codec, size="static"
+            ),
+            "ZarrV2CodecDeclaration",
+        ),
     ],
     ids=[
         "v3-holding-v2",
@@ -413,6 +426,7 @@ class _HoldsV3Codecs(TypedDict, closed=True):
         "v3-holding-an-array-of-v2",
         "v3-holding-v2-nested",
         "v2-holding-an-array-of-v3",
+        "v3-holding-a-v2-codec",
     ],
 )
 def test_error_a_configuration_holding_a_declaration_of_the_other_format(
