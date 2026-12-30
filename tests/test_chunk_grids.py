@@ -540,8 +540,8 @@ def test_rectilinear_zero_extent_matches_resize() -> None:
         created = zarr.create_array(store={}, shape=(0,), chunks=[[2, 2]], dtype="int64")
         resized = zarr.create_array(store={}, shape=(4,), chunks=[[2, 2]], dtype="int64")
         resized.resize((0,))
-        created_meta = cast(dict[str, Any], created.metadata.to_dict())
-        resized_meta = cast(dict[str, Any], resized.metadata.to_dict())
+        created_meta = created.metadata.to_dict()
+        resized_meta = resized.metadata.to_dict()
         assert created_meta["chunk_grid"] == resized_meta["chunk_grid"]
         assert created_meta["shape"] == resized_meta["shape"] == (0,)
 
