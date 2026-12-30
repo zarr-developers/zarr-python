@@ -41,9 +41,10 @@ declarations are at the extension points, such as codecs, chunk grids and data
 types. In a v2 document they are the `dtype`, `compressor` and `filters`. An array
 reader checks the fill value against the data type the document names. It checks the
 chunk grid (in v2, the `chunks`) against the shape. A v3 reader also checks the
-codecs as a pipeline, each codec against the chunk it receives. A v3 reader compares
-the members of an array only once each has its type. Fixing a problem can therefore
-reveal another.
+codecs as a pipeline, each codec against the chunk it receives. A reader compares
+the members of an array only on a document that meets the conditions listed under
+"Checks across the document" on the docs page "What the readers check". Fixing a
+problem can therefore reveal another.
 
 A reader accepts a declaration that nothing in its context claims, such as an unknown
 codec or an unknown top-level member. A model lists each one that a reader must
