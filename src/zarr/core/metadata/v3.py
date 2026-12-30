@@ -741,7 +741,9 @@ class ArrayV3Metadata(Metadata):
         extra_fields = out_dict.pop("extra_fields")
         out_dict = out_dict | extra_fields  # type: ignore[operator]
 
-        out_dict["chunk_grid"] = self.chunk_grid.to_dict()
+        # The chunk grid documents are TypedDicts, which mypy treats as
+        # `Mapping[str, object]` rather than as a JSON mapping.
+        out_dict["chunk_grid"] = cast("JSON", self.chunk_grid.to_dict())
 
         out_dict["fill_value"] = self.data_type.to_json_scalar(
             self.fill_value, zarr_format=self.zarr_format
