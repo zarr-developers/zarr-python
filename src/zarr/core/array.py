@@ -6138,11 +6138,11 @@ async def _append(
     data_shape_preserved = tuple(s for i, s in enumerate(data.shape) if i != axis)
     if self_shape_preserved != data_shape_preserved:
         raise ValueError(
-            f"shape of data to append is not compatible with the array. "
-            f"The shape of the data is ({data_shape_preserved})"
-            f"and the shape of the array is ({self_shape_preserved})."
-            "All dimensions must match except for the dimension being "
-            "appended."
+            "shape of data to append is not compatible with the array. "
+            f"The shape of the data is {tuple(data.shape)} "
+            f"and the shape of the array is {array.shape}. "
+            f"All dimensions must match except for dimension {axis}, "
+            "the dimension being appended."
         )
     # remember old shape
     old_shape = array.shape
