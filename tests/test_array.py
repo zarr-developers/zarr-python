@@ -834,6 +834,32 @@ def test_resize_1d(store: MemoryStore, zarr_format: ZarrFormat) -> None:
     assert new_shape == result.shape
 
 
+@pytest.mark.parametrize("delete_outside_chunks", [True, False])
+def test_resize_delete_outside_chunks(zarr_format: ZarrFormat, delete_outside_chunks: bool) -> None:
+    """Synchronous resize must expose the same preservation option as AsyncArray."""
+    arr = zarr.create_array(
+        store=MemoryStore(),
+        shape=(4,),
+        chunks=(2,),
+        dtype="i4",
+        fill_value=0,
+        zarr_format=zarr_format,
+    )
+    arr[:] = [1, 2, 3, 4]
+    arr.resize((2,), delete_outside_chunks=delete_outside_chunks)
+    np.testing.assert_array_equal(arr[:], [1, 2])
+    arr.resize((4,))
+    expected = [1, 2, 0, 0] if delete_outside_chunks else [1, 2, 3, 4]
+    np.testing.assert_array_equal(arr[:], expected)
+
+
+def test_resize_signatures_match() -> None:
+    assert (
+        inspect.signature(Array.resize).parameters
+        == inspect.signature(AsyncArray.resize).parameters
+    )
+
+
 @pytest.mark.parametrize("chunks", [(1,), (2,), (4,)])
 def test_resize_sharded_keeps_cells_beyond_shape(chunks: tuple[int, ...]) -> None:
     """A shard kept by a shrinking resize keeps its cells beyond the new shape, and a
