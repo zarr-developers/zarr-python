@@ -150,13 +150,21 @@ async def test_create_creates_parents(store: Store, zarr_format: ZarrFormat) -> 
 
 @pytest.mark.parametrize("store", ["memory"], indirect=True)
 @pytest.mark.parametrize("root_name", ["", "/", "a", "/a"])
-@pytest.mark.parametrize("branch_name", ["foo", "/foo", "foo/bar", "/foo/bar"])
+@pytest.mark.parametrize(
+    "branch_name", ["foo", "/foo", "foo/bar", "/foo/bar", "__foo", "foo/__bar", "zarr.json"]
+)
 def test_group_name_properties(
     store: Store, zarr_format: ZarrFormat, root_name: str, branch_name: str
 ) -> None:
     """
     Test that the path, name, and basename attributes of a group and its subgroups are consistent
     """
+    # The Zarr format 3 specification reserves node names that start with "__" and the name
+    # "zarr.json". Zarr format 2 reserves neither, so such names must keep working there.
+    basename = branch_name.split("/")[-1]
+    if zarr_format == 3 and (basename.startswith("__") or basename == "zarr.json"):
+        pytest.skip("reserved node name in Zarr format 3")
+
     root = Group.from_store(store=StorePath(store=store, path=root_name), zarr_format=zarr_format)
     assert root.path == normalize_path(root_name)
     assert root.name == f"/{root.path}"
@@ -168,7 +176,7 @@ def test_group_name_properties(
     else:
         assert branch.path == "/".join([root.path, normalize_path(branch_name)])
     assert branch.name == f"/{branch.path}"
-    assert branch.basename == branch_name.split("/")[-1]
+    assert branch.basename == basename
 
 
 @pytest.mark.parametrize("consolidated_metadata", [True, False])

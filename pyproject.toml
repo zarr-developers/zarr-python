@@ -427,6 +427,9 @@ filterwarnings = [
     "error",
     "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
     "ignore:Numcodecs codecs are not in the Zarr version 3 specification.*:UserWarning",
+    # CuPy imports numpy.typing.NBitBase, which emits this warning from NumPy 2.6. Zarr imports CuPy
+    # when pytest loads the zarr.testing plugin, so the warning stops the GPU tests before collection.
+    "ignore:`NBitBase` is deprecated:DeprecationWarning",
     # "(in|while)" and "(in|on|while)" below: an error in a finalizer is reported as
     # "Exception ignored in: ..." up to Python 3.13, and as "Exception ignored while ..." from 3.14.
     # Weakref callbacks, which s3fs uses, can also say "Exception ignored on calling ..." from 3.14.

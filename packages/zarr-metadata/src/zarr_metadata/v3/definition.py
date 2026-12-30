@@ -102,11 +102,13 @@ array's data type declaration, with None for unknown parts.
   `canonical` receives the configuration alone. For example, `bytes` drops an `endian`
   when each value takes one byte.
 
-A reading reads the codec declarations as a pipeline, once each member of the document
-has its type. It first checks their order: array -> array codecs, one array -> bytes
-codec, bytes -> bytes codecs. It then checks each codec against the chunk it receives,
-and records a `Stage` for each codec with that chunk. Each contained pipeline is read
-the same way, and its stages are stored in the codec's `Stage.inner`.
+A reading reads the codec declarations as a pipeline on a document that meets the
+conditions listed under "Checks across the document" on the docs page "What the
+readers check". The reading first checks the order of the codecs: array -> array
+codecs, one array -> bytes codec, bytes -> bytes codecs. It then checks each codec
+against the chunk it receives, and records a `Stage` for each codec with that chunk.
+Each contained pipeline is read the same way, and its stages are stored in the codec's
+`Stage.inner`.
 
 The next codec receives `Chunk()`, a chunk with nothing known about it, after a codec
 the context did not read and after a codec that does not declare its output. `Chunk()`
