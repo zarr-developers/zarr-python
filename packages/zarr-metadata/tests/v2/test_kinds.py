@@ -5,10 +5,20 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from typing_extensions import TypedDict
 
-from zarr_metadata.definition import EmptyConfiguration
+from zarr_metadata.definition import AcceptedDeclaration, EmptyConfiguration
+from zarr_metadata.definition._definition import declaration_kind
+from zarr_metadata.model import ZarrV2ArrayMetadata, read_array_metadata_v2
+from zarr_metadata.v2 import definition as v2_definition
 from zarr_metadata.v2._definition import parse_typestr
-from zarr_metadata.v2.definition import ZarrV2CodecDefinition, ZarrV2DataTypeDefinition
+from zarr_metadata.v2.definition import (
+    CORE_V2_CONTEXT,
+    ZarrV2CodecDeclaration,
+    ZarrV2CodecDefinition,
+    ZarrV2Context,
+    ZarrV2DataTypeDefinition,
+)
 
 Loc = tuple[str | int, ...]
 
@@ -176,3 +186,50 @@ def test_error_a_v2_definition_is_named_as_its_format_names_one() -> None:
         ZarrV2CodecDefinition(name="", configuration=EmptyConfiguration)
     with pytest.raises(TypeError, match="is how a document writes"):
         ZarrV2DataTypeDefinition(name="<f4", configuration=EmptyConfiguration)
+
+
+class _Wraps(TypedDict, closed=True):
+    """A v2 codec's parameters with a member that holds another v2 codec."""
+
+    inner: ZarrV2CodecDeclaration
+
+
+def test_read_configuration_keeps_a_nested_v2_codec_id_and_parameters() -> None:
+    definition = ZarrV2CodecDefinition(name="acme_wrap", configuration=_Wraps)
+    written = {"inner": {"id": "zlib", "level": 1}}
+    assert definition.read_configuration(written) == (written, ())
+
+
+_WRAP_CONTEXT = CORE_V2_CONTEXT.union(
+    ZarrV2Context(codecs=[ZarrV2CodecDefinition(name="acme_wrap", configuration=_Wraps)])
+)
+
+
+_WRAPPED = {
+    **ZarrV2ArrayMetadata.create_default().to_json(),
+    "compressor": {"id": "acme_wrap", "inner": {"id": "zlib", "level": 1}},
+    "filters": [{"id": "zlib", "level": 2}],
+}
+"""A v2 array document whose compressor holds another codec."""
+
+
+def test_a_v2_codec_declaration_is_read_as_a_codec_wherever_its_alias_annotates_a_member() -> None:
+    """`ZarrV2CodecDeclaration` annotates a member that holds a v2 codec, and a context reads what the member holds as a v2 codec. The members are a document's `compressor`, each entry of its `filters`, and a member of a codec's own parameters. The alias is public, beside `ZarrV2DataTypeDeclaration`."""
+    assert declaration_kind(ZarrV2CodecDeclaration) is ZarrV2CodecDefinition
+    assert {"ZarrV2CodecDeclaration", "ZarrV2DataTypeDeclaration"} <= set(v2_definition.__all__)
+    reading = read_array_metadata_v2(_WRAPPED, context=_WRAP_CONTEXT)
+    assert reading.problems == ()
+    assert [(loc, type(found), found.name) for loc, found in reading.declarations()] == [
+        (("dtype",), AcceptedDeclaration, "|u1"),
+        (("compressor",), AcceptedDeclaration, "acme_wrap"),
+        (("compressor", "inner"), AcceptedDeclaration, "zlib"),
+        (("filters", 0), AcceptedDeclaration, "zlib"),
+    ]
+
+
+def test_error_a_problem_in_a_v2_codec_that_a_codec_holds_is_located_where_it_is_written() -> None:
+    """A problem in a v2 codec that another codec's parameters hold is located in the document, through the member that holds it."""
+    bad = {**_WRAPPED, "compressor": {"id": "acme_wrap", "inner": {"id": "zlib", "level": 99}}}
+    assert [
+        (p.loc, p.kind) for p in read_array_metadata_v2(bad, context=_WRAP_CONTEXT).problems
+    ] == [(("compressor", "inner", "level"), "invalid_value")]

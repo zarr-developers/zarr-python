@@ -461,32 +461,6 @@ def is_object(value: object) -> TypeGuard[Mapping[object, object]]:
     return type(value) is dict or isinstance(value, Mapping)
 
 
-def refined_object(value: object) -> dict[str, JSONValue]:
-    """Refine `value`, an object that a read found no problems in.
-
-    Parameters
-    ----------
-    value : object
-        The document.
-
-    Returns
-    -------
-    dict of str to JSONValue
-        The refined document.
-
-    Raises
-    ------
-    TypeError
-        If `value` is not a JSON object. This cannot happen after a read that found no
-        problems.
-    """
-    refined, _ = refine_json(value)
-    if not isinstance(refined, dict):
-        msg = f"expected an object a read found nothing wrong with, got {shown(value)}"
-        raise TypeError(msg)
-    return refined
-
-
 def object_at(document: Mapping[str, JSONValue], key: str) -> dict[str, JSONValue]:
     """Return the object at `key` in the refined `document`, where a read found one.
 

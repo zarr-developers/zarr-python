@@ -1656,9 +1656,9 @@ def test_get_coordinate_selection_1d_raises(store: StorePath, case: ExpectFail[A
     a = np.arange(30, dtype=int)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(7,))
     with case.raises():
-        z.get_coordinate_selection(case.input)  # type: ignore[arg-type]
+        z.get_coordinate_selection(case.input)
     with case.raises():
-        z.vindex[case.input]  # type: ignore[index]
+        z.vindex[case.input]
 
 
 @pytest.mark.parametrize("case", _COORD_2D_CASES, ids=lambda c: c.id)
@@ -1677,7 +1677,7 @@ def test_get_coordinate_selection_2d_raises(store: StorePath, case: ExpectFail[A
     a = np.arange(60, dtype=int).reshape(12, 5)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(5, 2))
     with case.raises():
-        z.get_coordinate_selection(case.input)  # type: ignore[arg-type]
+        z.get_coordinate_selection(case.input)
 
 
 def _test_set_coordinate_selection(
@@ -1983,9 +1983,9 @@ def test_get_mask_selection_1d_raises(store: StorePath, case: ExpectFail[Any]) -
     a = np.arange(30, dtype=int)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(7,))
     with case.raises():
-        z.get_mask_selection(case.input)  # type: ignore[arg-type]
+        z.get_mask_selection(case.input)
     with case.raises():
-        z.vindex[case.input]  # type: ignore[index]
+        z.vindex[case.input]
 
 
 @pytest.mark.parametrize("case", _MASK_2D_CASES, ids=lambda c: c.id)
@@ -2002,7 +2002,7 @@ def test_get_mask_selection_2d_raises(store: StorePath, case: ExpectFail[Any]) -
     a = np.arange(60, dtype=int).reshape(12, 5)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(5, 2))
     with case.raises():
-        z.vindex[case.input]  # type: ignore[index]
+        z.vindex[case.input]
 
 
 def _test_set_mask_selection(
@@ -2036,9 +2036,9 @@ def test_set_mask_selection_1d_raises(store: StorePath, case: ExpectFail[Any]) -
     a = np.arange(30, dtype=int)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(7,))
     with case.raises():
-        z.set_mask_selection(case.input, 42)  # type: ignore[arg-type]
+        z.set_mask_selection(case.input, 42)
     with case.raises():
-        z.vindex[case.input] = 42  # type: ignore[index]
+        z.vindex[case.input] = 42
 
 
 @pytest.mark.parametrize("case", _MASK_2D_CASES, ids=lambda c: c.id)

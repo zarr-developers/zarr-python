@@ -593,37 +593,48 @@ SHARD_OF_TWO = {
     },
 }
 """A shard with two inner chunk lengths, which `_array()`'s one axis does not have, and an inner transpose of one axis, which the shard's two lengths do not have."""
-NO_FILL_VALUE = [(("fill_value",), "missing_key")]
+
+
+NO_FILL_VALUE = (("fill_value",), "missing_key")
+GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
+"""The problem of `TWO_LENGTHS` over `_array()`'s one dimension."""
 
 
 @pytest.mark.parametrize(
     ("doc", "expected"),
     [
-        # Each of these documents has a second problem that only comparing
-        # two members finds.
+        # In each of these documents a member is missing, has not its type
+        # or is not a declaration. Each also has a problem between two
+        # other members, which is not reported until the first is fixed.
         (_array(shape="x", fill_value="high"), [(("shape",), "invalid_type")]),
-        (_array(shape=[-1], fill_value=300), [(("shape", 0), "invalid_value")]),
-        ({**_without("fill_value"), "chunk_grid": TWO_LENGTHS}, NO_FILL_VALUE),
-        ({**_without("fill_value"), "dimension_names": ["x", "y"]}, NO_FILL_VALUE),
-        ({**_without("fill_value"), "codecs": [TRANSPOSE_TWO, "bytes"]}, NO_FILL_VALUE),
-        # The codecs are not read as a pipeline, so their order is not
-        # checked, and a shard does not check its inner codecs against
-        # the chunk lengths it writes.
-        ({**_without("fill_value"), "codecs": ["bytes", "bytes"]}, NO_FILL_VALUE),
-        ({**_without("fill_value"), "codecs": [SHARD_OF_TWO]}, NO_FILL_VALUE),
+        ({**_without("fill_value"), "chunk_grid": TWO_LENGTHS}, [NO_FILL_VALUE]),
+        ({**_without("fill_value"), "dimension_names": ["x", "y"]}, [NO_FILL_VALUE]),
+        ({**_without("fill_value"), "codecs": [TRANSPOSE_TWO, "bytes"]}, [NO_FILL_VALUE]),
+        ({**_without("fill_value"), "codecs": ["bytes", "bytes"]}, [NO_FILL_VALUE]),
         (
             _array(dimension_names=5, chunk_grid=TWO_LENGTHS),
             [(("dimension_names",), "invalid_type")],
         ),
-        # A member that holds something that is not a declaration.
         (_array(data_type=math.nan, chunk_grid=TWO_LENGTHS), [(("data_type",), "invalid_type")]),
         (_array(data_type=5, dimension_names=["x", "y"]), [(("data_type",), "invalid_type")]),
         (
             _array(storage_transformers=[{"name": "acme.t", "configuration": 5}], fill_value="x"),
             [(("storage_transformers", 0, "configuration"), "invalid_type")],
         ),
+        (
+            {**_without("chunk_grid"), "dimension_names": ["x", "y"]},
+            [(("chunk_grid",), "missing_key")],
+        ),
+        (
+            _array(chunk_key_encoding=5, fill_value="high"),
+            [(("chunk_key_encoding",), "invalid_type")],
+        ),
+        (
+            _array(chunk_key_encoding={"configuration": {}}, codecs=["bytes", "bytes"]),
+            [(("chunk_key_encoding", "name"), "missing_key")],
+        ),
         # A declaration's own problem is a fact about that declaration, so
-        # it is reported either way.
+        # it is reported with every other problem of the document.
         (
             _array(shape="x", codecs=["bytes", GZIP_99]),
             [
@@ -631,27 +642,67 @@ NO_FILL_VALUE = [(("fill_value",), "missing_key")]
                 (("codecs", 1, "configuration", "level"), "invalid_value"),
             ],
         ),
+        # A storage transformer with no problem is still in the reading.
+        (
+            _array(shape="x", storage_transformers=[{"name": "acme.t", "must_understand": False}]),
+            [(("shape",), "invalid_type")],
+        ),
+        # In each of the documents below, the second problem is one that
+        # only a check reading the member with the first problem finds.
+        (_array(shape="x", chunk_grid=TWO_LENGTHS), [(("shape",), "invalid_type")]),
+        (_array(shape="x", dimension_names=["x", "y"]), [(("shape",), "invalid_type")]),
+        # The codecs are read as a pipeline from the grid's chunks over the
+        # shape. Without them, their order is not checked, and a shard does
+        # not check its inner codecs against the chunk lengths it writes.
+        (_array(shape="x", codecs=["bytes", "bytes"]), [(("shape",), "invalid_type")]),
+        (_array(shape=[-1], codecs=[SHARD_OF_TWO]), [(("shape", 0), "invalid_value")]),
+        (_array(chunk_grid=5, codecs=["bytes", "bytes"]), [(("chunk_grid",), "invalid_type")]),
+        # A member that holds something that is not a declaration.
+        (_array(data_type=5, fill_value="high"), [(("data_type",), "invalid_type")]),
+        (_array(data_type=math.nan, codecs=["bytes", "bytes"]), [(("data_type",), "invalid_type")]),
+        # One codec that is not a declaration, first or last, is enough:
+        # the order of these codecs is wrong, and is not checked.
+        (
+            _array(codecs=[{"name": "gzip", "configuration": 5}, "bytes"]),
+            [(("codecs", 0, "configuration"), "invalid_type")],
+        ),
+        (
+            _array(codecs=["bytes", {"name": "bytes", "configuration": 5}]),
+            [(("codecs", 1, "configuration"), "invalid_type")],
+        ),
     ],
     ids=[
-        "a-shape-that-is-not-an-array",
-        "a-negative-length",
+        "a-shape-that-is-not-an-array-and-a-fill-value-of-no-type",
         "no-fill-value-and-a-grid-of-two-axes",
         "no-fill-value-and-two-names",
         "no-fill-value-and-a-transpose-of-two-axes",
         "no-fill-value-and-codecs-out-of-order",
-        "no-fill-value-and-a-shard-of-two-axes",
-        "names-that-are-not-an-array",
-        "a-data-type-that-is-a-number-and-a-grid-of-two-axes",
+        "names-that-are-not-an-array-and-a-grid-of-two-axes",
+        "a-data-type-that-is-not-json-and-a-grid-of-two-axes",
         "a-data-type-that-is-a-number-and-two-names",
-        "a-storage-transformer-that-is-not-a-declaration",
-        "beside-a-codec-with-a-problem",
+        "a-storage-transformer-that-is-not-a-declaration-and-a-fill-value-of-no-type",
+        "no-chunk-grid-and-two-names",
+        "a-chunk-key-encoding-that-is-a-number-and-a-fill-value-of-no-type",
+        "a-chunk-key-encoding-with-no-name-and-codecs-out-of-order",
+        "a-shape-that-is-not-an-array-beside-a-codec-with-a-problem",
+        "a-shape-that-is-not-an-array-beside-a-storage-transformer",
+        "a-shape-that-is-not-an-array-under-a-grid-of-two-axes",
+        "a-shape-that-is-not-an-array-under-two-names",
+        "a-shape-that-is-not-an-array-and-codecs-out-of-order",
+        "a-negative-length-and-a-shard-of-two-axes",
+        "a-grid-that-is-a-number-and-codecs-out-of-order",
+        "a-data-type-that-is-a-number-and-a-fill-value-of-no-type",
+        "a-data-type-that-is-not-json-and-codecs-out-of-order",
+        "a-first-codec-that-is-not-a-declaration-and-codecs-out-of-order",
+        "a-last-codec-that-is-not-a-declaration-and-two-array-to-bytes-codecs",
     ],
 )
-def test_error_members_are_not_compared_in_a_document_that_is_not_typed(
+def test_error_no_check_between_members_runs_in_a_document_that_is_not_typed(
     doc: dict[Any, Any], expected: list[tuple[Loc, str]]
 ) -> None:
-    """In a document with a member that is missing, has not its type, or holds something that is not a declaration, the reader reports that, and each declaration's own problems, and does not compare one member with another. Nothing is known about the chunk, the codecs are not read as a pipeline, and each declaration is still in the reading."""
+    """The checks between members run only on a typed document. A member that is missing, has not its type or holds something that is not a declaration is reported, and a problem between two other members is not. A problem inside a declaration is still reported. The codecs are not read as a pipeline, and each declaration that was read is still in the reading."""
     reading = read_array_metadata_v3(doc)
+    assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     assert [stage.codec for stage in reading.pipeline] == [
         declaration for loc, declaration in reading.declarations() if loc[:-1] == ("codecs",)
@@ -663,24 +714,79 @@ def test_error_members_are_not_compared_in_a_document_that_is_not_typed(
     }
 
 
+_FAULTS: dict[str, object] = {
+    "dimension_names": ["x", "y"],
+    "extra": b"x",
+    "codecs": ["bytes", GZIP_99],
+    "storage_transformers": [{"name": "acme.t", "must_understand": 5}],
+    "chunk_key_encoding": {"name": "default", "configuration": {"separator": "x"}},
+    "chunk_grid": TWO_LENGTHS,
+    "shape": [4],
+    "data_type": {"name": "uint8", "configuration": {"x": 1}},
+    "zarr_format": 3,
+}
+"""Members of a v3 array document, written last member first, each with a problem a context or a check finds."""
+
+
 @pytest.mark.parametrize(
-    ("member", "own"),
+    ("doc", "expected"),
     [
-        ({}, []),
+        (
+            {**_FAULTS, 3: 4, "attributes": 5, "other": {1: 2}},
+            [
+                (),
+                ("node_type",),
+                ("fill_value",),
+                ("attributes",),
+                ("extra",),
+                ("other",),
+                ("data_type", "configuration", "x"),
+                ("chunk_key_encoding", "configuration", "separator"),
+                ("codecs", 1, "configuration", "level"),
+                ("storage_transformers", 0, "must_understand"),
+            ],
+        ),
+        (
+            {**_FAULTS, "fill_value": 300, "node_type": "array"},
+            [
+                ("extra",),
+                ("data_type", "configuration", "x"),
+                ("chunk_key_encoding", "configuration", "separator"),
+                ("codecs", 1, "configuration", "level"),
+                ("storage_transformers", 0, "must_understand"),
+                ("chunk_grid", "configuration", "chunk_shape"),
+                ("fill_value",),
+                ("dimension_names",),
+            ],
+        ),
+    ],
+    ids=["a-document-that-is-not-typed", "a-typed-document"],
+)
+def test_error_problems_come_by_type_then_by_declaration_then_by_check(
+    doc: dict[Any, Any], expected: list[Loc]
+) -> None:
+    """The problems of a v3 array document come in a fixed order, in any order it writes its members in: a key that is not a string; then each member's type, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare, in the order the document writes them; then the declarations each member holds, in the order the TypedDict declares the members; then each check of a member against the members it depends on, in the order the table of checks in `docs/validation-rules.md` lists them."""
+    assert [problem.loc for problem in read_array_metadata_v3(doc).problems] == expected
+
+
+@pytest.mark.parametrize(
+    ("member", "expected"),
+    [
+        ({}, [GRID_OF_TWO]),
         (
             {"codecs": ["bytes", GZIP_99]},
-            [(("codecs", 1, "configuration", "level"), "invalid_value")],
+            [(("codecs", 1, "configuration", "level"), "invalid_value"), GRID_OF_TWO],
         ),
-        ({"data_type": "BAD NAME"}, [(("data_type",), "invalid_value")]),
+        ({"data_type": "BAD NAME"}, [(("data_type",), "invalid_value"), GRID_OF_TWO]),
         (
             {"chunk_key_encoding": {"name": "default", "must_understand": 5}},
-            [(("chunk_key_encoding", "must_understand"), "invalid_type")],
+            [(("chunk_key_encoding", "must_understand"), "invalid_type"), GRID_OF_TWO],
         ),
         (
             {"codecs": [{"name": "bytes", "configuration": {"endian": "little"}, "x": 1}]},
-            [(("codecs", 0, "x"), "unknown_key")],
+            [(("codecs", 0, "x"), "unknown_key"), GRID_OF_TWO],
         ),
-        ({"acme.x": b"x"}, [(("acme.x",), "invalid_type")]),
+        ({"acme.x": b"x"}, [(("acme.x",), "invalid_type"), GRID_OF_TWO]),
     ],
     ids=[
         "alone",
@@ -691,31 +797,12 @@ def test_error_members_are_not_compared_in_a_document_that_is_not_typed(
         "an-extra-field-that-is-not-json",
     ],
 )
-def test_members_are_compared_in_a_typed_document(
-    member: dict[str, object], own: list[tuple[Loc, str]]
+def test_error_a_declaration_with_a_problem_is_still_compared(
+    member: dict[str, object], expected: list[tuple[Loc, str]]
 ) -> None:
-    """In a document in which each member is present and has its type, the reader compares the members: here it finds two lengths in a grid over one dimension. A problem inside a declaration, or in a member the spec does not define, is reported first and does not stop that."""
+    """A declaration with a problem of its own, whether or not the context refuses it for the problem, is still a declaration, so the checks that read it run: here the reader finds two lengths in a grid over one dimension, and reads the codecs as a pipeline. The problem of the declaration comes before the problem the check finds, after any in a member the spec does not define."""
     reading = read_array_metadata_v3(_array(chunk_grid=TWO_LENGTHS, **member))
-    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
-        *own,
-        (("chunk_grid", "configuration", "chunk_shape"), "invalid_value"),
-    ]
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     first = reading.pipeline[0].incoming
     assert first is not None
     assert first.data_type is reading.data_type
-
-
-def test_the_members_of_a_typed_document_are_compared_in_one_order() -> None:
-    """The problems between members come in one order: the fill value's, the chunk grid's, the codecs', then the dimension names'."""
-    doc = _array(
-        fill_value=300,
-        chunk_grid=TWO_LENGTHS,
-        codecs=[TRANSPOSE_TWO, "bytes"],
-        dimension_names=["x", "y"],
-    )
-    assert [problem.loc[0] for problem in read_array_metadata_v3(doc).problems] == [
-        "fill_value",
-        "chunk_grid",
-        "codecs",
-        "dimension_names",
-    ]

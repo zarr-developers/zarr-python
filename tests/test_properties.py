@@ -333,7 +333,7 @@ def test_block_indexing(data: st.DataObject) -> None:
     assert_array_equal(nparray, zarray[:])
 
 
-@given(store=stores, meta=array_metadata())  # type: ignore[misc]
+@given(store=stores, meta=array_metadata())
 @pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
 async def test_roundtrip_array_metadata_from_store(
     store: Store, meta: ArrayV2Metadata | ArrayV3Metadata
@@ -407,9 +407,9 @@ def test_zdtype_json_roundtrip(zdtype: ZDType[Any, Any], zarr_format: int) -> No
     """
     event(f"dtype={type(zdtype).__name__}")
     event(f"struct_depth={_struct_depth(zdtype)}")
-    as_json = zdtype.to_json(zarr_format=zarr_format)  # type: ignore[arg-type]
+    as_json = zdtype.to_json(zarr_format=zarr_format)
     roundtripped = get_data_type_from_json(as_json, zarr_format=zarr_format)
-    assert roundtripped.to_json(zarr_format=zarr_format) == as_json  # type: ignore[arg-type]
+    assert roundtripped.to_json(zarr_format=zarr_format) == as_json
     if zarr_format == 2:
         assert roundtripped == zdtype
 
@@ -542,7 +542,7 @@ def serialized_float_is_valid(serialized: numbers.Real | str) -> bool:
     return serialized in ("NaN", "Infinity", "-Infinity")
 
 
-@given(meta=array_metadata())  # type: ignore[misc]
+@given(meta=array_metadata())
 @pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
 def test_array_metadata_meets_spec(meta: ArrayV2Metadata | ArrayV3Metadata) -> None:
     """
@@ -618,7 +618,7 @@ def test_chunks_param_from_rectilinear_bare_int_roundtrip() -> None:
 
     with zarr.config.set({"array.rectilinear_chunks": True}):
         src = zarr.create_array(MemoryStore(), shape=(3, 3), chunks=([1, 2], 1), dtype="uint8")
-        grid = src.metadata.chunk_grid  # type: ignore[union-attr]
+        grid = src.metadata.chunk_grid
         assert isinstance(grid, RectilinearChunkGridMetadata)
         assert grid == RectilinearChunkGridMetadata(chunk_shapes=((1, 2), 1))
         chunks = chunks_param_from_rectilinear(grid)
@@ -630,7 +630,7 @@ def test_chunks_param_from_rectilinear_bare_int_roundtrip() -> None:
             chunks=chunks,
             dtype="uint8",
         )
-        assert dst.metadata.chunk_grid == grid  # type: ignore[union-attr]
+        assert dst.metadata.chunk_grid == grid
 
 
 @given(data=st.data())
