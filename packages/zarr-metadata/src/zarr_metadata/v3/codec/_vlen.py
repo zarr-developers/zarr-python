@@ -8,13 +8,25 @@ from zarr_metadata.v3._definition import Chunk
 
 
 def vlen_problems(chunk: Chunk, compatible: frozenset[str]) -> Iterator[ValidationProblem]:
-    """Check that the chunk's data type is one of the `compatible` data types, named as their definitions name them.
+    """Check that the chunk's data type is one of the `compatible` data types.
 
-    Each value is written as its length followed by its bytes, and each
-    codec reads those bytes as the values of particular data types, so
-    `vlen-utf8` and `vlen-bytes` are not compatible with each other's data
-    type even though both vary in size. If the scope did not read the data
-    type, nothing is checked.
+    Each value is written as its length followed by its bytes. Each codec reads those
+    bytes as the values of particular data types. `vlen-utf8` and `vlen-bytes` are
+    therefore not compatible with each other's data type, even though both vary in
+    size.
+
+    Parameters
+    ----------
+    chunk : Chunk
+        The chunk the codec encodes.
+    compatible : frozenset of str
+        The definition names of the compatible data types.
+
+    Yields
+    ------
+    ValidationProblem
+        One problem when the data type is not compatible. Nothing when the context
+        did not read the data type.
     """
     data_type = chunk.data_type
     if not isinstance(data_type, AcceptedDeclaration) or data_type.definition.name in compatible:

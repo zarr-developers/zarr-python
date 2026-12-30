@@ -1,12 +1,16 @@
-"""Drawing declarations from `Strategies`: alone, inside a configuration, and as a codec pipeline.
+"""Functions that draw declarations from `Strategies`.
 
-What a configuration that holds other declarations draws them with, and
-what the public strategies are built from: a declaration in an envelope
-the spec allows, a data type declaration of any definition the
-strategies hold, and a pipeline whose each codec is drawn for the chunk
-the one before it hands on. Each drawn declaration is read in the scope
-of the strategies' own definitions, so a nested declaration reads as
-what it was drawn for.
+A configuration that nests declarations draws them with these functions. The public
+strategies are built from them:
+
+- `any_spelling` draws a declaration in an envelope the spec allows.
+- `data_type_declarations` draws a data type declaration of any definition the
+  strategies hold.
+- `pipelines_for` draws a codec pipeline. Each codec is drawn for the chunk the codec
+  before it hands on.
+
+Each drawn declaration is read in the context of the strategies' own definitions. A
+nested declaration therefore reads as the definition it was drawn for.
 """
 
 from __future__ import annotations
@@ -50,29 +54,35 @@ if TYPE_CHECKING:
     from zarr_metadata.v3._definition import Chunk, CodecSize
 
 K = TypeVar("K", bound="CodecDefinition[Any]")
-"""A kind of codec: the class of its definitions."""
+"""A type variable for a kind of codec: the class of its definitions."""
 
 _MAX_ARRAY_ARRAY: Final = 2
-"""The most array -> array codecs a pipeline is drawn with."""
+"""The largest number of array -> array codecs drawn in a pipeline."""
 
 _MAX_BYTES_BYTES: Final = 2
-"""The most bytes -> bytes codecs a pipeline is drawn with."""
+"""The largest number of bytes -> bytes codecs drawn in a pipeline."""
 
 EVERY_SIZE: Final[frozenset[CodecSize]] = frozenset({"static", "dynamic"})
-"""Codecs of any size: what a pipeline but a shard's index takes."""
+"""Both codec sizes. Every pipeline takes them except the index pipeline of a shard."""
 
 
 class _Brief(Mapping["Definition[Any]", "DefinitionStrategy"]):
-    """`Strategies` whose repr says how many definitions they hold, not what each one is.
+    """`Strategies` with a short repr, and the context drawn declarations are read in.
 
-    Strategies are handed to the composite strategies that draw nested
-    declarations, and Hypothesis writes the repr of a strategy's arguments into
-    the note on any error raised while drawing from it -- among them the
-    rejections it raises itself, as `floats(width=16)` does -- warning
-    when that repr runs past 30,000 characters. Every definition's
-    strategy, in full, runs past that, which fails a test suite that
-    turns warnings into errors. It also holds the scope drawn declarations are
-    read in, built once rather than for every declaration read.
+    The repr gives the number of definitions, not the strategy of each. Hypothesis
+    writes the repr of a strategy's arguments into the note on any error raised while
+    drawing from it. Those errors include the rejections Hypothesis raises itself, for
+    example from `floats(width=16)`. Hypothesis warns when the repr is longer than
+    30,000 characters. The full repr of every definition's strategy is longer than
+    that. The warning fails a test suite that turns warnings into errors.
+
+    The context is the `scope` attribute. It is built once, not for every declaration
+    read.
+
+    Parameters
+    ----------
+    strategies : Strategies
+        The strategies to wrap.
     """
 
     __slots__ = ("_strategies", "scope")
@@ -95,19 +105,34 @@ class _Brief(Mapping["Definition[Any]", "DefinitionStrategy"]):
 
 
 def _slot_of(definition: Definition[Any]) -> str:
-    """The slot of a Zarr v3 scope that holds `definition`; a `TypeError` for a definition none holds, such as a v2 codec."""
+    """Return the name of the `ZarrV3Context` slot that holds `definition`.
+
+    Raises
+    ------
+    TypeError
+        If no slot holds a definition of that kind, such as a v2 codec.
+    """
     for slot, kind in ZarrV3Context.kinds.items():
         if isinstance(definition, kind):
             return slot
     msg = (
         f"{definition.name!r} is a {type(definition).__name__}, "
-        "which no slot of a Zarr v3 scope holds"
+        "which no slot of a Zarr v3 context holds"
     )
     raise TypeError(msg)
 
 
 def _scope(definitions: Iterable[Definition[Any]]) -> ZarrV3Context:
-    """The scope that claims `definitions` and nothing else, each filed in the slot of its kind; of two with one name, the later."""
+    """Return the context that claims `definitions` and nothing else.
+
+    Each definition is in the slot of its kind. Of two definitions with one name, the
+    later one is kept.
+
+    Raises
+    ------
+    TypeError
+        If no slot of a `ZarrV3Context` holds one of the definitions.
+    """
     slots: dict[str, dict[str, Definition[Any]]] = {}
     for definition in definitions:
         slots.setdefault(_slot_of(definition), {})[definition.name] = definition
@@ -115,12 +140,43 @@ def _scope(definitions: Iterable[Definition[Any]]) -> ZarrV3Context:
 
 
 def briefly(strategies: Strategies) -> _Brief:
-    """`strategies`, with a repr short enough to go in Hypothesis's notes."""
+    """Return `strategies` with a repr short enough for the notes Hypothesis writes.
+
+    Parameters
+    ----------
+    strategies : Strategies
+        The strategies to wrap.
+
+    Returns
+    -------
+    _Brief
+        `strategies` itself when it is a `_Brief`, otherwise a new `_Brief` of it.
+    """
     return strategies if isinstance(strategies, _Brief) else _Brief(strategies)
 
 
 def strategy_for(definition: Definition[Any], strategies: Strategies) -> DefinitionStrategy:
-    """The strategy `strategies` holds for `definition`, which draws configurations of its kind."""
+    """Return the strategy `strategies` holds for `definition`.
+
+    Parameters
+    ----------
+    definition : Definition
+        The definition to look up.
+    strategies : Strategies
+        The strategies to look in.
+
+    Returns
+    -------
+    DefinitionStrategy
+        The strategy, which draws configurations of the kind of `definition`.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no strategy for `definition`.
+    TypeError
+        If the strategy held draws configurations of another kind of definition.
+    """
     found = strategies.get(definition)
     if found is None:
         msg = f"no strategy for {definition.name!r}; pass one in `strategies`"
@@ -135,32 +191,83 @@ def strategy_for(definition: Definition[Any], strategies: Strategies) -> Definit
 
 
 def scope_of(strategies: Strategies) -> ZarrV3Context:
-    """The scope a drawn declaration is read in: every definition the strategies draw for."""
+    """Return the context a drawn declaration is read in.
+
+    Parameters
+    ----------
+    strategies : Strategies
+        The strategies the declaration is drawn from.
+
+    Returns
+    -------
+    ZarrV3Context
+        A context of every definition the strategies draw for.
+    """
     return briefly(strategies).scope
 
 
 def scope_with(definition: Definition[Any], strategies: Strategies) -> ZarrV3Context:
-    """The scope a declaration of `definition` is read in: the strategies', with `definition` claiming its name whether or not they hold it."""
+    """Return the context a declaration of `definition` is read in.
+
+    Parameters
+    ----------
+    definition : Definition
+        The definition the declaration is drawn for.
+    strategies : Strategies
+        The strategies the declaration is drawn from.
+
+    Returns
+    -------
+    ZarrV3Context
+        A context of every definition the strategies draw for. `definition` claims its
+        name in it, whether or not the strategies hold it.
+
+    Raises
+    ------
+    TypeError
+        If no slot of a `ZarrV3Context` holds `definition`, such as a v2 codec.
+    """
     return _scope((*strategies, definition))
 
 
 def read(declaration: object, kind: type[D], strategies: Strategies) -> ResolvedDeclaration[D]:
-    """`declaration`, drawn from `strategies` or held by a configuration handed to one, read in their scope; a `ValueError` if it is refused.
+    """Read `declaration` as `kind` in the context of `strategies`.
 
-    A strategy draws what its definition accepts, so a refused declaration is a
-    fault in a strategy or in the configuration it was handed, not
-    something to draw again.
+    A strategy draws what its definition accepts. A refused declaration is therefore a
+    fault in a strategy or in the configuration it was handed. It is not something to
+    draw again.
+
+    Parameters
+    ----------
+    declaration : object
+        A declaration drawn from `strategies`, or held by a configuration handed to one
+        of them.
+    kind : type of Definition
+        The kind of definition to read the declaration as.
+    strategies : Strategies
+        The strategies whose context the declaration is read in.
+
+    Returns
+    -------
+    ResolvedDeclaration
+        The declaration as read.
+
+    Raises
+    ------
+    ValueError
+        If reading the declaration finds a problem.
     """
     resolved, problems = resolve(declaration, kind, scope_of(strategies))
     if len(problems) != 0:
-        msg = f"{declaration!r}, read in the strategies' scope, is refused: {problems!r}"
+        msg = f"{declaration!r}, read in the strategies' context, is refused: {problems!r}"
         raise ValueError(msg)
     return resolved
 
 
 def _written_bare(definition: Definition[Any]) -> bool:
-    """Whether the spec has the declaration written as its bare name: a data type it defines itself.
+    """Return whether the spec requires the declaration written as its bare name.
 
+    It does for a data type the core spec defines:
     "If the data type is defined in this specification, then the value
     must be the data type identifier provided as a string"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L509-L512).
@@ -174,13 +281,27 @@ def _written_bare(definition: Definition[Any]) -> bool:
 def any_spelling(
     draw: st.DrawFn, definition: Definition[Any], configurations: SearchStrategy[Any]
 ) -> ZarrV3DeclarationJSON:
-    """A configuration of `definition` in one of the envelopes the spec allows it.
+    """Draw a configuration of `definition` and write it in an envelope the spec allows.
 
-    A configuration with nothing in it is written as the bare name, an
-    object without one, or an object with an empty one; any object may
-    say `must_understand` is `true`, which is what absence means. A name
-    that carries the configuration, as `r16` does, and a data type the
-    spec defines itself, are written as the bare name.
+    An empty configuration is written as the bare name, as an object without a
+    `configuration`, or as an object with an empty one. Any object may say
+    `must_understand` is `true`, the meaning of its absence. Two cases are always
+    written as a bare name: a name that carries the configuration, such as `r16`, and
+    a data type the spec defines.
+
+    Parameters
+    ----------
+    draw : DrawFn
+        The draw function `st.composite` supplies. Callers omit it.
+    definition : Definition
+        The definition to draw a declaration of.
+    configurations : SearchStrategy
+        A strategy for the configurations of `definition`.
+
+    Returns
+    -------
+    ZarrV3DeclarationJSON
+        The drawn declaration.
     """
     configuration = cast("Mapping[str, JSONValue]", draw(configurations))
     carried = definition._carrying_name(configuration)  # pyright: ignore[reportPrivateUsage]
@@ -200,11 +321,21 @@ def any_spelling(
 
 
 def data_type_names(strategies: Strategies) -> list[str]:
-    """The names of the data types `strategies` draw for, in order.
+    """Return the sorted names of the data types `strategies` draw for.
 
-    Names, not definitions, are what the strategies built from them hold:
-    Hypothesis prints a definition with every member it has, so a list of
-    them would make the strategy's repr as long as the scope is wide.
+    The strategies built from the result hold names, not definitions. Hypothesis prints
+    a definition with every field it has. A list of definitions would make the repr of
+    the strategy grow with the number of data types.
+
+    Parameters
+    ----------
+    strategies : Strategies
+        The strategies to list the data types of.
+
+    Returns
+    -------
+    list of str
+        The names, sorted.
     """
     return sorted(scope_of(strategies).data_types)
 
@@ -213,7 +344,22 @@ def data_type_names(strategies: Strategies) -> list[str]:
 def data_type_declarations(
     draw: st.DrawFn, among: Sequence[str], strategies: Strategies
 ) -> ZarrV3DeclarationJSON:
-    """A data type declaration, of one of the definitions named `among`, drawn from `strategies`."""
+    """Draw a data type declaration of one of the definitions named in `among`.
+
+    Parameters
+    ----------
+    draw : DrawFn
+        The draw function `st.composite` supplies. Callers omit it.
+    among : Sequence of str
+        Names of data types `strategies` draw for.
+    strategies : Strategies
+        The strategies to draw the configuration from.
+
+    Returns
+    -------
+    ZarrV3DeclarationJSON
+        The drawn declaration, in any spelling the spec allows.
+    """
     definition = scope_of(strategies).data_types[draw(st.sampled_from(among))]
     found = cast("DataTypeStrategy", strategy_for(definition, strategies))
     return draw(any_spelling(definition, found.configurations(strategies)))
@@ -222,7 +368,25 @@ def data_type_declarations(
 def fill_values_of(
     data_type: ResolvedDeclaration[DataTypeDefinition[Any]], strategies: Strategies
 ) -> SearchStrategy[JSONValue]:
-    """Fill values of `data_type`, a data type declaration read in the strategies' scope; a `LookupError` if no definition in it read the declaration."""
+    """Return a strategy for the fill values of `data_type`.
+
+    Parameters
+    ----------
+    data_type : ResolvedDeclaration
+        A data type declaration read in the context of `strategies`.
+    strategies : Strategies
+        The strategies that hold the data type's strategy.
+
+    Returns
+    -------
+    SearchStrategy of JSONValue
+        A strategy for the fill values.
+
+    Raises
+    ------
+    LookupError
+        If `data_type` is not an `AcceptedDeclaration`.
+    """
     if isinstance(data_type, AcceptedDeclaration):
         found = cast("DataTypeStrategy", strategy_for(data_type.definition, strategies))
         return found.fill_values(data_type.configuration, strategies)
@@ -238,10 +402,14 @@ def _taking(
     *,
     holding: bool = True,
 ) -> list[tuple[K, Configurations]]:
-    """Each codec of `kind` and one of `sizes` that `strategies` draw for, that takes `chunk`, with its configurations.
+    """Return each codec that takes `chunk`, with a strategy for its configurations.
 
-    Without `holding`, a codec that holds pipelines of its own is left
-    out: what one of those takes depends on what its pipelines do.
+    A codec is included when it is of `kind`, its size is in `sizes`, `strategies` draw
+    for it, and its strategy returns configurations for `chunk`. The codecs are sorted
+    by name.
+
+    When `holding` is false, a codec that holds pipelines of its own is left out. What
+    such a codec takes depends on what its pipelines do.
     """
     taking: list[tuple[K, Configurations]] = []
     for definition in sorted(scope_of(strategies).codecs.values(), key=lambda d: d.name):
@@ -263,11 +431,24 @@ def _holds_pipelines(definition: CodecDefinition[Any]) -> bool:
 def pipelines_for(
     chunk: Chunk, strategies: Strategies, sizes: frozenset[CodecSize] = EVERY_SIZE
 ) -> SearchStrategy[tuple[ZarrV3DeclarationJSON, ...]] | None:
-    """Pipelines handed `chunk`, of codecs of one of `sizes`; None when no array -> bytes codec that holds no pipelines takes the chunk as it is.
+    """Return a strategy for codec pipelines handed `chunk`.
 
-    One that does is enough for a pipeline: one of only that codec. One
-    that holds pipelines of its own takes a chunk only if what it holds
-    does, so it settles nothing.
+    Parameters
+    ----------
+    chunk : Chunk
+        The chunk the first codec of the pipeline is handed.
+    strategies : Strategies
+        The strategies to draw the codecs from.
+    sizes : frozenset of CodecSize, optional
+        The sizes of codec to draw. Defaults to `EVERY_SIZE`.
+
+    Returns
+    -------
+    SearchStrategy of tuple of ZarrV3DeclarationJSON, or None
+        A strategy for the pipelines. None when no array -> bytes codec that holds no
+        pipelines takes `chunk` as it is. One such codec is enough for a pipeline of
+        only that codec. A codec that holds pipelines of its own takes a chunk only if
+        its pipelines do, and is not counted.
     """
     if len(_taking(chunk, ArrayBytesCodecDefinition, sizes, strategies, holding=False)) == 0:
         return None
@@ -295,12 +476,14 @@ def _codec(
 def _walk(
     draw: st.DrawFn, chunk: Chunk, strategies: Strategies, sizes: frozenset[CodecSize]
 ) -> tuple[ZarrV3DeclarationJSON, ...]:
-    """Codecs for a pipeline handed `chunk`, each drawn for the chunk the one before it hands on.
+    """Draw the codecs of a pipeline handed `chunk`.
 
-    Array -> array codecs, then one array -> bytes codec, then bytes ->
-    bytes codecs, each of one of `sizes`. What an array -> array codec
-    hands on is what its definition's `transition` says of the codec as
-    drawn: a `cast_value` hands the next codec the data type it casts to.
+    The codecs are array -> array codecs, then one array -> bytes codec, then bytes ->
+    bytes codecs. The size of each is in `sizes`. Each is drawn for the chunk the codec
+    before it hands on. An array -> array codec hands on what the `transition` of its
+    definition returns for the codec as drawn. For example, a `cast_value` hands the
+    next codec the data type it casts to. The draw is rejected when no array -> bytes
+    codec takes the chunk handed to it.
     """
     codecs: list[ZarrV3DeclarationJSON] = []
     handed = chunk

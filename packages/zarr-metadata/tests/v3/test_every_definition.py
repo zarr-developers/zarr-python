@@ -374,6 +374,20 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
             {"name": "numpy.timedelta64", "configuration": {"unit": "μs", "scale_factor": 1}},
             {"name": "numpy.timedelta64", "configuration": {"unit": "us", "scale_factor": 1}},
         ),
+        # A `must_understand` of `false` lets a reader ignore the codec, so it
+        # is kept. A `true` is left out, as "name-alone" above shows.
+        (
+            {"name": "crc32c", "configuration": {}, "must_understand": False},
+            {"name": "crc32c", "must_understand": False},
+        ),
+        (
+            {
+                "name": "zstd",
+                "configuration": {"level": 3, "checksum": False},
+                "must_understand": False,
+            },
+            {"name": "zstd", "configuration": {"level": 3}, "must_understand": False},
+        ),
     ],
     ids=[
         "blosc-noshuffle",
@@ -391,6 +405,8 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
         "cast-value-out-of-range",
         "datetime64-microseconds",
         "timedelta64-microseconds",
+        "must-understand-false",
+        "must-understand-false-configured",
     ],
 )
 def test_the_simplest_spelling(declaration: dict[str, Any], simplest: object) -> None:
@@ -528,8 +544,8 @@ def _shard(codecs: list[object], index_codecs: list[object]) -> dict[str, object
             [(("configuration", "fields", 0, "x"), "unknown_key")],
         ),
         (
-            {"name": "crc32c", "must_understand": False},
-            CodecDefinition,
+            {"name": "int8", "must_understand": False},
+            DataTypeDefinition,
             [(("must_understand",), "invalid_value")],
         ),
         (

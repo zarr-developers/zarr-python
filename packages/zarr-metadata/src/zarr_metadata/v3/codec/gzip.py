@@ -1,5 +1,4 @@
-"""
-Gzip codec types.
+"""Types and definition of the `gzip` codec.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/codecs/gzip/index.html
 """
@@ -20,7 +19,10 @@ GZIP_CODEC: Final = BytesBytesCodecDefinition(
     configuration=GzipCodecConfiguration,
     size="dynamic",
 )
-"""The `gzip` codec."""
+"""The definition of the `gzip` codec, a bytes -> bytes codec of dynamic size.
+
+It has no rules beyond its configuration type, `GzipCodecConfiguration`.
+"""
 
 __all__ = [
     "GZIP_CODEC",

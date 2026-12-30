@@ -1,11 +1,51 @@
 """Hypothesis strategies for valid Zarr v3 metadata declarations and documents.
 
-Every strategy here draws metadata its definition accepts: a reader,
-writer or converter can test itself against the
-whole space of a codec's, data type's, chunk grid's or chunk key
-encoding's configurations instead of the handful its authors thought to
-write down.
+Every strategy draws metadata its definition accepts. A reader, writer or converter
+can test itself against every configuration of a codec, data type, chunk grid or
+chunk key encoding.
 
+Each function draws one thing, for what that thing depends on:
+
+- `data_type_configurations` draws the configurations of a data type.
+- `fill_values` draws the fill values of a data type, for its configuration.
+- `chunk_grid_configurations` draws the configurations of a chunk grid, for the shape
+  of the array.
+- `chunk_key_encoding_configurations` draws the configurations of a chunk key
+  encoding.
+- `codec_configurations` draws the configurations of a codec, for the `Chunk` the
+  codec is handed.
+- `declarations` wraps configurations in the envelopes a document writes them in.
+- `pipelines` draws a whole codec pipeline for a chunk. Each codec is drawn for the
+  chunk the codec before it hands on.
+- `array_documents`, `group_documents` and `consolidated_group_documents` draw whole
+  documents. Each member is drawn for what it depends on.
+
+When the shape or the chunk is left out, nothing is known of it. The strategy then
+draws what the rules of the definition accept.
+
+Each function that draws from definitions takes `strategies`, a `Strategies` mapping
+from each definition to the `DefinitionStrategy` that draws its configurations. It
+defaults to `DEFAULT_STRATEGIES`, which holds one for each v3 data type, chunk grid,
+chunk key encoding and codec this package defines. Three of those data types are ones
+zarr-python writes and no specification registers: `null_terminated_bytes`,
+`raw_bytes` and `variable_length_bytes`.
+
+A configuration that nests declarations draws them from the same mapping. Examples
+are the field types of a struct, the data type a `cast_value` casts to, and the
+codecs of a shard. They are drawn from every definition the mapping holds, and read
+in a context of those definitions.
+
+To draw an extension, pass a mapping that adds its definition and strategy:
+`DEFAULT_STRATEGIES | {MY_CODEC: CodecStrategy(...)}`. A definition with the same
+name as a default replaces that default when the context is built.
+
+Configurations are drawn at the data level the TypedDicts declare, with JSON arrays
+as tuples. `json.dumps` takes them as they are.
+
+Requires the `testing` extra (`pip install zarr-metadata[testing]`).
+
+Examples
+--------
 ```python
 from hypothesis import given
 from zarr_metadata.testing.strategies import declarations
@@ -15,35 +55,6 @@ from zarr_metadata.v3.codec.blosc import BLOSC_CODEC
 def test_my_reader_reads_every_blosc_codec(declaration):
     my_reader.read_codec(declaration)
 ```
-
-What a configuration depends on, each kind's function takes:
-`fill_values` a data type's configuration, `chunk_grid_configurations`
-the shape of the array, `codec_configurations` the `Chunk` the codec is
-handed. Left out, nothing is known of it, and what is drawn is what the
-definition's rules accept. `declarations` wraps configurations in the
-envelopes a document writes them in. `pipelines` draws a whole codec
-pipeline for a chunk, each codec drawn for what the one before it hands
-on. `array_documents`, `group_documents` and
-`consolidated_group_documents` draw whole documents, each member drawn
-for what it depends on.
-
-How each definition's configurations are drawn is a value,
-`Strategies`, keyed by the definition: `DEFAULT_STRATEGIES` holds one
-for each v3 data type, chunk grid, chunk key encoding and codec this
-package defines. Three of those data types are ones zarr-python writes
-and no specification registers: `null_terminated_bytes`, `raw_bytes` and
-`variable_length_bytes`. A configuration that holds
-other declarations -- a struct's field types, the data type a
-`cast_value` casts to, a shard's codecs -- draws them from the same
-value, so they are drawn from every definition it holds, and read in a
-scope of those definitions. An extension author adds their own with
-`DEFAULT_STRATEGIES | {MY_CODEC: CodecStrategy(...)}`; one under a name
-the defaults hold replaces theirs, as the later of two with one name.
-
-Configurations are drawn at the data level the TypedDicts declare, JSON
-arrays as tuples; `json.dumps` takes them as they are.
-
-Requires the `testing` extra (`pip install zarr-metadata[testing]`).
 """
 
 from __future__ import annotations
@@ -113,13 +124,39 @@ DEFAULT_STRATEGIES: Final[MappingProxyType[Definition[Any], DefinitionStrategy]]
         **CODEC_STRATEGIES,
     }
 )
-"""A strategy for each definition this package defines."""
+"""The `DefinitionStrategy` of each Zarr v3 definition this package draws for.
+
+A read-only mapping, keyed by the definition. It holds each v3 data type, chunk grid,
+chunk key encoding and codec this package defines.
+"""
 
 
 def data_type_configurations(
     definition: DataTypeDefinition[C], *, strategies: Strategies = DEFAULT_STRATEGIES
 ) -> SearchStrategy[C]:
-    """Configurations of the data type `definition` defines."""
+    """Return a strategy for the configurations of a data type.
+
+    Parameters
+    ----------
+    definition : DataTypeDefinition
+        The definition of the data type.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy
+        A Hypothesis strategy for the configurations `definition` accepts.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no strategy for `definition`.
+    TypeError
+        If the strategy held for `definition` draws configurations of another kind of
+        definition, or a key of `strategies` is of a kind `ZarrV3Context` has no slot
+        for.
+    """
     strategies = briefly(strategies)
     found = cast("DataTypeStrategy", strategy_for(definition, strategies))
     return cast("SearchStrategy[C]", found.configurations(strategies))
@@ -131,7 +168,33 @@ def fill_values(
     *,
     strategies: Strategies = DEFAULT_STRATEGIES,
 ) -> SearchStrategy[JSONValue]:
-    """Fill values of the data type `definition` and `configuration` describe, in every spelling the spec gives them."""
+    """Return a strategy for the fill values of a data type.
+
+    The fill values are drawn in every spelling the spec gives them.
+
+    Parameters
+    ----------
+    definition : DataTypeDefinition
+        The definition of the data type.
+    configuration : C
+        A configuration of `definition`. Together they describe the data type.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy of JSONValue
+        A Hypothesis strategy for the fill values.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no strategy for `definition`.
+    TypeError
+        If the strategy held for `definition` draws configurations of another kind of
+        definition, or a key of `strategies` is of a kind `ZarrV3Context` has no slot
+        for.
+    """
     strategies = briefly(strategies)
     found = cast("DataTypeStrategy", strategy_for(definition, strategies))
     return found.fill_values(cast("Mapping[str, JSONValue]", configuration), strategies)
@@ -143,9 +206,31 @@ def chunk_grid_configurations(
     *,
     strategies: Strategies = DEFAULT_STRATEGIES,
 ) -> SearchStrategy[C]:
-    """Configurations of the chunk grid `definition` defines, that fit an array of `shape`.
+    """Return a strategy for the configurations of a chunk grid.
 
-    With no shape, what is drawn is what the grid's rules accept.
+    Parameters
+    ----------
+    definition : ChunkGridDefinition
+        The definition of the chunk grid.
+    shape : tuple of int, optional
+        The shape of the array the grids must fit. Defaults to None, for no known
+        shape. The strategy then draws what the rules of the grid accept.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy
+        A Hypothesis strategy for the configurations.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no strategy for `definition`.
+    TypeError
+        If the strategy held for `definition` draws configurations of another kind of
+        definition, or a key of `strategies` is of a kind `ZarrV3Context` has no slot
+        for.
     """
     strategies = briefly(strategies)
     found = cast("ChunkGridStrategy", strategy_for(definition, strategies))
@@ -155,7 +240,29 @@ def chunk_grid_configurations(
 def chunk_key_encoding_configurations(
     definition: ChunkKeyEncodingDefinition[C], *, strategies: Strategies = DEFAULT_STRATEGIES
 ) -> SearchStrategy[C]:
-    """Configurations of the chunk key encoding `definition` defines."""
+    """Return a strategy for the configurations of a chunk key encoding.
+
+    Parameters
+    ----------
+    definition : ChunkKeyEncodingDefinition
+        The definition of the chunk key encoding.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy
+        A Hypothesis strategy for the configurations `definition` accepts.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no strategy for `definition`.
+    TypeError
+        If the strategy held for `definition` draws configurations of another kind of
+        definition, or a key of `strategies` is of a kind `ZarrV3Context` has no slot
+        for.
+    """
     strategies = briefly(strategies)
     found = cast("ChunkKeyEncodingStrategy", strategy_for(definition, strategies))
     return cast("SearchStrategy[C]", found.configurations(strategies))
@@ -167,10 +274,36 @@ def codec_configurations(
     *,
     strategies: Strategies = DEFAULT_STRATEGIES,
 ) -> SearchStrategy[C] | None:
-    """Configurations of the codec `definition` defines, handed `chunk`; None when none takes it.
+    """Return a strategy for the configurations of a codec handed `chunk`.
 
-    With no chunk, nothing is known of it, and what is drawn is what the
-    codec's rules accept.
+    Parameters
+    ----------
+    definition : CodecDefinition
+        The definition of the codec.
+    chunk : Chunk, optional
+        The chunk the codec is handed. Defaults to `NOTHING_KNOWN`, a chunk with
+        nothing known about it. The strategy then draws what the rules of the codec
+        accept.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy or None
+        A Hypothesis strategy for the configurations. None when the `CodecStrategy` of
+        the codec returns None for `chunk`: no configuration of the codec takes it. A
+        `bytes` codec handed a `string` chunk is an example. A `CodecStrategy` must not
+        return None for `NOTHING_KNOWN`. If it does, None is returned here, and
+        `declarations` raises `ValueError`.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no strategy for `definition`.
+    TypeError
+        If the strategy held for `definition` draws configurations of another kind of
+        definition, or a key of `strategies` is of a kind `ZarrV3Context` has no slot
+        for.
     """
     strategies = briefly(strategies)
     found = cast("CodecStrategy", strategy_for(definition, strategies))
@@ -183,17 +316,40 @@ def pipelines(
     spellings: Spellings = "all",
     strategies: Strategies = DEFAULT_STRATEGIES,
 ) -> SearchStrategy[tuple[ZarrV3DeclarationJSON, ...]] | None:
-    """Codec pipelines handed `chunk`, as an array's `codecs` holds them; None when none is drawn for it.
+    """Return a strategy for codec pipelines handed `chunk`.
 
-    Array -> array codecs, then one array -> bytes codec, then bytes ->
-    bytes codecs, each drawn for the chunk the codec before it hands on,
-    as its definition's `transition` says: a `transpose` hands on the
-    chunk's axes permuted, a `cast_value` the data type it casts to. A
-    codec that holds pipelines of its own, as a shard does, has each drawn
-    the same way, handed the chunk its definition's `pipelines` says.
-    None when no array -> bytes codec takes the chunk, as none takes a
-    `string` one when the strategies hold no `vlen-utf8`. `spellings` says
-    whether every spelling the spec allows is drawn, or only the simplest.
+    Each pipeline is a tuple of codec declarations, the form the `codecs` member of an
+    array document holds. It is array -> array codecs, then one array -> bytes codec,
+    then bytes -> bytes codecs. Each codec is drawn for the chunk the codec before it
+    hands on. The `transition` of that codec's definition gives the chunk. For example,
+    a `transpose` hands on the chunk with its axes permuted, and a `cast_value` hands
+    on the data type it casts to.
+
+    A codec that holds pipelines of its own, such as a shard, has each drawn the same
+    way. Each is handed the chunk the `pipelines` of its definition gives.
+
+    Parameters
+    ----------
+    chunk : Chunk, optional
+        The chunk the first codec is handed. Defaults to `NOTHING_KNOWN`, a chunk with
+        nothing known about it.
+    spellings : Spellings, optional
+        `"all"`, the default, draws every spelling the spec allows. `"canonical"`
+        draws only the canonical one.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy of tuple of ZarrV3DeclarationJSON, or None
+        A Hypothesis strategy for the pipelines. None when no array -> bytes codec that
+        holds no pipelines takes `chunk`. For example, none takes a `string` chunk when
+        `strategies` holds no `vlen-utf8`.
+
+    Raises
+    ------
+    TypeError
+        If a key of `strategies` is of a kind `ZarrV3Context` has no slot for.
     """
     strategies = briefly(strategies)
     drawn = pipelines_for(chunk, strategies)
@@ -208,21 +364,42 @@ def array_documents(
     spellings: Spellings = "all",
     strategies: Strategies = DEFAULT_STRATEGIES,
 ) -> SearchStrategy[ZarrV3ArrayMetadataJSON]:
-    """Array documents, as a `zarr.json` holds them, each of whose members fits the others.
+    """Return a strategy for the array documents of a `zarr.json`.
 
-    The chunk grid is drawn for a shape from `shapes`, the fill value for
-    the data type, and the codecs for the grid's chunks of that data
-    type. `spellings` says how the declarations are written; a fill value
-    is drawn in every spelling its data type's spec gives it, whichever
-    is asked for. A member the spec does not define is one that says
+    The members of each document fit each other. The chunk grid is drawn for a shape
+    from `shapes`, the fill value for the data type, and the codecs for the chunks of
+    that grid and that data type. An extra field is an object that says
     `must_understand` is `false`.
 
-    A document its definitions refuse raises a `ValueError`. Strategies
-    that hold nothing to draw a data type, a chunk grid, a chunk key
-    encoding or an array -> bytes codec from raise a `LookupError`. A data
-    type no array -> bytes codec they hold takes is not drawn; if that is
-    every data type they hold, Hypothesis reports the strategy as
-    unsatisfiable.
+    A data type that no array -> bytes codec in `strategies` takes is not drawn. If
+    that is every data type, Hypothesis reports the strategy as unsatisfiable.
+
+    Parameters
+    ----------
+    shapes : SearchStrategy of tuple of int, optional
+        A strategy for the shape of the array. Defaults to `SHAPES`: 0 to 8 axes, each
+        of any length from 0 to `2**63 - 1`.
+    spellings : Spellings, optional
+        How the declarations are spelled. `"all"`, the default, draws every spelling
+        the spec allows. `"canonical"` draws only the canonical one. A fill value is
+        drawn in every spelling the spec of its data type gives it, for either value.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy of ZarrV3ArrayMetadataJSON
+        A Hypothesis strategy for the documents.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no data type, no chunk grid, no chunk key encoding or no
+        array -> bytes codec to draw from.
+    TypeError
+        If a key of `strategies` is of a kind `ZarrV3Context` has no slot for.
+    ValueError
+        When a document is drawn that its definitions refuse.
     """
     strategies = briefly(strategies)
     check_arrays_can_be_drawn(strategies)
@@ -230,10 +407,15 @@ def array_documents(
 
 
 def group_documents() -> SearchStrategy[ZarrV3GroupMetadataJSON]:
-    """Group documents, as a `zarr.json` holds them, with no consolidated metadata.
+    """Return a strategy for group documents with no consolidated metadata.
 
-    A member the spec does not define is one that says `must_understand`
-    is `false`.
+    Each is a document as a `zarr.json` holds it. An extra field is an object that says
+    `must_understand` is `false`.
+
+    Returns
+    -------
+    SearchStrategy of ZarrV3GroupMetadataJSON
+        A Hypothesis strategy for the documents.
     """
     return group_document()
 
@@ -245,12 +427,39 @@ def consolidated_group_documents(
     spellings: Spellings = "all",
     strategies: Strategies = DEFAULT_STRATEGIES,
 ) -> SearchStrategy[ZarrV3GroupMetadataJSON]:
-    """Group documents whose `consolidated_metadata` lists up to `max_nodes` nodes below the group.
+    """Return a strategy for group documents with `consolidated_metadata`.
 
-    It lists every node by its path, in one flat listing, and the parent
-    of each node is a group it also lists. A listed group has no listing
-    of its own, or an empty one, as the reference implementation writes. Each array is drawn as `array_documents` draws it, and
-    raises as it raises.
+    The `consolidated_metadata` lists nodes below the group. It lists every node by its
+    path, in one flat listing. The parent of each node is a group it also lists. A
+    listed group has no listing of its own, or an empty one. The reference
+    implementation writes the empty one. Each array is drawn as `array_documents`
+    draws it.
+
+    Parameters
+    ----------
+    shapes : SearchStrategy of tuple of int, optional
+        A strategy for the shape of each listed array. Defaults to `SHAPES`.
+    max_nodes : int, optional
+        The largest number of nodes listed. Defaults to 4.
+    spellings : Spellings, optional
+        How the declarations of each listed array are spelled. Defaults to `"all"`.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy of ZarrV3GroupMetadataJSON
+        A Hypothesis strategy for the documents.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` holds no data type, no chunk grid, no chunk key encoding or no
+        array -> bytes codec to draw from.
+    TypeError
+        If a key of `strategies` is of a kind `ZarrV3Context` has no slot for.
+    ValueError
+        When an array or a listing is drawn that its definitions refuse.
     """
     strategies = briefly(strategies)
     check_arrays_can_be_drawn(strategies)
@@ -265,7 +474,13 @@ def _checked(
     scope: ZarrV3Context,
     spellings: Spellings,
 ) -> ZarrV3DeclarationJSON:
-    """`declaration`, or its canonical spelling, once it reads without a problem in `scope`; a `ValueError` when it does not."""
+    """Return `declaration`, canonicalized when `spellings` is `"canonical"`.
+
+    Raises
+    ------
+    ValueError
+        If reading `declaration` as `kind` in `scope` finds a problem.
+    """
     canonical, problems = canonicalize(declaration, kind, scope)
     if len(problems) != 0:
         msg = f"{declaration!r}, drawn for {definition.name!r}, which is refused: {problems!r}"
@@ -282,20 +497,51 @@ def declarations(
     spellings: Spellings = "all",
     strategies: Strategies = DEFAULT_STRATEGIES,
 ) -> SearchStrategy[ZarrV3DeclarationJSON]:
-    """Metadata declarations of `definition`: its name and a configuration, in an envelope a document writes.
+    """Return a strategy for declarations of `definition`.
 
-    `configurations` is what to draw the configuration from, by default
-    the definition's own with nothing known of what they depend on: pass
-    `codec_configurations(definition, chunk)` for a codec handed a chunk,
-    once it is known not to be None. `spellings` says whether every
-    spelling the spec allows is drawn, or only the simplest.
+    Each declaration is the name of the definition and a configuration, in an envelope
+    a document writes.
 
-    Each declaration is read in the strategies' scope, with `definition`
-    in it whether or not they hold it, and with no chunk known; one its
-    definition's rules refuse, as they refuse one drawn from
-    `configurations` they do not accept, raises a `ValueError`. A
-    codec's chunk rules are not checked: what fits the chunk is what
-    `codec_configurations` draws.
+    Parameters
+    ----------
+    definition : Definition
+        The definition to draw declarations of.
+    configurations : SearchStrategy, optional
+        The strategy to draw each configuration from. Defaults to the strategy
+        `strategies` holds for `definition`, with nothing known of what its
+        configurations depend on. For a codec handed a chunk, pass
+        `codec_configurations(definition, chunk)` after checking that it is not None.
+    spellings : Spellings, optional
+        `"all"`, the default, draws every spelling the spec allows. `"canonical"`
+        draws only the canonical one.
+    strategies : Strategies, optional
+        The strategy of each definition. Defaults to `DEFAULT_STRATEGIES`.
+
+    Returns
+    -------
+    SearchStrategy of ZarrV3DeclarationJSON
+        A Hypothesis strategy for the declarations.
+
+    Raises
+    ------
+    LookupError
+        If `configurations` is not given and `strategies` holds no strategy for
+        `definition`.
+    TypeError
+        If `definition` or a key of `strategies` is of a kind `ZarrV3Context` has no
+        slot for, such as a v2 codec. Also if `configurations` is not given and the
+        strategy held for `definition` draws configurations of another kind.
+    ValueError
+        When a declaration is drawn that the rules of `definition` refuse, such as one
+        drawn from `configurations` they do not accept. Also if `configurations` is not
+        given and the `CodecStrategy` of a codec returns None for `NOTHING_KNOWN`.
+
+    Notes
+    -----
+    Each declaration is read in the context of `strategies`, with no chunk known.
+    `definition` claims its name in that context, whether or not `strategies` holds it.
+    The chunk rules of a codec are not checked. `codec_configurations` draws what fits
+    a chunk.
     """
     strategies = briefly(strategies)
     drawn: Configurations | SearchStrategy[C] = (

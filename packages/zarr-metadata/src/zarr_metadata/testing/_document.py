@@ -1,10 +1,15 @@
-"""Strategies for whole Zarr v3 documents: an array's, a group's, and a group's with consolidated metadata.
+"""Strategies for whole Zarr v3 documents.
 
-An array's members depend on each other, and each is drawn for what it
-depends on: the chunk grid for the shape, the fill value for the data
-type, and the codecs for the chunks of that grid and that data type. A
-member the spec does not define is drawn only as one a reader may
-ignore: an object that says `must_understand` is `false`.
+They draw an array document, a group document, and a group document with consolidated
+metadata. The members of an array document depend on each other. Each is drawn for
+what it depends on:
+
+- the chunk grid for the shape
+- the fill value for the data type
+- the codecs for the chunks of that grid and that data type
+
+An extra field is drawn only as one a reader may ignore: an object that says
+`must_understand` is `false`.
 """
 
 from __future__ import annotations
@@ -62,7 +67,10 @@ if TYPE_CHECKING:
     from zarr_metadata.v3.group import ZarrV3GroupMetadataJSON
 
 _MAX_MEMBERS: Final = 3
-"""The most members an object in attributes, or the fields a document adds, are drawn with."""
+"""The largest number of members drawn in a JSON object or elements in a JSON array.
+
+It applies to attributes and to the value of an extra field.
+"""
 
 _TEXT: Final = st.text(CHARACTERS, max_size=8)
 
@@ -78,20 +86,30 @@ _JSON: Final = st.recursive(
     ),
     max_leaves=8,
 )
-"""JSON values, with JSON arrays as tuples. Only finite numbers, so a drawn value is JSON to a strict JSON parser too."""
+"""A strategy for JSON values, with JSON arrays as tuples.
+
+Every number is finite. A strict JSON parser therefore accepts every drawn value.
+"""
 
 _ATTRIBUTES: Final = st.dictionaries(_TEXT, _JSON, max_size=_MAX_MEMBERS)
 
 _MAX_SHAPE_RANK: Final = 8
-"""The most axes an array is drawn with."""
+"""The largest number of axes an array is drawn with."""
 
 _AXIS_LENGTHS: Final = st.one_of(st.just(0), st.integers(1, 64), st.integers(65, 2**63 - 1))
-"""The length of an axis: none, short, or long enough to overflow a 32-bit size."""
+"""A strategy for the length of an axis: 0, 1 to 64, or 65 to `2**63 - 1`.
+
+The last range holds lengths that overflow a 32-bit size.
+"""
 
 SHAPES: Final = st.integers(0, _MAX_SHAPE_RANK).flatmap(
     lambda rank: st.tuples(*([_AXIS_LENGTHS] * rank))
 )
-"""The shape of an array: each number of axes about as likely as any other, each axis of any length."""
+"""A strategy for the shape of an array.
+
+Each number of axes from 0 to 8 is about as likely as any other. Each axis has any
+length from 0 to `2**63 - 1`.
+"""
 
 
 def _spelled(
@@ -100,7 +118,7 @@ def _spelled(
     spellings: Spellings,
     strategies: Strategies,
 ) -> ZarrV3DeclarationJSON:
-    """`declaration`, in its simplest spelling if `spellings` asks for that."""
+    """Return `declaration`, canonicalized when `spellings` is `"canonical"`."""
     if spellings == "all":
         return declaration
     return cast("ZarrV3DeclarationJSON", canonicalize(declaration, kind, scope_of(strategies))[0])
@@ -109,15 +127,33 @@ def _spelled(
 def spelled_pipeline(
     pipeline: tuple[ZarrV3DeclarationJSON, ...], spellings: Spellings, strategies: Strategies
 ) -> tuple[ZarrV3DeclarationJSON, ...]:
-    """Each codec of `pipeline`, in its simplest spelling if `spellings` asks for that."""
+    """Return each codec of `pipeline`, spelled as `spellings` says.
+
+    Parameters
+    ----------
+    pipeline : tuple of ZarrV3DeclarationJSON
+        The codec declarations of a pipeline, as drawn.
+    spellings : Spellings
+        `"all"` returns each codec as it is. `"canonical"` returns its canonical
+        spelling.
+    strategies : Strategies
+        The strategies whose context the codecs are read in.
+
+    Returns
+    -------
+    tuple of ZarrV3DeclarationJSON
+        The codecs, in the same order.
+    """
     return tuple(_spelled(codec, CodecDefinition, spellings, strategies) for codec in pipeline)
 
 
 def _extra_fields(kind: type[ExtraFieldDefinition[Any]]) -> SearchStrategy[dict[str, JSONValue]]:
-    """Members of a document of `kind` that the spec does not define, each an object saying a reader may ignore it.
+    """Return a strategy for the extra fields of a document of `kind`.
 
-    None is named `consolidated_metadata`, to which the core spec gives a
-    meaning of its own.
+    It draws at most two. The value of each is an object that says `must_understand` is
+    `false`, which lets a reader ignore it. No extra field has a name the spec defines
+    for the document. None is named `consolidated_metadata`, a name the core spec
+    gives a meaning of its own.
     """
     waived = st.dictionaries(
         _TEXT.filter(lambda key: key != "must_understand"), _JSON, max_size=_MAX_MEMBERS
@@ -134,7 +170,15 @@ def _extra_fields(kind: type[ExtraFieldDefinition[Any]]) -> SearchStrategy[dict[
 def _chunk_grid(
     draw: st.DrawFn, shape: tuple[int, ...], spellings: Spellings, strategies: Strategies
 ) -> tuple[ZarrV3DeclarationJSON, Any]:
-    """A chunk grid that fits `shape`, and the chunk lengths it gives along each axis; a `ValueError` for one that does not fit."""
+    """Draw a chunk grid declaration that fits `shape`, and the chunk lengths it gives.
+
+    The lengths are those along each axis.
+
+    Raises
+    ------
+    ValueError
+        If the drawn grid does not fit `shape`.
+    """
     scope = scope_of(strategies)
     definition = scope.chunk_grids[draw(st.sampled_from(sorted(scope.chunk_grids)))]
     found = cast("ChunkGridStrategy", strategy_for(definition, strategies))
@@ -166,7 +210,32 @@ def array_document(
     spellings: Spellings,
     strategies: Strategies,
 ) -> ZarrV3ArrayMetadataJSON:
-    """An array document, each of whose members fits the others; a `ValueError` when its definitions refuse it."""
+    """Draw an array document whose members fit each other.
+
+    The draw is rejected when no array -> bytes codec in `strategies` takes the drawn
+    data type.
+
+    Parameters
+    ----------
+    draw : DrawFn
+        The draw function `st.composite` supplies. Callers omit it.
+    shapes : SearchStrategy of tuple of int
+        A strategy for the shape of the array.
+    spellings : Spellings
+        How the declarations are spelled.
+    strategies : Strategies
+        The strategies to draw the declarations from.
+
+    Returns
+    -------
+    ZarrV3ArrayMetadataJSON
+        The drawn document.
+
+    Raises
+    ------
+    ValueError
+        If reading the document in the context of `strategies` finds a problem.
+    """
     # The data type is drawn first: Hypothesis draws the first of many
     # options far more often when a draw of variable length comes before it.
     data_type = draw(data_type_declarations(data_type_names(strategies), strategies))
@@ -201,7 +270,19 @@ def array_document(
 
 
 def check_arrays_can_be_drawn(strategies: Strategies) -> None:
-    """A `LookupError` when the strategies hold nothing to draw some member of an array document from."""
+    """Check that `strategies` can draw every member of an array document.
+
+    Parameters
+    ----------
+    strategies : Strategies
+        The strategies to check.
+
+    Raises
+    ------
+    LookupError
+        If `strategies` hold no data type, no chunk grid or no chunk key encoding, or
+        no array -> bytes codec that takes a chunk with nothing known about it.
+    """
     scope = scope_of(strategies)
     missing = [
         what
@@ -221,7 +302,18 @@ def check_arrays_can_be_drawn(strategies: Strategies) -> None:
 
 @st.composite
 def group_document(draw: st.DrawFn) -> ZarrV3GroupMetadataJSON:
-    """A group document, with no consolidated metadata."""
+    """Draw a group document with no consolidated metadata.
+
+    Parameters
+    ----------
+    draw : DrawFn
+        The draw function `st.composite` supplies. Callers omit it.
+
+    Returns
+    -------
+    ZarrV3GroupMetadataJSON
+        The drawn document. It may hold attributes and extra fields.
+    """
     document: dict[str, Any] = {"zarr_format": 3, "node_type": "group"}
     if draw(st.booleans()):
         document["attributes"] = draw(_ATTRIBUTES)
@@ -233,12 +325,20 @@ _NODE_NAMES: Final = (
     st.text(CHARACTERS, min_size=1, max_size=8)
     | st.sampled_from(("_a", "..a", "a.json", "__a", ".", "..", "zarr.json"))
 ).filter(lambda name: len(name_faults(name)) == 0)
-"""Node names: any text, and those beside the names the spec reserves, which the filter keeps out."""
+"""A strategy for node names.
+
+It draws any text of 1 to 8 characters, and names equal or close to the ones the spec
+reserves. The filter removes every name that `name_faults` finds a fault in.
+"""
 
 
 @st.composite
 def _node_paths(draw: st.DrawFn, max_nodes: int) -> list[tuple[str, bool]]:
-    """Paths below a group, each with whether the node there is a group: each path's parent is listed before it, and is a group."""
+    """Draw at most `max_nodes` paths below a group.
+
+    Each path is paired with whether the node there is a group. The parent of each path
+    is listed before it and is a group.
+    """
     paths: dict[str, bool] = {}
     for _ in range(draw(st.integers(0, max_nodes))):
         parent = draw(
@@ -259,7 +359,32 @@ def consolidated_group_document(
     spellings: Spellings,
     strategies: Strategies,
 ) -> ZarrV3GroupMetadataJSON:
-    """A group document that lists the nodes below it; a `ValueError` when its definitions refuse the listing."""
+    """Draw a group document whose `consolidated_metadata` lists the nodes below it.
+
+    Parameters
+    ----------
+    draw : DrawFn
+        The draw function `st.composite` supplies. Callers omit it.
+    shapes : SearchStrategy of tuple of int
+        A strategy for the shape of each listed array.
+    max_nodes : int
+        The largest number of nodes listed.
+    spellings : Spellings
+        How the declarations of each listed array are spelled.
+    strategies : Strategies
+        The strategies to draw each listed array from.
+
+    Returns
+    -------
+    ZarrV3GroupMetadataJSON
+        The drawn document.
+
+    Raises
+    ------
+    ValueError
+        If reading the listing in the context of `strategies` finds a problem, or a
+        listed array is refused.
+    """
     metadata: dict[str, Mapping[str, Any]] = {}
     for path, is_group in draw(_node_paths(max_nodes)):
         metadata[path] = draw(

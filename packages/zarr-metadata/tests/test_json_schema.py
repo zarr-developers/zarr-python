@@ -34,6 +34,7 @@ from zarr_metadata.json_schema import (
 )
 from zarr_metadata.model import read_node_metadata_v3
 from zarr_metadata.typed_json import JSONValue, check
+from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
 from zarr_metadata.v3.codec.gzip import GzipCodecConfiguration
 from zarr_metadata.v3.definition import (
@@ -569,9 +570,57 @@ DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, boo
         True,
     ),
     (
-        "not-understood",
+        "may-be-ignored",
         {"name": "gzip", "configuration": {"level": 5}, "must_understand": False},
         CodecDefinition,
+        CORE_CONTEXT,
+        True,
+        True,
+    ),
+    (
+        "may-be-ignored-not-a-boolean",
+        {"name": "gzip", "configuration": {"level": 5}, "must_understand": "false"},
+        CodecDefinition,
+        CORE_CONTEXT,
+        False,
+        False,
+    ),
+    (
+        "storage-transformer-may-be-ignored",
+        {"name": "acme.transformer", "must_understand": False},
+        StorageTransformerDefinition,
+        CORE_CONTEXT,
+        True,
+        True,
+    ),
+    (
+        "data-type-not-understood",
+        {"name": "int8", "must_understand": False},
+        DataTypeDefinition,
+        CORE_CONTEXT,
+        False,
+        False,
+    ),
+    (
+        "chunk-grid-not-understood",
+        {"name": "regular", "configuration": {"chunk_shape": [1]}, "must_understand": False},
+        ChunkGridDefinition,
+        CORE_CONTEXT,
+        False,
+        False,
+    ),
+    (
+        "chunk-key-encoding-not-understood",
+        {"name": "default", "must_understand": False},
+        ChunkKeyEncodingDefinition,
+        CORE_CONTEXT,
+        False,
+        False,
+    ),
+    (
+        "unclaimed-data-type-not-understood",
+        {"name": "acme.type", "must_understand": False},
+        DataTypeDefinition,
         CORE_CONTEXT,
         False,
         False,
@@ -594,12 +643,12 @@ DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, boo
     ),
     ("unclaimed-bare", "zfpy", CodecDefinition, CORE_CONTEXT, True, True),
     (
-        "unclaimed-not-understood",
+        "unclaimed-may-be-ignored",
         {"name": "zfpy", "must_understand": False},
         CodecDefinition,
         CORE_CONTEXT,
-        False,
-        False,
+        True,
+        True,
     ),
     # Nothing in an empty scope claims gzip, so nothing checks it.
     (
@@ -787,7 +836,7 @@ def test_a_declaration_read_without_a_problem_is_one_its_schema_accepts(
 
 def test_error_declaration_json_schema_v3_refuses_a_scope_of_another_format() -> None:
     """A v2 scope cannot read a v3 declaration, so `declaration_json_schema_v3` raises `TypeError` for one, as every v3 reader does."""
-    with pytest.raises(TypeError, match="v3 document is read in a scope of that format"):
+    with pytest.raises(TypeError, match="context: expected a ZarrV3Context, got a ZarrV2Context"):
         declaration_json_schema_v3(CodecDefinition, context=CORE_V2_CONTEXT)  # pyright: ignore[reportArgumentType]
 
 
@@ -849,8 +898,20 @@ DOCUMENTS: list[tuple[str, dict[str, Any], bool, bool]] = [
         False,
     ),
     (
-        "codec-not-understood",
+        "codec-may-be-ignored",
         {**ARRAY, "codecs": [{"name": "bytes", "must_understand": False}]},
+        True,
+        True,
+    ),
+    (
+        "storage-transformer-may-be-ignored",
+        {**ARRAY, "storage_transformers": [{"name": "acme.transformer", "must_understand": False}]},
+        True,
+        True,
+    ),
+    (
+        "data-type-not-understood",
+        {**ARRAY, "data_type": {"name": ARRAY["data_type"], "must_understand": False}},
         False,
         False,
     ),
@@ -1075,3 +1136,19 @@ def test_the_schema_names_an_extension_as_the_reader_does(name: str) -> None:
         )
         or name == "r16"
     )
+
+
+@pytest.mark.parametrize("shape", [ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON])
+def test_the_schema_of_a_v2_array_document_names_each_declaration_by_its_alias(shape: type) -> None:
+    """A v2 array document annotates `dtype`, `compressor` and each entry of `filters` with a declaration alias, and its schema names each by that alias, which stands for the JSON a declaration is written as."""
+    schema = cast("dict[str, Any]", json_schema(shape))
+    codec = {"$ref": "#/$defs/ZarrV2CodecDeclaration"}
+    assert {key: schema["properties"][key] for key in ("dtype", "compressor", "filters")} == {
+        "dtype": {"$ref": "#/$defs/ZarrV2DataTypeDeclaration"},
+        "compressor": {"anyOf": [codec, {"type": "null"}]},
+        "filters": {"anyOf": [{"type": "array", "items": codec}, {"type": "null"}]},
+    }
+    assert schema["$defs"]["ZarrV2DataTypeDeclaration"] == {
+        "$ref": "#/$defs/ZarrV2DataTypeMetadata"
+    }
+    assert schema["$defs"]["ZarrV2CodecDeclaration"] == {"$ref": "#/$defs/ZarrV2CodecMetadata"}

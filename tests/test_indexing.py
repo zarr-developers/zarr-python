@@ -296,6 +296,10 @@ def _test_get_basic_selection(
     assert_array_equal(expect, actual)
     actual = z[selection]
     assert_array_equal(expect, actual)
+    # Unlike NumPy, `z[i]` on a 1D array and `z[i, j]` on a 2D array return a zero-dimensional
+    # array, not a scalar, as the Python array API standard requires.
+    assert isinstance(actual, np.ndarray)
+    assert actual.shape == expect.shape
 
     # test out param
     b = default_buffer_prototype().nd_buffer.from_numpy_array(
@@ -327,6 +331,7 @@ def test_get_basic_selection_1d_raises(store: StorePath, case: ExpectFail[Any]) 
 _BASIC_2D_CASES: list[Expect[BasicSelection, None]] = [
     Expect(input=5, output=None, id="single-row"),
     Expect(input=-1, output=None, id="single-row-neg"),
+    Expect(input=(5, 3), output=None, id="single-element"),
     Expect(input=(5, slice(None)), output=None, id="row-and-full-col"),
     Expect(input=(slice(None), 3), output=None, id="single-col"),
     Expect(input=(slice(None), -1), output=None, id="single-col-neg"),
@@ -1651,9 +1656,9 @@ def test_get_coordinate_selection_1d_raises(store: StorePath, case: ExpectFail[A
     a = np.arange(30, dtype=int)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(7,))
     with case.raises():
-        z.get_coordinate_selection(case.input)  # type: ignore[arg-type]
+        z.get_coordinate_selection(case.input)
     with case.raises():
-        z.vindex[case.input]  # type: ignore[index]
+        z.vindex[case.input]
 
 
 @pytest.mark.parametrize("case", _COORD_2D_CASES, ids=lambda c: c.id)
@@ -1672,7 +1677,7 @@ def test_get_coordinate_selection_2d_raises(store: StorePath, case: ExpectFail[A
     a = np.arange(60, dtype=int).reshape(12, 5)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(5, 2))
     with case.raises():
-        z.get_coordinate_selection(case.input)  # type: ignore[arg-type]
+        z.get_coordinate_selection(case.input)
 
 
 def _test_set_coordinate_selection(
@@ -1978,9 +1983,9 @@ def test_get_mask_selection_1d_raises(store: StorePath, case: ExpectFail[Any]) -
     a = np.arange(30, dtype=int)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(7,))
     with case.raises():
-        z.get_mask_selection(case.input)  # type: ignore[arg-type]
+        z.get_mask_selection(case.input)
     with case.raises():
-        z.vindex[case.input]  # type: ignore[index]
+        z.vindex[case.input]
 
 
 @pytest.mark.parametrize("case", _MASK_2D_CASES, ids=lambda c: c.id)
@@ -1997,7 +2002,7 @@ def test_get_mask_selection_2d_raises(store: StorePath, case: ExpectFail[Any]) -
     a = np.arange(60, dtype=int).reshape(12, 5)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(5, 2))
     with case.raises():
-        z.vindex[case.input]  # type: ignore[index]
+        z.vindex[case.input]
 
 
 def _test_set_mask_selection(
@@ -2031,9 +2036,9 @@ def test_set_mask_selection_1d_raises(store: StorePath, case: ExpectFail[Any]) -
     a = np.arange(30, dtype=int)
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(7,))
     with case.raises():
-        z.set_mask_selection(case.input, 42)  # type: ignore[arg-type]
+        z.set_mask_selection(case.input, 42)
     with case.raises():
-        z.vindex[case.input] = 42  # type: ignore[index]
+        z.vindex[case.input] = 42
 
 
 @pytest.mark.parametrize("case", _MASK_2D_CASES, ids=lambda c: c.id)
@@ -2653,12 +2658,15 @@ def test_indexing_with_zarr_array(store: StorePath) -> None:
 @pytest.mark.parametrize("store", ["local", "memory"], indirect=["store"])
 @pytest.mark.parametrize("shape", [(0, 2, 3), (0,), (3, 0)])
 def test_zero_sized_chunks(store: StorePath, shape: list[int]) -> None:
-    """Arrays with zero-extent dimensions can be created and indexed without error; reading back returns the fill value."""
+    """Arrays with zero-extent dimensions can be created and indexed without error; reading back returns the fill value, and a Boolean mask selects no elements."""
     # Chunk sizes must be >= 1 per spec; use 1 for zero-extent dimensions.
     chunks = tuple(max(1, s) for s in shape)
     z = zarr.create_array(store=store, shape=shape, chunks=chunks, zarr_format=3, dtype="f8")
     z[...] = 42
-    assert_array_equal(z[...], np.zeros(shape, dtype="f8"))
+    expected = np.zeros(shape, dtype="f8")
+    assert_array_equal(z[...], expected)
+    mask = np.zeros(shape, dtype=bool)
+    assert_array_equal(z[mask], expected[mask], strict=True)
 
 
 @pytest.mark.parametrize(

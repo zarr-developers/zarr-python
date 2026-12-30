@@ -1,4 +1,9 @@
-"""The JSON shapes of a v2 dtype and a v2 codec, and the alias that annotates a member holding a v2 dtype. They are in their own module so that both the array document and the definitions can import them without a cycle; `zarr_metadata.v2.data_type` and `zarr_metadata.v2.codec` export the shapes, and `zarr_metadata.v2.definition` the alias."""
+"""The JSON shapes of a v2 dtype and a v2 codec, and the v2 declaration aliases.
+
+`zarr_metadata.v2.data_type` and `zarr_metadata.v2.codec` export the shapes.
+`zarr_metadata.v2.definition` exports the aliases. They are defined here so that
+the array document and the definitions can import them without a cycle.
+"""
 
 from typing_extensions import TypeAliasType, TypedDict
 
@@ -13,41 +18,59 @@ ZarrV2DataTypeMetadata = TypeAliasType(
         ...,
     ],
 )
-"""The v2 dtype representation.
+"""The JSON shape of a v2 `dtype`, a typestr or an array of field records.
 
-Either a numpy-style dtype string (e.g. `"<f8"`, `"|S10"`) or a tuple of
-field records describing a structured dtype. Each field record is either
-a 2-tuple `(name, datatype)` or a 3-tuple `(name, datatype, shape)`
-(the 3-tuple form indicates a subarray field). A field datatype may itself
-be another structured dtype.
+A typestr is a NumPy dtype string such as `"<f8"` or `"|S10"`. Its first
+character is the byte order. An array of field records describes a structured
+dtype. Each record is `[name, dtype]` or `[name, dtype, shape]`. The second form
+is a subarray field. The dtype of a record may itself be an array of field
+records.
 
-Endianness is encoded in the prefix character of the dtype string;
-parsing it out is a caller concern, not part of this type.
+`ZarrV2DataTypeDeclaration` has the same shape. It annotates a member that a
+reader resolves as a declaration: the `dtype` of an array document, or the type
+of a struct record.
 
 See https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#data-type-encoding
 """
 
 
 class ZarrV2CodecMetadata(TypedDict, extra_items=JSONValue):
-    """
-    A numcodecs configuration dict, used as a v2 compressor or filter.
+    """The JSON shape of a v2 codec, as `compressor` or an element of `filters`.
 
-    The required `id` field names the codec; codec-specific parameters
-    (e.g. `cname`, `clevel` for blosc) appear as extra fields.
+    It is an object whose `id` member names the codec. Its other members are the
+    parameters of the codec, such as `cname` and `clevel` for blosc. Each may hold
+    any JSON value.
 
     See the "compressor" and "filters" sections of
     https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html
     """
 
     id: str
-    """The numcodecs id that names the codec, such as `"blosc"`."""
+    """The numcodecs id that names the codec, such as `"blosc"`.
+
+    A reader refuses an empty id.
+    """
 
 
 ZarrV2DataTypeDeclaration = TypeAliasType("ZarrV2DataTypeDeclaration", ZarrV2DataTypeMetadata)
-"""A declaration of a v2 dtype: the value of a document's `dtype` member, or the type of a struct record. It is read in the same scope as its container."""
+"""The alias that annotates a member holding a v2 dtype.
+
+A document's `dtype` and the type of a struct record are annotated with it. It has
+the shape of `ZarrV2DataTypeMetadata`. A reader resolves a member annotated with it
+in the same context as the document or declaration that contains it.
+"""
+
+ZarrV2CodecDeclaration = TypeAliasType("ZarrV2CodecDeclaration", ZarrV2CodecMetadata)
+"""The alias that annotates a member holding a v2 codec.
+
+A document's `compressor` and each entry of its `filters` are annotated with it. It
+has the shape of `ZarrV2CodecMetadata`. A reader resolves a member annotated with it
+in the same context as the document or declaration that contains it.
+"""
 
 
 __all__ = [
+    "ZarrV2CodecDeclaration",
     "ZarrV2CodecMetadata",
     "ZarrV2DataTypeDeclaration",
     "ZarrV2DataTypeMetadata",
