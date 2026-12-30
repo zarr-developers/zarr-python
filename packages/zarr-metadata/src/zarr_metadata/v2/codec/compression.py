@@ -11,10 +11,16 @@ The docstring of each definition states its defaults. `blosc` also writes a bool
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
+from zarr_metadata._json import ValidationProblem
 from zarr_metadata.definition._definition import with_defaults
 from zarr_metadata.v2._definition import ZarrV2CodecDefinition
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from zarr_metadata.definition._definition import Nested
 from zarr_metadata.v2._types.codec import (
     ZarrV2BloscCName,
     ZarrV2BloscParameters,
@@ -73,9 +79,56 @@ BZ2_CODEC_V2: Final = ZarrV2CodecDefinition(
 
 `level` defaults to 1.
 """
+_LZMA_VALID_CHECKS: Final[frozenset[int]] = frozenset({-1, 0, 1, 4, 10})
+_LZMA_FORMAT_XZ: Final = 1
+_LZMA_FORMAT_RAW: Final = 3
+_LZMA_PRESET_EXTREME: Final = 1 << 31
+
+
+def _lzma_rules(configuration: ZarrV2LzmaParameters, nested: Nested) -> Iterator[ValidationProblem]:
+    """Validate cross-field and code invariants enforced by Python's `lzma` module."""
+    fmt = configuration.get("format", _LZMA_FORMAT_XZ)
+    check = configuration.get("check", -1)
+    preset = configuration.get("preset")
+    filters = configuration.get("filters")
+    if check not in _LZMA_VALID_CHECKS:
+        yield ValidationProblem(
+            ("check",),
+            f"expected an lzma integrity check code (-1, 0, 1, 4, or 10), got {check!r}",
+            "invalid_value",
+        )
+    elif fmt != _LZMA_FORMAT_XZ and check not in (-1, 0):
+        yield ValidationProblem(
+            ("check",),
+            f"an integrity check other than -1 or 0 requires FORMAT_XZ (1), got format {fmt!r}",
+            "invalid_value",
+        )
+    if fmt == _LZMA_FORMAT_RAW and filters is None:
+        yield ValidationProblem(
+            ("filters",),
+            "FORMAT_RAW (3) requires a custom filters chain",
+            "invalid_value",
+        )
+    if preset is not None:
+        level = preset & ~_LZMA_PRESET_EXTREME
+        if level > 9:
+            yield ValidationProblem(
+                ("preset",),
+                f"expected a preset from 0 to 9 (optionally ORed with PRESET_EXTREME), got {preset!r}",
+                "invalid_value",
+            )
+        if filters is not None:
+            yield ValidationProblem(
+                ("preset",),
+                "cannot specify both preset and filters",
+                "invalid_value",
+            )
+
+
 LZMA_CODEC_V2: Final = ZarrV2CodecDefinition(
     name="lzma",
     configuration=ZarrV2LzmaParameters,
+    rules=_lzma_rules,
     canonical=with_defaults(format=1, check=-1, preset=None, filters=None),
 )
 """The definition of the `lzma` codec, `numcodecs.LZMA`.

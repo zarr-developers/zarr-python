@@ -388,3 +388,16 @@ def test_listed_groups_do_not_share_an_empty_listing() -> None:
     first, second, *_ = _empty_listings(document)
     assert first is not second
     assert first["metadata"] is not second["metadata"]
+
+
+def test_canonical_pipeline_applies_chunk_canonical_for_single_byte_dtype() -> None:
+    """`pipelines(..., spellings='canonical')` simplifies codecs using `chunk_canonical`, omitting `endian` from `bytes` on single-byte dtypes."""
+    from zarr_metadata.v3.definition import Chunk
+
+    uint8 = resolve("uint8", DataTypeDefinition, ZARR_PYTHON_CONTEXT)[0]
+    strategy = pipelines(chunk=Chunk((frozenset({4}),), uint8), spellings="canonical")
+    assert strategy is not None
+    drawn = find(strategy, lambda pipe: any(_name(c) == "bytes" for c in pipe), settings=_REACH)
+    for codec in drawn:
+        if _name(codec) == "bytes":
+            assert codec == {"name": "bytes"}

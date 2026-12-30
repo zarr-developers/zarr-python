@@ -654,3 +654,23 @@ def test_a_base64_fill_value_is_as_long_as_its_item(
     assert (len(found) == 0) is accepted, [p.message for p in found]
     if not accepted:
         assert [(p.loc, p.kind) for p in found] == [(("fill_value",), "invalid_value")]
+
+
+def test_struct_item_size_ignores_custom_dtype_with_fields_key() -> None:
+    """A custom v2 data type whose configuration happens to declare `'fields'` does not crash `struct._item_size`."""
+    from typing_extensions import TypedDict
+
+    from zarr_metadata.v2.data_type.struct import _item_size
+
+    class _CustomConfig(TypedDict, closed=True):
+        byteorder: str
+        fields: int
+
+    custom = ZarrV2DataTypeDefinition(name="float", configuration=_CustomConfig)
+    with_fields = AcceptedDeclaration(
+        json="<f4",
+        name="<f4",
+        definition=custom,
+        configuration={"byteorder": "<", "fields": 3},
+    )
+    assert _item_size(with_fields) == 4

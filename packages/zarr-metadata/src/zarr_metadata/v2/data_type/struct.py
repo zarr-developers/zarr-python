@@ -115,7 +115,7 @@ def _item_size(declaration: AcceptedDeclaration[Any]) -> int | None:
     int or None
         The size in bytes. None when it is not known.
     """
-    if declaration.name == STRUCT_NAME or "fields" in declaration.configuration:
+    if declaration.name == STRUCT_NAME:
         return _record_size(
             cast("ZarrV2StructConfiguration", declaration.configuration), declaration.nested
         )
