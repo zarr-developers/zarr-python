@@ -16,17 +16,15 @@ from zarr_metadata._json import (
     ValidationProblem,
     copied,
     frozen,
-    is_array,
     is_object,
     is_tuple,
     not_an_object,
-    outside_of,
     prefixed,
     refine_json,
     with_input,
-    within,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata._typed_json import typeddict_keys
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
@@ -37,26 +35,24 @@ from zarr_metadata.definition._definition import (
     fill_value_problems,
     held,
     resolve,
-    resolve_refined,
     spelled_canonically,
+    typed_document,
 )
 from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
     StoreKey,
-    attributes_of,
     canonical_members,
-    check_literal,
     created,
     default_document,
     dimension_lengths,
     load_store_json,
     located_conflicts,
     member_changes,
-    missing_keys,
-    other_members,
+    read_declarations,
     reading_of,
+    refined_document,
     simplest,
     unclaimed_declarations_of,
     whole_document,
@@ -65,14 +61,10 @@ from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2._declaration_json import ZarrV2DataTypeMetadata
 from zarr_metadata.v2.array import (
     ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR,
-    ZARR_V2_ARRAY_DIMENSION_SEPARATOR,
     ZARR_V2_ARRAY_METADATA_STORE_KEY,
-    ZARR_V2_ARRAY_ORDER,
     ZarrV2ArrayDimensionSeparator,
     ZarrV2ArrayMetadataJSON,
     ZarrV2ArrayOrder,
-    is_zarr_v2_array_dimension_separator,
-    is_zarr_v2_array_order,
 )
 from zarr_metadata.v2.attributes import ZARR_V2_ATTRIBUTES_STORE_KEY
 from zarr_metadata.v2.codec import ZarrV2CodecMetadata
@@ -92,18 +84,8 @@ if TYPE_CHECKING:
     from zarr_metadata.v2.attributes import ZarrV2AttributesStoreKey
 
 
-_ARRAY_METADATA_REQUIRED_KEYS_V2: Final[frozenset[str]] = frozenset(
-    ZarrV2ArrayMetadataJSON.__required_keys__
-)
-
-
-_ARRAY_METADATA_OPTIONAL_KEYS_V2: Final[frozenset[str]] = frozenset(
-    ZarrV2ArrayMetadataJSON.__optional_keys__
-)
-
-
-_ARRAY_METADATA_STANDARD_KEYS_V2: Final[frozenset[str]] = (
-    _ARRAY_METADATA_REQUIRED_KEYS_V2 | _ARRAY_METADATA_OPTIONAL_KEYS_V2
+_ARRAY_METADATA_STANDARD_KEYS_V2: Final[frozenset[str]] = frozenset(
+    typeddict_keys(ZarrV2ArrayMetadataJSON).members
 )
 """The names of the members the spec defines in a merged v2 array document.
 
@@ -148,7 +130,7 @@ class ArrayMembersV2:
     dimension_separator : {".", "/"}
         The separator between chunk indices in a chunk key. `"."` when the document
         writes none.
-    attributes : dict of str to JSONValue, or UNSET
+    attributes : Mapping of str to JSONValue, or UNSET
         The user attributes. `UNSET` when the document has no `attributes` member.
     extra_fields : dict of str to JSONValue
         The members the spec does not define.
@@ -161,7 +143,7 @@ class ArrayMembersV2:
     fill_value: JSONValue
     order: ZarrV2ArrayOrder
     dimension_separator: ZarrV2ArrayDimensionSeparator
-    attributes: dict[str, JSONValue] | UNSET
+    attributes: Mapping[str, JSONValue] | UNSET
     extra_fields: dict[str, JSONValue]
     document: dict[str, JSONValue]
     """The refined document that the model holds.
@@ -174,9 +156,9 @@ class ArrayMembersV2:
 class ZarrV2ArrayMetadataReading:
     """The reading of a v2 array document in a context, valid or not.
 
-    It holds the dtype, compressor and filter declarations, every problem, and the
-    model when there are no problems. The other members (`shape`, `chunks`, `order`,
-    `fill_value`, the attributes) are available only on `metadata`.
+    It holds the dtype, compressor and filter declarations, every problem the read
+    found, and the model when there are no problems. The other members (`shape`,
+    `chunks`, `order`, `fill_value`, the attributes) are available only on `metadata`.
 
     Each problem and each declaration is located in what was read. That is the
     document, or the documents of a node that `read_node_metadata_v2` reads, where
@@ -192,7 +174,7 @@ class ZarrV2ArrayMetadataReading:
     """The `compressor` declaration as the context read it.
 
     None when the document writes `null`. `UNSET` when the document has no
-    `compressor`.
+    `compressor`, or when its `compressor` is neither `null` nor an object.
     """
     filters: tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | UNSET | None = UNSET
     """The `filters` declarations in order, each as the context read it.
@@ -201,7 +183,11 @@ class ZarrV2ArrayMetadataReading:
     or when its `filters` is neither `null` nor an array.
     """
     problems: tuple[ValidationProblem, ...] = ()
-    """Every problem found in the document."""
+    """Every problem the read found in the document.
+
+    The members are compared with each other only when each has its type
+    (`compare_members_v2`). Fixing a problem here can then show another.
+    """
     metadata: ZarrV2ArrayMetadata | None = None
     """The document's model when there are no problems, otherwise None.
 
@@ -250,14 +236,14 @@ def _reading_at(model: ZarrV2ArrayMetadata, at: Loc) -> ZarrV2ArrayMetadataReadi
 
 
 def read_array_v2(
-    value: object, context: ZarrV2Context, *, at: Loc = ()
+    value: object, context: ZarrV2Context
 ) -> tuple[ZarrV2ArrayMetadataReading, ArrayMembersV2 | None]:
-    """Read a v2 array document once in a context.
+    """Read a v2 array document once in a context, without building its model.
 
     A dtype or codec that `context` refuses is a problem. One that `context` does
-    not claim is not a problem. `fill_value` is checked against the dtype when
-    `context` claims it. `compressor` and `filters` are required members that may be
-    `null`.
+    not claim is not a problem. `compressor` and `filters` are required members that
+    may be `null`. When each member has its type, the members are compared with each
+    other (`compare_members_v2`).
 
     Parameters
     ----------
@@ -265,170 +251,171 @@ def read_array_v2(
         The document: the `.zarray` members, optionally with an `attributes` member.
     context : ZarrV2Context
         The context that reads `dtype`, `compressor` and `filters`.
-    at : Loc, optional
-        The location of this document within the input document. It prefixes the
-        location of every problem. Defaults to `()`.
 
     Returns
     -------
     tuple of (ZarrV2ArrayMetadataReading, ArrayMembersV2 or None)
-        The reading, without a model, and the other members when there are no
-        problems, otherwise None.
+        The reading, without a model, and the other members, refined. The members
+        are None when the document has a problem. The problems are located in the
+        document.
     """
     if not is_object(value):
-        return ZarrV2ArrayMetadataReading(problems=within(not_an_object(value), at)), None
-    doc = value
-    # Unlike the group document ("Other keys MUST NOT be present",
-    # https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313), the v2 array document is open: other keys "SHOULD NOT be
-    # present within the metadata object and SHOULD be ignored by
-    # implementations" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92), so a member outside
-    # _ARRAY_METADATA_STANDARD_KEYS_V2 is not a problem just for being there.
-    # Ignored does not mean unchecked: as in v3, the member must be JSON,
-    # and its key must be a string. Like a v3 member that nothing claims,
-    # it is not read, so it may hold any number, as attributes may.
-    problems: list[ValidationProblem] = list(missing_keys(_ARRAY_METADATA_REQUIRED_KEYS_V2, doc))
-    extra_fields, found = other_members(doc, _ARRAY_METADATA_STANDARD_KEYS_V2)
+        return ZarrV2ArrayMetadataReading(problems=not_an_object(value)), None
+    # The document is read in the two steps of a v3 document. First its
+    # TypedDict types each member. Then what the annotations cannot say is
+    # checked on the typed members: each declaration as the context reads
+    # it, and each member against the others.
+    #
+    # The group document is closed ("Other keys MUST NOT be present",
+    # https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313).
+    # The v2 array document is open: other keys "SHOULD NOT be present
+    # within the metadata object and SHOULD be ignored by implementations"
+    # (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92).
+    # Its TypedDict is open too, so a member the TypedDict does not declare
+    # is not a problem for being there.
+    typed = typed_document(value, ZarrV2ArrayMetadataJSON, ())
+    problems: list[ValidationProblem] = list(typed.problems)
+    extra_fields, found = read_extra_fields_v2(typed.extension_fields)
     problems.extend(found)
-    problems.extend(check_literal(doc, "zarr_format", 2))
-    shape, shape_problems = dimension_lengths(doc, "shape")
-    chunks, chunks_problems = dimension_lengths(doc, "chunks")
-    problems.extend(shape_problems)
-    problems.extend(chunks_problems)
-    if shape is not None and chunks is not None and len(shape) != len(chunks):
+    # A typestr is read by its family's definition, a list of field records
+    # as a struct, and a codec by the definition that claims its id.
+    read, listed, found = read_declarations(typed, context, ())
+    problems.extend(found)
+    document = typed.document
+    if document is not None:
+        problems.extend(compare_members_v2(document, read["dtype"]))
+    reading = ZarrV2ArrayMetadataReading(
+        dtype=read.get("dtype", UNSET),
+        compressor=_compressor_read(typed.members, read),
+        filters=_filters_read(typed.members, listed),
+        problems=with_input(problems, value),
+    )
+    if document is None or len(problems) != 0:
+        return reading, None
+    return reading, ArrayMembersV2(
+        shape=document["shape"],
+        chunks=document["chunks"],
+        fill_value=document["fill_value"],
+        order=document["order"],
+        dimension_separator=document.get(
+            "dimension_separator", ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR
+        ),
+        attributes=document.get("attributes", UNSET),
+        extra_fields=extra_fields,
+        document=refined_document(value, document, extra_fields),
+    )
+
+
+def compare_members_v2(
+    document: ZarrV2ArrayMetadataJSON, dtype: ResolvedDeclaration[ZarrV2DataTypeDefinition[Any]]
+) -> list[ValidationProblem]:
+    """Check each member of a typed v2 array document against the member it depends on.
+
+    The checks need every required member present with its type. `read_array_v2` runs
+    them only when `TypedDocument.document` is not None. A member that is missing or
+    does not have its type is therefore reported on its own.
+
+    A dtype with a problem of its own is compared as the context read it. A dtype that
+    is refused or unclaimed says nothing about the fill value.
+
+    Parameters
+    ----------
+    document : ZarrV2ArrayMetadataJSON
+        The typed document.
+    dtype : ResolvedDeclaration
+        The `dtype` declaration as a context read it.
+
+    Returns
+    -------
+    list of ValidationProblem
+        The problems found. The problems of `chunks` come first, then the problems of
+        the fill value.
+    """
+    problems: list[ValidationProblem] = []
+    # "A list of integers defining the length of each dimension of a chunk
+    # of the array" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L59-L60):
+    # a chunk has the array's dimensions, so one length for each.
+    if len(document["chunks"]) != len(document["shape"]):
         problems.append(
             ValidationProblem(
-                ("chunks",),
-                "expected the same number of dimensions as shape",
-                "invalid_value",
+                ("chunks",), "expected the same number of dimensions as shape", "invalid_value"
             )
         )
-    # Each member is refined once, here, and the refined value is kept.
-    # The document the model holds is built from these values, so nothing
-    # is walked twice.
-    refined: dict[str, JSONValue] = {
-        **extra_fields,
-        "zarr_format": 2,
-        "shape": shape,
-        "chunks": chunks,
-    }
-    dtype: ResolvedDeclaration[ZarrV2DataTypeDefinition[Any]] | UNSET = UNSET
-    if "dtype" in doc:
-        # A typestr is read by its family's definition, and a list of field
-        # records as a struct.
-        refined["dtype"], found = refine_json(doc["dtype"], ("dtype",))
-        dtype, found = resolve_refined(
-            doc["dtype"], refined["dtype"], found, ZarrV2DataTypeDefinition, context, ("dtype",)
-        )
+    # The fill value is checked against the dtype the context read. If
+    # nothing in the context claims the dtype, the fill value is not checked.
+    problems.extend(fill_value_problems(dtype, document["fill_value"], ("fill_value",)))
+    return problems
+
+
+def read_extra_fields_v2(
+    fields: Mapping[str, object],
+) -> tuple[dict[str, JSONValue], tuple[ValidationProblem, ...]]:
+    """Read the members that the TypedDict of a v2 array document does not declare.
+
+    A v2 document has no extension fields for a context to read. A reader ignores a
+    member the spec does not define ("SHOULD be ignored by implementations",
+    https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92).
+    The member is still checked as JSON, because the array metadata "is encoded using
+    JSON"
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L48).
+    The `extra_items` of the TypedDict says the same.
+
+    Parameters
+    ----------
+    fields : Mapping of str to object
+        The members as written, keyed by member name (`TypedDocument.extension_fields`).
+
+    Returns
+    -------
+    tuple of (dict of str to JSONValue, tuple of ValidationProblem)
+        The value of each member that is JSON, refined, keyed by member name. Then
+        every problem, located in the document.
+    """
+    values: dict[str, JSONValue] = {}
+    problems: list[ValidationProblem] = []
+    for key, value in fields.items():
+        refined, found = refine_json(value, (key,))
+        if len(found) == 0:
+            values[key] = refined
         problems.extend(found)
-    order: ZarrV2ArrayOrder | None = None
-    if "order" in doc:
-        # Checked after refinement, so a value that only compares equal to
-        # "C" is refused, like every other value outside the set.
-        refined["order"], found = refine_json(doc["order"], ("order",))
-        if len(found) == 0 and is_zarr_v2_array_order(refined["order"]):
-            order = refined["order"]
-        else:
-            problems.append(outside_of(("order",), doc["order"], ZARR_V2_ARRAY_ORDER))
-    compressor: ResolvedDeclaration[ZarrV2CodecDefinition[Any]] | UNSET | None = UNSET
-    if "compressor" in doc:
-        compressor = None
-        refined["compressor"] = None
-        if doc["compressor"] is not None:
-            refined["compressor"], found = refine_json(doc["compressor"], ("compressor",))
-            compressor, found = resolve_refined(
-                doc["compressor"],
-                refined["compressor"],
-                found,
-                ZarrV2CodecDefinition,
-                context,
-                ("compressor",),
-            )
-            problems.extend(found)
-    filters: tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | UNSET | None = UNSET
-    if "filters" in doc:
-        entries = doc["filters"]
-        if entries is None:
-            filters = None
-            refined["filters"] = None
-        elif not is_array(entries):
-            # There are no filters to read, so `filters` stays UNSET: None
-            # means that the document writes null.
-            problems.append(
-                ValidationProblem(
-                    ("filters",),
-                    "expected null or an array of codec configurations",
-                    "invalid_type",
-                )
-            )
-        else:
-            # "A list of JSON objects providing codec configurations, or
-            # null" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L76-L79): an empty list is a list.
-            read: list[ResolvedDeclaration[ZarrV2CodecDefinition[Any]]] = []
-            items: list[JSONValue] = []
-            for index, item in enumerate(entries):
-                refined_item, found = refine_json(item, ("filters", index))
-                items.append(refined_item)
-                entry, found = resolve_refined(
-                    item,
-                    refined_item,
-                    found,
-                    ZarrV2CodecDefinition,
-                    context,
-                    ("filters", index),
-                )
-                read.append(entry)
-                problems.extend(found)
-            filters = tuple(read)
-            refined["filters"] = tuple(items)
-    dimension_separator: ZarrV2ArrayDimensionSeparator = ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR
-    if "dimension_separator" in doc:
-        refined["dimension_separator"], found = refine_json(
-            doc["dimension_separator"], ("dimension_separator",)
-        )
-        if len(found) == 0 and is_zarr_v2_array_dimension_separator(refined["dimension_separator"]):
-            dimension_separator = refined["dimension_separator"]
-        else:
-            problems.append(
-                outside_of(
-                    ("dimension_separator",),
-                    doc["dimension_separator"],
-                    ZARR_V2_ARRAY_DIMENSION_SEPARATOR,
-                )
-            )
-    fill_value: JSONValue = None
-    if "fill_value" in doc:
-        # The fill value must be JSON. It is checked against the dtype the
-        # scope read, if any. If nothing in scope claims the dtype, the
-        # fill value is not checked.
-        fill_value, found = refine_json(doc["fill_value"], ("fill_value",))
-        refined["fill_value"] = fill_value
-        problems.extend(found)
-        if len(found) == 0 and dtype is not UNSET:
-            problems.extend(fill_value_problems(dtype, fill_value, ("fill_value",)))
-    attributes: dict[str, JSONValue] | UNSET | None = UNSET
-    if "attributes" in doc:
-        attributes, found = attributes_of(doc["attributes"])
-        refined["attributes"] = attributes
-        problems.extend(found)
-    reading = ZarrV2ArrayMetadataReading(
-        dtype=dtype,
-        compressor=compressor,
-        filters=filters,
-        problems=within(with_input(problems, doc), at),
-    )
-    if len(problems) != 0 or shape is None or chunks is None or order is None or attributes is None:
-        return reading, None
-    members = ArrayMembersV2(
-        shape=shape,
-        chunks=chunks,
-        fill_value=fill_value,
-        order=order,
-        dimension_separator=dimension_separator,
-        attributes=attributes,
-        extra_fields=extra_fields,
-        document={key: refined[key] for key in cast("Mapping[str, object]", doc)},
-    )
-    return reading, members
+    return values, tuple(problems)
+
+
+def _compressor_read(
+    members: Mapping[str, object], read: Mapping[str, ResolvedDeclaration[Any]]
+) -> ResolvedDeclaration[ZarrV2CodecDefinition[Any]] | UNSET | None:
+    """Return the `compressor` of a reading.
+
+    `members` holds each member of the document that has no problem of its type
+    (`TypedDocument.members`). `read` holds each declaration that a member holds
+    directly, as the context read it. The result is the codec as the context read it,
+    or None when the document writes `null`. It is `UNSET` when the document has no
+    `compressor`, or when its `compressor` is neither an object nor `null`.
+    """
+    if "compressor" in read:
+        return read["compressor"]
+    return None if "compressor" in members else UNSET
+
+
+def _filters_read(
+    members: Mapping[str, object], listed: Mapping[str, Sequence[ResolvedDeclaration[Any]]]
+) -> tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | UNSET | None:
+    """Return the `filters` of a reading.
+
+    `members` holds each member of the document that has no problem of its type
+    (`TypedDocument.members`). `listed` holds the declarations of each member that
+    holds a list of them, as the context read them. The result is each codec as the
+    context read it, or None when the document writes `null`. It is `UNSET` when the
+    document has no `filters`, or when its `filters` is neither an array nor `null`.
+    The spec asks for "A list of JSON objects providing codec configurations, or null"
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L76-L79),
+    so an empty list gives an empty tuple.
+    """
+    if "filters" not in members:
+        return UNSET
+    if members["filters"] is None:
+        return None
+    return tuple(listed.get("filters", ()))
 
 
 NODE_FILES_V2: Final = (
@@ -622,7 +609,8 @@ def read_array_metadata_v2(
     them. Each is an `AcceptedDeclaration` read by the definition that claims the
     typestr or codec id, an `UnclaimedDeclaration`, or a `RefusedDeclaration`. A
     dtype or codec that `context` refuses is a problem. One that `context` does not
-    claim is not a problem. `fill_value` is checked against the dtype when `context`
+    claim is not a problem. When each member has its type, `chunks` is checked
+    against `shape`, and `fill_value` is checked against the dtype when `context`
     claims it.
 
     Parameters

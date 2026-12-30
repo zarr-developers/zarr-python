@@ -31,7 +31,6 @@ from zarr_metadata.definition._definition import (
     default_fill_value,
     fill_value_problems,
     held,
-    read_found,
     resolve,
     resolve_refined,
     spelled_canonically,
@@ -49,6 +48,7 @@ from zarr_metadata.model._shared import (
     load_store_json,
     located_conflicts,
     member_changes,
+    read_declarations,
     reading_of,
     refined_document,
     simplest,
@@ -295,16 +295,8 @@ def read_array_v3(
     # ignore it. The same holds for an unknown top-level extension *field*
     # with that member. Then `resolve` checks the configuration against the
     # definition in `context` that claims the name.
-    read: dict[str, ResolvedDeclaration[Any]] = {}
-    listed: dict[str, list[ResolvedDeclaration[Any]]] = {}
-    for declaration in typed.declarations:
-        resolved, found = read_found(declaration, context, at)
-        problems.extend(found)
-        key = cast("str", declaration.loc[len(at)])
-        if len(declaration.loc) == len(at) + 1:
-            read[key] = resolved
-        else:
-            listed.setdefault(key, []).append(resolved)
+    read, listed, found = read_declarations(typed, context, at)
+    problems.extend(found)
     # Until the members can be compared, nothing is known about the chunk
     # the first codec receives, so the codecs are not read as a pipeline.
     document = typed.document

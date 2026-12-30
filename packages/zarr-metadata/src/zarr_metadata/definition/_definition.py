@@ -85,7 +85,7 @@ from zarr_metadata._typed_json import (
     typeddict_keys,
     unread_in,
 )
-from zarr_metadata.definition._envelope import ENVELOPE_KEYS, envelope_problems, name_problem
+from zarr_metadata.definition._envelope import envelope_problems, name_problem
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -1492,16 +1492,19 @@ def _as_written(declaration: _NestedDeclaration) -> JSONValue:
     return None if declaration.json is UNSET else declaration.json
 
 
-def _envelope_keys_only(declaration: _NestedDeclaration) -> JSONValue:
-    """Return a nested declaration as written, without undeclared envelope members.
+def _without_unknown_envelope_keys(
+    declaration: _NestedDeclaration, unknown_keys: Mapping[Loc, set[str | int]]
+) -> JSONValue:
+    """Return a nested declaration as written, without its unknown envelope members.
 
-    The members its envelope TypedDict does not declare are reported and left out. The
-    checker treats a member that a closed TypedDict does not declare the same way.
+    `unknown_keys` holds, for the location of each envelope, the names of the members
+    that the check of the envelope reported as unknown.
     """
-    if not isinstance(declaration.json, Mapping):
-        return _as_written(declaration)
-    envelope = cast("Mapping[str, JSONValue]", declaration.json)
-    return {key: value for key, value in envelope.items() if key in ENVELOPE_KEYS}
+    written = _as_written(declaration)
+    keys = unknown_keys.get(declaration.loc)
+    if keys is None or not isinstance(written, Mapping):
+        return written
+    return {key: value for key, value in written.items() if key not in keys}
 
 
 def _put_back(
@@ -1728,13 +1731,24 @@ def _configuration_checked(
         `unknown_key` is found.
     """
     typed, found, nested = _typed(shape, value, loc)
-    problems = (
-        *found,
-        *(problem for declaration in nested for problem in _unread_problems(declaration)),
+    nested_problems = tuple(
+        problem for declaration in nested for problem in _unread_problems(declaration)
     )
+    problems = (*found, *nested_problems)
     if not _usable(problems):
         return None, problems
-    return cast("T", _put_back(typed, _envelope_keys_only, nested)), problems
+
+    # An unknown key is the only problem that still leaves a usable value. The problems
+    # the envelope check reported decide which keys are left out, for every kind of
+    # declaration.
+    unknown_keys: dict[Loc, set[str | int]] = {}
+    for issue in nested_problems:
+        if len(issue.loc) != 0:
+            unknown_keys.setdefault(issue.loc[:-1], set()).add(issue.loc[-1])
+    restored = _put_back(
+        typed, lambda declaration: _without_unknown_envelope_keys(declaration, unknown_keys), nested
+    )
+    return cast("T", restored), problems
 
 
 @dataclass(frozen=True, slots=True)
@@ -1761,6 +1775,15 @@ class TypedDocument(Generic[T]):
     is not a boolean, or a member the envelope does not declare, is reported when the
     context reads the declaration. A check that reads the typed document reads each
     declaration as the context read it, not from here.
+    """
+    members: dict[str, object]
+    """Each member the TypedDict declares that has no problem of its type, refined, by name.
+
+    The members are present whether or not `document` is None. When `document` is not
+    None, it holds the same members. A reading takes from here what it shows of a
+    document that is not its TypedDict: whether a member that may be `null` is `null`,
+    and whether a member holds a list of declarations. A declaration is here as written,
+    or None when it is not JSON. `declarations` gives the location of each declaration.
     """
     declarations: tuple[_NestedDeclaration, ...]
     """Each declaration held by a member that has no problem of its type, in order.
@@ -1845,7 +1868,7 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
     # document.
     sound = len(problems) == 0 and all(_named(declaration) for declaration in nested)
     return TypedDocument(
-        cast("T", members) if sound else None, tuple(nested), extension_fields, problems
+        cast("T", members) if sound else None, members, tuple(nested), extension_fields, problems
     )
 
 
