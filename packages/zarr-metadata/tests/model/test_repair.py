@@ -696,3 +696,59 @@ def test_read_repaired_consolidated_v2_writes_a_bare_non_finite_fill_value_by_na
     assert [(r.loc, r.kind) for r in repaired.repairs] == [
         (("metadata", "b/a/.zarray", "fill_value"), "non_finite_fill_value")
     ]
+
+
+def test_repair_v3_zero_chunk_length_respects_sharding_inner_chunk_shape() -> None:
+    """Repairing a zero chunk length on a sharded v3 array uses the sharding codec's inner chunk size so shard divisibility holds."""
+    sharded = {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [0, 8],
+        "data_type": "int32",
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [0, 8]}},
+        "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+        "fill_value": 0,
+        "codecs": [
+            {
+                "name": "sharding_indexed",
+                "configuration": {
+                    "chunk_shape": [4, 2],
+                    "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+                    "index_codecs": [
+                        {"name": "bytes", "configuration": {"endian": "little"}},
+                        {"name": "crc32c"},
+                    ],
+                    "index_location": "end",
+                },
+            }
+        ],
+    }
+    repaired = read_repaired_node_metadata_v3(sharded)
+    assert repaired.reading.problems == ()
+    assert isinstance(repaired.reading.metadata, ZarrV3ArrayMetadata)
+    assert repaired.reading.metadata.to_json()["chunk_grid"] == {
+        "name": "regular",
+        "configuration": {"chunk_shape": (4, 8)},
+    }
+    assert [(r.loc, r.kind) for r in repaired.repairs] == [
+        (("chunk_grid", "configuration", "chunk_shape", 0), "zero_chunk_length")
+    ]
+
+
+def test_repair_consolidated_v2_removes_null_consolidated_metadata() -> None:
+    """`repair_consolidated_metadata_v2` also removes `"consolidated_metadata": null` from non-root `.zgroup` entries."""
+    with_null = {
+        "zarr_consolidated_format": 1,
+        "metadata": {
+            ".zgroup": {"zarr_format": 2},
+            "b/.zgroup": {"zarr_format": 2, "consolidated_metadata": None},
+        },
+    }
+    repaired = read_repaired_consolidated_metadata_v2(with_null)
+    assert repaired.reading.problems == ()
+    assert [(r.loc, r.kind) for r in repaired.repairs] == [
+        (
+            ("metadata", "b/.zgroup", "consolidated_metadata"),
+            "consolidated_metadata_in_zgroup_entry",
+        )
+    ]

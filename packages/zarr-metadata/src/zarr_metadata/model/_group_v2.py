@@ -1436,9 +1436,16 @@ def _hierarchy_problems_v2(by_path: Mapping[str, Mapping[str, str]]) -> list[Val
     # does not have to list its own `.zgroup`.
     nodes: dict[str, NodeType] = {"/": "group"}
     for path, names in by_path.items():
-        if ZARR_V2_ARRAY_METADATA_STORE_KEY in names:
+        has_array = ZARR_V2_ARRAY_METADATA_STORE_KEY in names
+        has_group = ZARR_V2_GROUP_METADATA_STORE_KEY in names
+        if has_array and has_group:
+            # Dual .zarray + .zgroup is reported by `_read_node_v2`; do not
+            # classify as an array, which would trigger spurious "below an
+            # array" errors on children.
+            nodes[f"/{path}"] = "group"
+        elif has_array:
             nodes[f"/{path}"] = "array"
-        elif ZARR_V2_GROUP_METADATA_STORE_KEY in names:
+        elif has_group:
             nodes[f"/{path}"] = "group"
     problems: list[ValidationProblem] = []
     for found in tree_problems(nodes):
@@ -1484,6 +1491,14 @@ def _read_node_v2(
         ]
     key = zarray if zarray is not None else zgroup
     if key is None:
+        if zattrs is not None and not is_json_object(entries[zattrs]):
+            return None, [
+                ValidationProblem(
+                    ("metadata", zattrs),
+                    f"expected an object, got {shown(entries[zattrs])}",
+                    "invalid_type",
+                )
+            ]
         return None, []
     document = entries[key]
     if not is_json_object(document):
