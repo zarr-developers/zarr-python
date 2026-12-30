@@ -11,6 +11,7 @@ import threading
 import zipfile
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import TYPE_CHECKING, Literal, cast
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -390,6 +391,26 @@ class TestZipStore(StoreTests[ZipStore, cpu.Buffer]):
         store.close()
         with zipfile.ZipFile(store.path) as zf:  # type: ignore[arg-type]
             assert zf.namelist() == ["bar"]
+
+    async def test_failed_overwrite_keeps_previous_value(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """
+        If overwriting a key fails before anything is written to the archive, the key keeps its
+        previous value.
+        """
+        store = ZipStore(tmp_path / "data.zip", mode="w")
+        await store.set("foo", cpu.Buffer.from_bytes(b"old"))
+
+        with monkeypatch.context() as m:
+            m.setattr(zipfile.ZipFile, "writestr", Mock(side_effect=OSError("disk full")))
+            with pytest.raises(OSError, match="disk full"):
+                await store.set("foo", cpu.Buffer.from_bytes(b"new"))
+
+        observed = await store.get("foo", default_buffer_prototype())
+        store.close()
+        assert observed is not None
+        assert observed.to_bytes() == b"old"
 
     async def test_clear_exclusive_mode_keeps_existing_file(self, tmp_path: Path) -> None:
         """
