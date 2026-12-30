@@ -57,3 +57,19 @@ def test_resolve_reads_one_v2_declaration_in_a_v2_scope() -> None:
     assert isinstance(
         resolve({"id": "zlib"}, ZarrV2CodecDefinition, ZarrV2Context())[0], UnclaimedDeclaration
     )
+
+
+def test_error_v2_codec_forbids_id_and_carrying_name_handles_missing_byteorder() -> None:
+    """`ZarrV2CodecDefinition` forbids declaring `'id'` in its configuration, and `_carrying_name` handles a missing `'byteorder'` without `KeyError`."""
+    from typing_extensions import TypedDict
+
+    class _BadCodecConfig(TypedDict, closed=True):
+        id: str
+
+    class _BadFloatConfig(TypedDict, closed=True):
+        itemsize: int
+
+    with pytest.raises(TypeError, match="'id' names the v2 codec"):
+        ZarrV2CodecDefinition(name="custom", configuration=_BadCodecConfig)
+    defn = ZarrV2DataTypeDefinition(name="float", configuration=_BadFloatConfig)
+    assert defn._carrying_name({}) is None

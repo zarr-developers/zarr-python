@@ -687,6 +687,15 @@ class Definition(Generic[C]):
         return (UNSET if len(found) != 0 else refined), ()
 
     @classmethod
+    def _input_value(cls, data: object) -> object:
+        """Return the value that `loc` points to in `data`, for `with_input`.
+
+        For most kinds, `data` is the declaration at `loc`. `ExtraFieldDefinition` wraps
+        a document member as `{name: value}` while `loc` points to the member's value.
+        """
+        return data
+
+    @classmethod
     def _not_json(cls, data: object, loc: Loc) -> Problems:
         """Return every reason `data`, a declaration at `loc`, is not JSON."""
         return refine_json(data, loc)[1]
@@ -2440,16 +2449,14 @@ def declaration_key(declaration: ResolvedDeclaration[Any]) -> tuple[object, ...]
     """
     if isinstance(declaration, AcceptedDeclaration):
         definition = cast("Definition[Any]", declaration.definition)
-        configuration: JSONValue = dict(declaration.configuration)
-        # Each nested declaration is compared by its own key, so its location is
-        # cleared before the definition's `canonical` sees the rest, in the
-        # same order as `canonical_declaration`. `canonical` simplifies only the
-        # definition's own members.
-        for loc in declaration.nested:
-            configuration = _replaced(configuration, loc, None)
-        view = read_only(cast("Mapping[str, JSONValue]", configuration))
+        view = read_only(declaration.configuration)
         _, own = _spelled(definition, view)
-        spelled = asked(definition, "canonical", lambda: json_text(cast("JSONValue", own)))
+        # Each nested declaration is compared by its own key, so its location is
+        # cleared after `canonical` runs on the well-typed configuration.
+        cleared: JSONValue = own
+        for loc in declaration.nested:
+            cleared = _replaced(cleared, loc, None)
+        spelled = asked(definition, "canonical", lambda: json_text(cleared))
         return (
             "read",
             definition,
@@ -3183,9 +3190,13 @@ def resolve_refined(
         claimant = None if name is None or bad is not None else context.claimant(asked, name)
         refused = RefusedDeclaration(json=UNSET, name=name, read_as=asked, definition=claimant)
         found = problems if bad is None else (bad, *problems)
-        return cast("ResolvedDeclaration[D]", refused), with_input(found, data, loc)
+        return cast("ResolvedDeclaration[D]", refused), with_input(
+            found, asked._input_value(data), loc
+        )
     resolved, found = _resolve_declaration(data, refined, asked, context, loc)
-    return cast("ResolvedDeclaration[D]", resolved), with_input(found, data, loc)
+    return cast("ResolvedDeclaration[D]", resolved), with_input(
+        found, asked._input_value(data), loc
+    )
 
 
 def _resolve_declaration(
@@ -3676,11 +3687,14 @@ def canonical_declaration(
         if simplest is None:
             return None
         configuration = _replaced(configuration, loc, simplest)
-    simplified = _spelled_and_checked(definition, cast("Mapping[str, JSONValue]", configuration))
+    nested_locs = frozenset(resolved.nested)
+    simplified = _spelled_and_checked(
+        definition, cast("Mapping[str, JSONValue]", configuration), nested_locs
+    )
     if further is not None:
         given = further.ask(read_only(simplified))
         if given is not None:
-            simplified = _spelled_and_checked(definition, given)
+            simplified = _spelled_and_checked(definition, given, nested_locs)
             left = further.ask(read_only(simplified))
             if left is not None:
                 # The simplest spelling has nothing left to simplify. Otherwise
@@ -3696,8 +3710,16 @@ def canonical_declaration(
     return _with_must_understand(resolved.read_as._envelope_json(name, simplified), resolved)
 
 
+def _item_text(configuration: JSONValue, loc: Loc) -> str | None:
+    """Return the JSON text of the item at `loc` in `configuration`, or None if absent."""
+    item = item_at(configuration, loc)
+    return None if item is UNSET else json_text(item)
+
+
 def _spelled_and_checked(
-    definition: Definition[Any], configuration: Mapping[str, JSONValue]
+    definition: Definition[Any],
+    configuration: Mapping[str, JSONValue],
+    nested_locs: frozenset[Loc] = frozenset(),
 ) -> dict[str, JSONValue]:
     """Return `configuration` as `definition`'s `canonical` spells it, checked.
 
@@ -3706,20 +3728,49 @@ def _spelled_and_checked(
     Raises
     ------
     ValueError
-        If the definition does not allow the result. This indicates a bug in the
-        definition.
+        If the definition does not allow the result, if `canonical` alters or adds a
+        nested declaration, or if `canonical` is not idempotent on its own result.
     """
     kept, simplified = _spelled(definition, read_only(configuration))
     # A `canonical` that returns what it received simplified nothing, so
     # there is nothing of its own to check.
-    refused = () if kept else definition.read_configuration(simplified)[1]
-    if len(refused) != 0:
+    if kept:
+        return simplified
+    refined, refused = definition.read_configuration(simplified)
+    found: list[ValidationProblem] = list(refused)
+    if refined is not None:
+        held_at = frozenset(declaration_locations(definition, refined))
+        before: JSONValue = dict(configuration)
+        found.extend(
+            ValidationProblem(
+                loc, "expected the nested declaration to stay as it is", "invalid_value"
+            )
+            for loc in sorted(nested_locs, key=_location_order)
+            if _item_text(refined, loc) != _item_text(before, loc)
+        )
+        found.extend(
+            ValidationProblem(
+                loc, "expected no declaration that the definition did not hold", "invalid_value"
+            )
+            for loc in sorted(held_at.difference(nested_locs), key=_location_order)
+        )
+    if len(found) != 0 or refined is None:
         msg = (
             f"{definition.name!r}: its canonical gave {simplified!r}, which does not hold: "
-            f"{list(refused)!r}"
+            f"{found!r}"
         )
         raise ValueError(msg)
-    return simplified
+    result = dict(refined)
+    kept_again, again = _spelled(definition, read_only(result))
+    if not kept_again and json_text(cast("JSONValue", again)) != json_text(
+        cast("JSONValue", result)
+    ):
+        msg = (
+            f"{definition.name!r}: its canonical gave {simplified!r}, which is not the "
+            f"simplest spelling: asked again, it gave {again!r}"
+        )
+        raise ValueError(msg)
+    return result
 
 
 def _spelled(
@@ -3758,8 +3809,9 @@ def _replaced(value: JSONValue, path: Loc, new: JSONValue) -> JSONValue:
     step, rest = path[0], path[1:]
     if isinstance(step, str) and isinstance(value, Mapping):
         return {**value, step: _replaced(value[step], rest, new)}
-    if isinstance(step, int) and isinstance(value, tuple):
-        return (*value[:step], _replaced(value[step], rest, new), *value[step + 1 :])
+    if isinstance(step, int) and isinstance(value, (tuple, list)):
+        items = tuple(value)
+        return (*items[:step], _replaced(items[step], rest, new), *items[step + 1 :])
     msg = f"{path!r} does not lead into {value!r}"
     raise TypeError(msg)
 

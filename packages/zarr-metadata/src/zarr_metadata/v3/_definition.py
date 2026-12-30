@@ -369,7 +369,7 @@ class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
         return name, None
 
     def _carrying_name(self, configuration: Mapping[str, JSONValue]) -> str | None:
-        if self.name != RAW_BYTES_NAME:
+        if self.name != RAW_BYTES_NAME or "bits" not in configuration:
             return None
         return f"r{configuration['bits']}"
 
@@ -848,6 +848,16 @@ class ExtraFieldDefinition(Definition[C]):
             return UNSET, (ValidationProblem(loc, "expected an object", "invalid_type"),)
         value, found = refine_json(data[name], loc)
         return (UNSET if len(found) != 0 else {name: value}), ()
+
+    @classmethod
+    def _input_value(cls, data: object) -> object:
+        # `data` is the synthetic `{name: value}` member wrapper, while `loc`
+        # points to `value`. Unwrap so `with_input` locates nested problems in
+        # `value` rather than failing lookup or attaching the wrapper dict.
+        name = cls._named_configuration(data)[0]
+        if name is None or not is_object(data):
+            return data
+        return data[name]
 
     @classmethod
     def _not_json(cls, data: object, loc: Loc) -> Problems:
