@@ -14,8 +14,8 @@ from zarr_metadata.definition import (
     UnclaimedDeclaration,
     resolve,
 )
+from zarr_metadata.definition._claims import kind_name
 from zarr_metadata.definition._definition import as_kind, kind_of
-from zarr_metadata.definition._scope import kind_name
 from zarr_metadata.json_schema import declaration_json_schema_v3
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context, ZarrV2DataTypeDefinition
 from zarr_metadata.v3.definition import (

@@ -22,6 +22,7 @@ from zarr_metadata._json import (
     within,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata.definition._claims import ContextConflictError, claims_of
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
@@ -36,7 +37,6 @@ from zarr_metadata.definition._definition import (
     spelled_canonically,
     typed_document,
 )
-from zarr_metadata.definition._scope import ContextConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
@@ -84,7 +84,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._scope import Claims
+    from zarr_metadata.definition._claims import Claims
     from zarr_metadata.v3._definition import ExtraFieldDefinition
     from zarr_metadata.v3.array import ZarrV3ArrayMetadataStoreKey
 

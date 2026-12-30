@@ -304,6 +304,11 @@ CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(codecs=[ACME_LZ4]))
 """
 
 from zarr_metadata._common import EmptyConfiguration
+from zarr_metadata.definition._claims import (
+    ClaimKey,
+    Conflict,
+    ContextConflictError,
+)
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
     ConstantFillValue,
@@ -322,11 +327,6 @@ from zarr_metadata.definition._definition import (
     named_fill_value,
     resolve,
     with_problems,
-)
-from zarr_metadata.definition._scope import (
-    ClaimKey,
-    Conflict,
-    ContextConflictError,
 )
 
 __all__ = [

@@ -271,8 +271,8 @@ class ZarrV2Context:
         return f"ZarrV2Context(<{count} definitions>)"
 
     def __reduce__(self) -> tuple[object, tuple[dict[str, tuple[Definition[Any], ...]]]]:
-        # A scope is defined by the definitions in its slots, so pickle it as
-        # them. This lets a scope go to another process along with the
+        # A context is defined by the definitions in its slots, so pickle it as
+        # them. This lets a context go to another process along with the
         # documents it will read there.
         return (type(self)._restored, (slot_contents(self._tables, self.kinds),))
 
@@ -280,7 +280,7 @@ class ZarrV2Context:
         return self
 
     def __deepcopy__(self, memo: dict[int, object]) -> ZarrV2Context:
-        # A scope is immutable, so a copy can be the same object.
+        # A context is immutable, so a copy can be the same object.
         return self
 
     def __eq__(self, other: object) -> bool:

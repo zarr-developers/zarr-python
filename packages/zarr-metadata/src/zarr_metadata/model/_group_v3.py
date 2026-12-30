@@ -40,19 +40,19 @@ from zarr_metadata._json import (
 from zarr_metadata._json import prefixed as _prefix
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import check
+from zarr_metadata.definition._claims import (
+    Conflict,
+    ContextConflictError,
+    claims_of,
+    definition_said,
+    kind_name,
+)
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import (
     UnclaimedDeclaration,
     declarations_of,
     held,
     typed_document,
-)
-from zarr_metadata.definition._scope import (
-    Conflict,
-    ContextConflictError,
-    claims_of,
-    definition_said,
-    kind_name,
 )
 from zarr_metadata.model._array_v3 import (
     ArrayMembersV3,
@@ -105,8 +105,8 @@ if TYPE_CHECKING:
 
     from zarr_metadata._hierarchy import NodeType
     from zarr_metadata._typed_json import Loc
+    from zarr_metadata.definition._claims import Claims
     from zarr_metadata.definition._definition import AcceptedDeclaration, ResolvedDeclaration
-    from zarr_metadata.definition._scope import Claims
     from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
     from zarr_metadata.v3.group import ZarrV3GroupMetadataStoreKey
 
@@ -1712,7 +1712,7 @@ def read_group_v3(
     if not is_object(value):
         return ZarrV3GroupMetadataReading(problems=not_an_object(value)), None
     # As for an array: the TypedDict types each member first, then each
-    # member the spec does not define is read as the scope reads it.
+    # member the spec does not define is read as the context reads it.
     typed = typed_document(value, ZarrV3GroupMetadataJSON, at)
     found: list[ValidationProblem] = list(typed.problems)
     extra_fields, extra, others = read_extra_fields_v3(
@@ -1798,7 +1798,7 @@ def _read_node_model(
     document = entry.to_json()
     found = disagreements(context, claims_of(entry.reading.declarations()))
     if len(found.conflicts) != 0:
-        # Read the document again in this scope, so the reading belongs to
+        # Read the document again in this context, so the reading belongs to
         # it, like every other reading the consolidated metadata holds.
         # The conflicts become its problems, each at the declaration's location.
         reading, _ = _read_node_v3(document, context, at)
@@ -1968,8 +1968,8 @@ def _read_consolidated_v3(
                 and claims_listings
             ):
                 # A listed group with no problem of its own, which lists
-                # documents too, in a scope that reads a listing: read its
-                # listing, located in its document. In a scope that leaves
+                # documents too, in a context that reads a listing: read its
+                # listing, located in its document. In a context that leaves
                 # the member unclaimed, the listed group does not read it,
                 # so neither does this.
                 nested, nested_members, _, inside = _read_consolidated_v3(

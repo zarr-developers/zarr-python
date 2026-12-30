@@ -33,7 +33,7 @@ from zarr_metadata._common import (
     ZarrV3MandatoryNamedConfigJSON,
     ZarrV3NamedConfigJSON,
 )
-from zarr_metadata._renamed import renamed_scope
+from zarr_metadata._renamed import renamed_context
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
     ZarrV3DeclarationJSON,
@@ -42,7 +42,7 @@ from zarr_metadata.v3._common import (
     ZarrV3NodeType,
     is_zarr_v3_node_type,
 )
-from zarr_metadata.v3._core import RENAMED_SCOPES
+from zarr_metadata.v3._core import RENAMED_CONTEXTS
 from zarr_metadata.v3._hierarchy import NodeName, NodePath
 from zarr_metadata.v3.chunk_grid.rectilinear import RECTILINEAR_CHUNK_GRID
 from zarr_metadata.v3.chunk_grid.regular import REGULAR_CHUNK_GRID
@@ -152,7 +152,7 @@ __all__ = [
 
 if not TYPE_CHECKING:
     # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a scope.
+    # name of this module as a context.
     def __getattr__(name: str) -> object:
         """Return the context that a deprecated name refers to.
 
@@ -164,4 +164,4 @@ if not TYPE_CHECKING:
         AttributeError
             If `name` is not a deprecated name.
         """
-        return renamed_scope(__name__, name, RENAMED_SCOPES)
+        return renamed_context(__name__, name, RENAMED_CONTEXTS)

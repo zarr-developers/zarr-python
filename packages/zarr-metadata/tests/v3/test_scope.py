@@ -19,9 +19,9 @@ from zarr_metadata.definition import (
     ResolvedDeclaration,
     resolve,
 )
+from zarr_metadata.definition._claims import Disagreements, claims_of, kind_name
 from zarr_metadata.definition._context import disagreements
 from zarr_metadata.definition._definition import declarations_of
-from zarr_metadata.definition._scope import Disagreements, claims_of, kind_name
 from zarr_metadata.model import ZarrV3ArrayMetadata
 from zarr_metadata.v3.codec.bytes import BYTES_CODEC
 from zarr_metadata.v3.codec.crc32c import CRC32C_CODEC

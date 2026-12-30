@@ -37,7 +37,7 @@ from zarr_metadata.definition import (
 )
 from zarr_metadata.definition._definition import as_kind, canonicalize, kind_of, unchanged
 from zarr_metadata.model import ZarrV3ArrayMetadata
-from zarr_metadata.testing._draw import scope_with
+from zarr_metadata.testing._draw import context_with
 from zarr_metadata.testing._strategy import EMPTY_CONFIGURATIONS
 from zarr_metadata.testing.strategies import (
     DEFAULT_STRATEGIES,
@@ -993,7 +993,7 @@ def test_a_definition_named_as_a_default_is_read_as_itself(
     declaration: ZarrV3DeclarationJSON,
 ) -> None:
     """It claims its name in the scope its draw is read in, though the strategies hold another, whose rules refuse an empty configuration."""
-    scope = scope_with(_PLAIN_GZIP, DEFAULT_STRATEGIES)
+    scope = context_with(_PLAIN_GZIP, DEFAULT_STRATEGIES)
     read, problems = resolve(declaration, CodecDefinition, scope)
     assert problems == ()
     assert isinstance(read, AcceptedDeclaration)

@@ -29,9 +29,9 @@ from zarr_metadata._json import (
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata.definition._claims import Conflict, ContextConflictError, claims_of
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import typed_document
-from zarr_metadata.definition._scope import Conflict, ContextConflictError, claims_of
 from zarr_metadata.model._array_v2 import (
     ARRAY_FILE_ATTRIBUTES,
     ZarrV2ArrayMetadata,
@@ -69,8 +69,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from zarr_metadata._typed_json import Loc
+    from zarr_metadata.definition._claims import Claims
     from zarr_metadata.definition._definition import ResolvedDeclaration, UnclaimedDeclaration
-    from zarr_metadata.definition._scope import Claims
     from zarr_metadata.v2.attributes import ZarrV2AttributesStoreKey
     from zarr_metadata.v2.consolidated import ZarrV2ConsolidatedMetadataStoreKey
     from zarr_metadata.v2.group import ZarrV2GroupMetadataStoreKey

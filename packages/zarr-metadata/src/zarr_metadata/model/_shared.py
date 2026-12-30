@@ -27,6 +27,7 @@ from zarr_metadata._json import (
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import typeddict_keys
+from zarr_metadata.definition._claims import Conflict, claim_key
 from zarr_metadata.definition._definition import (
     RefusedDeclaration,
     UnclaimedDeclaration,
@@ -36,7 +37,6 @@ from zarr_metadata.definition._definition import (
     is_declaration,
     read_member,
 )
-from zarr_metadata.definition._scope import Conflict, claim_key
 from zarr_metadata.v3._definition import ExtraFieldDefinition
 
 if TYPE_CHECKING:

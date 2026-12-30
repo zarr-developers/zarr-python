@@ -18,6 +18,12 @@ from typing import TYPE_CHECKING, Any, TypeAlias, cast, get_args, get_origin, ge
 
 from typing_extensions import TypeIs, TypeVar
 
+from zarr_metadata.definition._claims import (
+    Conflict,
+    ContextConflictError,
+    disagreements_of,
+    kind_name,
+)
 from zarr_metadata.definition._definition import (
     Context,
     Definition,
@@ -27,16 +33,10 @@ from zarr_metadata.definition._definition import (
     format_of,
     kind_of,
 )
-from zarr_metadata.definition._scope import (
-    Conflict,
-    ContextConflictError,
-    disagreements_of,
-    kind_name,
-)
 
 if TYPE_CHECKING:
+    from zarr_metadata.definition._claims import Claims, Disagreements
     from zarr_metadata.definition._definition import D
-    from zarr_metadata.definition._scope import Claims, Disagreements
     from zarr_metadata.v2._context import ZarrV2Context
     from zarr_metadata.v3._context import ZarrV3Context
 
@@ -327,7 +327,7 @@ def disagreements(context: ZarrV3Context | ZarrV2Context, claims: Claims) -> Dis
     TypeError
         If a claim is of a kind of the other format.
     """
-    # This module files, looks up and compares the tables a scope holds,
+    # This module files, looks up and compares the tables a context holds,
     # so it reads them here.
     tables = context._tables  # pyright: ignore[reportPrivateUsage]
     return disagreements_of(lambda kind, name: definitions_in(tables, kind).get(name), claims)
@@ -409,8 +409,10 @@ def _misfiled(slot: str, kind: type[Definition[Any]], value: object) -> str | No
     return f"{slot} holds {kind_name(kind)} definitions, got {value.name!r}, {of}"
 
 
-def refuse_others(contexts: Iterable[object], scope: type[ZarrV2Context | ZarrV3Context]) -> None:
-    """Raise `TypeError` unless each of `contexts` is an instance of `scope`.
+def refuse_others(
+    contexts: Iterable[object], context_class: type[ZarrV2Context | ZarrV3Context]
+) -> None:
+    """Raise `TypeError` unless each of `contexts` is an instance of `context_class`.
 
     A context's `union` calls this to take only contexts of its own format.
 
@@ -418,17 +420,17 @@ def refuse_others(contexts: Iterable[object], scope: type[ZarrV2Context | ZarrV3
     ----------
     contexts : iterable of object
         The values given as contexts.
-    scope : type
+    context_class : type
         The class of one format's contexts, `ZarrV3Context` or `ZarrV2Context`.
 
     Raises
     ------
     TypeError
-        If one of `contexts` is not an instance of `scope`.
+        If one of `contexts` is not an instance of `context_class`.
     """
     for context in contexts:
-        if not isinstance(context, scope):
-            zarr_format = format_of(next(iter(scope.kinds.values())))
+        if not isinstance(context, context_class):
+            zarr_format = format_of(next(iter(context_class.kinds.values())))
             msg = (
                 f"a context reads documents of one Zarr format; a union of v{zarr_format} contexts "
                 f"takes v{zarr_format} contexts, got {described(context)}"

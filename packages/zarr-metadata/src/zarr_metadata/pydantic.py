@@ -137,9 +137,9 @@ from zarr_metadata._pydantic_schema import (
     ZarrV3GroupMetadataJSON as _ZarrV3GroupMetadataSchema,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata.definition._claims import ContextConflictError
 from zarr_metadata.definition._context import require_context
 from zarr_metadata.definition._definition import Context
-from zarr_metadata.definition._scope import ContextConflictError
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context
 from zarr_metadata.v3.definition import CORE_AND_EXTENSIONS_CONTEXT, ZarrV3Context
 
