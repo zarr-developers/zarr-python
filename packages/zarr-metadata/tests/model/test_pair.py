@@ -14,9 +14,9 @@ import pytest
 from zarr_metadata._json import refine_json
 from zarr_metadata.definition import (
     AcceptedDeclaration,
+    ContextConflictError,
     EmptyConfiguration,
     Nested,
-    ScopeConflictError,
     UnclaimedDeclaration,
 )
 from zarr_metadata.model import (
@@ -374,8 +374,8 @@ def test_refined_in_moves_a_model_up_the_order(
 def test_error_refined_in_refuses_a_conflict_or_a_loss(
     model: ZarrV3ArrayMetadata, context: ZarrV3Context
 ) -> None:
-    """`refined_in` raises `ScopeConflictError` that names each name the new scope reads with another definition, or with no definition."""
-    with pytest.raises(ScopeConflictError) as raised:
+    """`refined_in` raises `ContextConflictError` that names each name the new scope reads with another definition, or with no definition."""
+    with pytest.raises(ContextConflictError) as raised:
         model.refined_in(context)
     assert "bytes" in [conflict.key[1] for conflict in raised.value.conflicts]
 
@@ -589,9 +589,9 @@ def test_group_replace_with_context_and_refined_in_behave_as_the_arrays_do() -> 
 
 
 def test_error_group_refined_in_refuses_a_scope_that_loses_an_extra_field() -> None:
-    """A group read in `CORE_CONTEXT` reads its `consolidated_metadata` as the envelope. A scope that leaves the member unclaimed would lose that reading, so `refined_in` raises `ScopeConflictError`, located at the member."""
+    """A group read in `CORE_CONTEXT` reads its `consolidated_metadata` as the envelope. A scope that leaves the member unclaimed would lose that reading, so `refined_in` raises `ContextConflictError`, located at the member."""
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=CORE_CONTEXT)
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         group.refined_in(ZarrV3Context())
     assert [conflict.loc for conflict in raised.value.conflicts] == [("consolidated_metadata",)]
 
@@ -611,9 +611,9 @@ def test_consolidated_metadata_with_context_and_refined_in_behave_as_the_arrays_
 
 
 def test_error_consolidated_metadata_refined_in_refuses_a_conflict() -> None:
-    """`refined_in` raises `ScopeConflictError` for a scope that reads a name of a listed document by another definition, and locates each conflict under that document's path."""
+    """`refined_in` raises `ContextConflictError` for a scope that reads a name of a listed document by another definition, and locates each conflict under that document's path."""
     held = ZarrV3ConsolidatedMetadata(MEMBER, context=CORE_CONTEXT)
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         held.refined_in(PRIVATE)
     assert {conflict.loc for conflict in raised.value.conflicts} == {
         ("metadata", "a", "codecs", 0),
@@ -667,7 +667,7 @@ def test_error_refined_in_refuses_a_gain_that_surfaces_a_problem() -> None:
 def test_a_scope_conflict_says_where_each_conflict_sits() -> None:
     """`refined_in` reports each conflict with the declaration's location in the document, the same way a problem is located. For example, a loss of `bytes` is reported at `codecs.0`, including inside the shard."""
     model = ZarrV3ArrayMetadata(SHARDED, context=CORE_CONTEXT)
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         model.refined_in(ZarrV3Context())
     assert sorted((conflict.key[1], conflict.loc) for conflict in raised.value.conflicts) == [
         ("bytes", ("codecs", 0, "configuration", "codecs", 0)),

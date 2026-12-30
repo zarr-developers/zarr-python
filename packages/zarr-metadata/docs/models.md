@@ -162,7 +162,7 @@ To change a model, use one of these methods:
 - `refined_in` also reads the document in another context. The new context
   may claim what this context left unclaimed. It must read each name that the
   document uses, and that this context claimed, with the same definition.
-  Otherwise it raises `ScopeConflictError`. For a group, this covers the
+  Otherwise it raises `ContextConflictError`. For a group, this covers the
   group's own document, not the documents in its consolidated metadata.
 - `canonicalize` returns the model with its document in its simplest
   equivalent spelling. See [Canonical documents](#canonical-documents).

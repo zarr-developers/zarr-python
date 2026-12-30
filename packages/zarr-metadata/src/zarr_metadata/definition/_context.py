@@ -29,7 +29,7 @@ from zarr_metadata.definition._definition import (
 )
 from zarr_metadata.definition._scope import (
     Conflict,
-    ScopeConflictError,
+    ContextConflictError,
     disagreements_of,
     kind_name,
 )
@@ -139,7 +139,7 @@ def filed(
         If `given` has a slot that `kinds` does not, if a slot is given a value that is
         not a definition of the kind it holds, or if a slot given as a mapping has a
         key that is not the name of its definition.
-    ScopeConflictError
+    ContextConflictError
         If two different definitions are given under one name in a slot.
     """
     unknown = sorted(set(given) - set(kinds))
@@ -165,7 +165,7 @@ def filed(
             table[definition.name] = definition
         tables[kind] = MappingProxyType(table)
     if len(conflicts) != 0:
-        raise ScopeConflictError(conflicts)
+        raise ContextConflictError(conflicts)
     return MappingProxyType(tables)
 
 
@@ -198,7 +198,7 @@ def updated(
     ------
     TypeError
         Under the conditions `filed` documents.
-    ScopeConflictError
+    ContextConflictError
         Under the conditions `filed` documents.
     """
     replacing = filed(kinds, given, zarr_format)
@@ -226,7 +226,7 @@ def joined_tables(kinds: Mapping[str, type[Definition[Any]]], many: Iterable[Tab
 
     Raises
     ------
-    ScopeConflictError
+    ContextConflictError
         If two of `many` file different definitions under one name of a kind.
     """
     merged: dict[type[Definition[Any]], dict[str, Definition[Any]]] = {
@@ -242,7 +242,7 @@ def joined_tables(kinds: Mapping[str, type[Definition[Any]]], many: Iterable[Tab
                     continue
                 merged[kind][name] = definition
     if len(conflicts) != 0:
-        raise ScopeConflictError(conflicts)
+        raise ContextConflictError(conflicts)
     return MappingProxyType({kind: MappingProxyType(table) for kind, table in merged.items()})
 
 

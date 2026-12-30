@@ -154,7 +154,7 @@ class ZarrV3Context:
         If a slot is unknown, if a slot is given a value that is not a definition of the
         kind it holds, or if a slot given as a mapping has a key that is not the name of
         its definition.
-    ScopeConflictError
+    ContextConflictError
         If two different definitions are given under one name in a slot.
     """
 
@@ -303,7 +303,7 @@ class ZarrV3Context:
         ------
         TypeError
             Under the conditions the class documents for its constructor.
-        ScopeConflictError
+        ContextConflictError
             If two different definitions are given under one name in a slot.
         """
         return self._of(updated(self._tables, self.kinds, {} if update is None else update, 3))
@@ -330,7 +330,7 @@ class ZarrV3Context:
         ------
         TypeError
             If one of `others` is not a `ZarrV3Context`.
-        ScopeConflictError
+        ContextConflictError
             If two of the contexts file different definitions under one name in a slot.
         """
         refuse_others(others, ZarrV3Context)

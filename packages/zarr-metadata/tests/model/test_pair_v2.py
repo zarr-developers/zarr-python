@@ -13,8 +13,8 @@ import pytest
 
 from zarr_metadata.definition import (
     AcceptedDeclaration,
+    ContextConflictError,
     EmptyConfiguration,
-    ScopeConflictError,
     UnclaimedDeclaration,
 )
 from zarr_metadata.model import (
@@ -251,7 +251,7 @@ def test_error_replace_refuses_a_document_with_a_problem(changes: dict[str, Any]
 
 
 def test_with_context_and_refined_in_read_the_document_in_another_scope() -> None:
-    """`with_context` reads the document in any scope, and losing information is allowed. `refined_in` only moves up the order. A scope that claims what the current scope left unclaimed is a gain. A scope that reads a name with another definition, or with no definition, raises a `ScopeConflictError` that gives the name's location. A gain that reveals a problem raises a `MetadataValidationError`."""
+    """`with_context` reads the document in any scope, and losing information is allowed. `refined_in` only moves up the order. A scope that claims what the current scope left unclaimed is a gain. A scope that reads a name with another definition, or with no definition, raises a `ContextConflictError` that gives the name's location. A gain that reveals a problem raises a `MetadataValidationError`."""
     unclaimed = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib"}}, SMALL)
     assert isinstance(unclaimed.compressor, UnclaimedDeclaration)
     gained = unclaimed.refined_in(PRIVATE)
@@ -260,7 +260,7 @@ def test_with_context_and_refined_in_read_the_document_in_another_scope() -> Non
     assert unclaimed.refines(unclaimed)
     assert gained.refines(unclaimed)
     assert not unclaimed.refines(gained)
-    with pytest.raises(ScopeConflictError) as conflict:
+    with pytest.raises(ContextConflictError) as conflict:
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("compressor",)]
     lost = gained.with_context(SMALL)
@@ -447,7 +447,7 @@ def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_scope_with_them()
     assert isinstance(gained.metadata["a"].compressor, AcceptedDeclaration)
     assert gained.refines(small)
     assert not small.refines(gained)
-    with pytest.raises(ScopeConflictError) as conflict:
+    with pytest.raises(ContextConflictError) as conflict:
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
     assert gained.with_context(SMALL) == small
@@ -527,7 +527,7 @@ def test_error_a_conflict_is_located_at_the_key_the_document_writes() -> None:
     gained = ZarrV2ConsolidatedMetadata(
         {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": ZARRAY}}, PRIVATE
     )
-    with pytest.raises(ScopeConflictError) as conflict:
+    with pytest.raises(ContextConflictError) as conflict:
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
 

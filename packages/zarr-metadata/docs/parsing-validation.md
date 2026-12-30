@@ -287,7 +287,7 @@ context = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(codecs=[MY_CODEC]))
 reading = read_array_metadata_v3(raw, context=context)
 ```
 
-`union` keeps every definition the context has. It raises `ScopeConflictError` if `MY_CODEC` has a name the context already holds with another definition.
+`union` keeps every definition the context has. It raises `ContextConflictError` if `MY_CODEC` has a name the context already holds with another definition.
 
 To replace a definition on purpose, use `copy`. It replaces whole each slot it is given and keeps the others. A slot can be given as a mapping from each definition's name to the definition. So `CORE_AND_EXTENSIONS_CONTEXT.copy(update={"codecs": {**CORE_AND_EXTENSIONS_CONTEXT.codecs, "gzip": MY_GZIP}})` replaces the gzip definition with your own. Passing `copy(update={"codecs": [MY_CODEC]})` instead would leave `MY_CODEC` as the only codec.
 

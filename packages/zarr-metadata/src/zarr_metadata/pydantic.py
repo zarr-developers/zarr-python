@@ -7,7 +7,7 @@ Each exported name that ends in `Field` is an `Annotated` field type for one cor
 class. A validated value is an instance of that core class. It works with code that does
 not use pydantic (equality, `isinstance`, nesting). Static type checkers see each field
 type as its core model class. Annotate a field with one of these types, or with a core
-class and `InScope`. Pydantic cannot build a schema for a bare core class.
+class and `InContext`. Pydantic cannot build a schema for a bare core class.
 
 A raw document is read with the model's `from_json`, before any coercion by pydantic.
 Serialization writes the document as it was written, with `to_json`.
@@ -28,7 +28,7 @@ chosen from the validation context:
   that format. The default is `CORE_AND_EXTENSIONS_CONTEXT` for v3 and `CORE_V2_CONTEXT`
   for v2.
 
-`InScope` fixes the context of one field and ignores the validation context.
+`InContext` fixes the context of one field and ignores the validation context.
 
 A model instance passes through unchanged when the validation context gives no context
 for its format. When it gives one, the instance is read again in that context with
@@ -41,7 +41,7 @@ A document with problems raises a pydantic `ValidationError` with one line error
 problem. Each line error has the problem's `kind` as its `type`, the problem's `loc`
 under the field's `loc`, the `input` found there, and the problem's `ctx`. If the
 message contains a ctx placeholder, the message is passed in the ctx as `message`. A
-refused instance raises a `ValidationError` with one `scope_conflict` line error per
+refused instance raises a `ValidationError` with one `context_conflict` line error per
 conflict.
 
 Notes
@@ -139,7 +139,7 @@ from zarr_metadata._pydantic_schema import (
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._context import require_context
 from zarr_metadata.definition._definition import Context
-from zarr_metadata.definition._scope import ScopeConflictError
+from zarr_metadata.definition._scope import ContextConflictError
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context
 from zarr_metadata.v3.definition import CORE_AND_EXTENSIONS_CONTEXT, ZarrV3Context
 
@@ -370,8 +370,8 @@ def _refined(cls: type[_M], value: _M, refine: Callable[[_M, _C], _M], context: 
     ------
     pydantic_core.ValidationError
         If `refine` raises. A `MetadataValidationError` gives one line error for each
-        problem, the same as for a document. A `ScopeConflictError` gives one
-        `scope_conflict` line error for each conflict. It is located at the declaration
+        problem, the same as for a document. A `ContextConflictError` gives one
+        `context_conflict` line error for each conflict. It is located at the declaration
         the conflict is in, or at the root when the conflict has no loc.
     """
     try:
@@ -379,11 +379,13 @@ def _refined(cls: type[_M], value: _M, refine: Callable[[_M, _C], _M], context: 
     except MetadataValidationError as error:
         # `to_json` copies the document, so it is built only to report an error.
         raise _validation_error(cls, error, value.to_json()) from error
-    except ScopeConflictError as error:
+    except ContextConflictError as error:
         document = value.to_json()
         line_errors = [
             InitErrorDetails(
-                type=PydanticCustomError("scope_conflict", "{message}", {"message": str(conflict)}),
+                type=PydanticCustomError(
+                    "context_conflict", "{message}", {"message": str(conflict)}
+                ),
                 loc=() if conflict.loc is None else conflict.loc,
                 input=document if conflict.loc is None else _found_at(document, conflict.loc),
             )
@@ -582,17 +584,17 @@ _FIELD_PARTS: Final[Mapping[type[Any], tuple[ZarrV3Context | ZarrV2Context, obje
 
 
 @dataclass(frozen=True, slots=True)
-class InScope:
+class InContext:
     """An annotation that fixes the context a field is read in.
 
-    `Annotated[ZarrV3ArrayMetadata, InScope(CONTEXT)]` is a field of that model class
+    `Annotated[ZarrV3ArrayMetadata, InContext(CONTEXT)]` is a field of that model class
     read in `CONTEXT`. The validation context is ignored. A document is read in
     `context`. A model instance is always read again in `context` with `refined_in`.
     The instance is refused when its own context read a name with a definition and
     `context` reads that name with a different definition, or with none. The field
     writes the document as it was written. A type checker sees the model class.
 
-    `InScope` builds the whole schema of the field. `Annotated` metadata before it is
+    `InContext` builds the whole schema of the field. `Annotated` metadata before it is
     not applied. Put a validator of your own after it.
 
     Raises
@@ -613,7 +615,7 @@ class InScope:
 
     def __post_init__(self) -> None:
         if not _is_context(self.context):
-            msg = f"InScope takes a ZarrV3Context or a ZarrV2Context, got {self.context!r}"
+            msg = f"InContext takes a ZarrV3Context or a ZarrV2Context, got {self.context!r}"
             raise TypeError(msg)
 
     def __get_pydantic_core_schema__(
@@ -623,7 +625,7 @@ class InScope:
     ) -> CoreSchema:
         parts = _FIELD_PARTS.get(source)
         if parts is None:
-            msg = f"InScope annotates a model class of zarr_metadata.model, got {source!r}"
+            msg = f"InContext annotates a model class of zarr_metadata.model, got {source!r}"
             raise TypeError(msg)
         default, schema = parts
         cls: type[Any] = source
@@ -643,7 +645,7 @@ class InScope:
 __all__ = [
     "CONTEXT_KEY",
     "CONTEXT_KEY_V2",
-    "InScope",
+    "InContext",
     "ZarrV2ArrayMetadataField",
     "ZarrV2ConsolidatedMetadataField",
     "ZarrV2GroupMetadataField",

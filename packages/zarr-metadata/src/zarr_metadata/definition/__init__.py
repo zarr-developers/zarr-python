@@ -25,7 +25,7 @@ This module holds what both formats share:
   context read.
 - `fill_value_problems`, `canonical_fill_value`, `default_fill_value` and
   `named_fill_value`, which take a data type declaration a context read.
-- `ScopeConflictError`, `Conflict` and `ClaimKey`, which describe a name filed with
+- `ContextConflictError`, `Conflict` and `ClaimKey`, which describe a name filed with
   two different definitions.
 
 **Reading JSON.** There are three steps. Each feeds the next, and each can be used
@@ -210,7 +210,7 @@ contexts have equal hashes.
 
 - `context.union(*others)` returns the smallest context that contains each of them.
   It adds definitions to a context and keeps the ones it has. It raises a
-  `ScopeConflictError` that names each name filed with two different definitions.
+  `ContextConflictError` that names each name filed with two different definitions.
 - `context.copy(update={...})` replaces whole each slot it is given and keeps the
   others. It takes a slot as definitions or as a mapping by name. For example,
   `context.copy(update={"codecs": {**context.codecs, "gzip": MY_GZIP}})` replaces
@@ -326,7 +326,7 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.definition._scope import (
     ClaimKey,
     Conflict,
-    ScopeConflictError,
+    ContextConflictError,
 )
 
 __all__ = [
@@ -335,12 +335,12 @@ __all__ = [
     "Conflict",
     "ConstantFillValue",
     "Context",
+    "ContextConflictError",
     "Definition",
     "EmptyConfiguration",
     "Nested",
     "RefusedDeclaration",
     "ResolvedDeclaration",
-    "ScopeConflictError",
     "UnclaimedDeclaration",
     "WithFillValue",
     "canonical_fill_value",

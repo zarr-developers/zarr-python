@@ -14,7 +14,7 @@ from typing_extensions import TypedDict
 
 import zarr_metadata.json_schema
 import zarr_metadata.model
-from zarr_metadata.definition import Context, ScopeConflictError, UnclaimedDeclaration, resolve
+from zarr_metadata.definition import Context, ContextConflictError, UnclaimedDeclaration, resolve
 from zarr_metadata.definition._context import slot_kinds
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
@@ -166,8 +166,8 @@ def test_error_union_refuses_one_name_filed_two_ways(
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """Scopes of either format that file different definitions under one name in a slot have no union: `union` raises `ScopeConflictError` naming the kind and name. The two definitions read the same TypedDict, so the message says they differ rather than showing two identical descriptions."""
-    with pytest.raises(ScopeConflictError) as raised:
+    """Scopes of either format that file different definitions under one name in a slot have no union: `union` raises `ContextConflictError` naming the kind and name. The two definitions read the same TypedDict, so the message says they differ rather than showing two identical descriptions."""
+    with pytest.raises(ContextConflictError) as raised:
         cls(codecs=[gzip]).union(cls(codecs=[_other(gzip)]))
     (conflict,) = raised.value.conflicts
     assert conflict.key == (kind, "gzip")

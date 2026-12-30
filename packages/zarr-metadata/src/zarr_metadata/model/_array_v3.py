@@ -36,7 +36,7 @@ from zarr_metadata.definition._definition import (
     spelled_canonically,
     typed_document,
 )
-from zarr_metadata.definition._scope import ScopeConflictError, claims_of
+from zarr_metadata.definition._scope import ContextConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
@@ -1006,7 +1006,7 @@ class ZarrV3ArrayMetadata(Keyed):
 
         Raises
         ------
-        ScopeConflictError
+        ContextConflictError
             If `context` claims a name with a different definition, or with no
             definition, where this model's context claims it with one. The error names
             each such name and its location in the document.
@@ -1019,7 +1019,7 @@ class ZarrV3ArrayMetadata(Keyed):
         require_context(context, ZarrV3Context)
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
-            raise ScopeConflictError(
+            raise ContextConflictError(
                 located_conflicts(self._reading.declarations(), found.conflicts)
             )
         return self.with_context(context)

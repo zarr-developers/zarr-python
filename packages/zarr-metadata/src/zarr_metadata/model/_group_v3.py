@@ -49,7 +49,7 @@ from zarr_metadata.definition._definition import (
 )
 from zarr_metadata.definition._scope import (
     Conflict,
-    ScopeConflictError,
+    ContextConflictError,
     claims_of,
     definition_said,
     kind_name,
@@ -631,7 +631,7 @@ class ZarrV3GroupMetadata(Keyed):
 
         Raises
         ------
-        ScopeConflictError
+        ContextConflictError
             If `context` reads a claimed name by a different definition, or by
             none. The error names each one and its location.
         MetadataValidationError
@@ -643,7 +643,7 @@ class ZarrV3GroupMetadata(Keyed):
         require_context(context, ZarrV3Context)
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
-            raise ScopeConflictError(
+            raise ContextConflictError(
                 located_conflicts(self._reading.declarations(), found.conflicts)
             )
         return self.with_context(context)
@@ -1102,7 +1102,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
 
         Raises
         ------
-        ScopeConflictError
+        ContextConflictError
             If `context` reads a claimed name by a different definition, or by
             none. The error names each conflict, located at the document's path.
         MetadataValidationError
@@ -1123,7 +1123,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
             )
         ]
         if len(conflicts) != 0:
-            raise ScopeConflictError(conflicts)
+            raise ContextConflictError(conflicts)
         return self.with_context(context)
 
     def refines(self, other: ZarrV3ConsolidatedMetadata) -> bool:

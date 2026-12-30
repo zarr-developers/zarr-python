@@ -12,11 +12,11 @@ from hypothesis import strategies as st
 
 from zarr_metadata.definition import (
     Conflict,
+    ContextConflictError,
     Definition,
     EmptyConfiguration,
     RefusedDeclaration,
     ResolvedDeclaration,
-    ScopeConflictError,
     resolve,
 )
 from zarr_metadata.definition._context import disagreements
@@ -102,7 +102,7 @@ def test_a_scope_is_a_set_member() -> None:
 
 def test_error_a_scope_conflict_says_each_disagreement() -> None:
     """A scope conflict lists each `(kind, name)` with the claimed definition, the found definition, and the location, so a caller can see every disagreement at once."""
-    error = ScopeConflictError(
+    error = ContextConflictError(
         (
             Conflict((CodecDefinition, "bytes"), BYTES_CODEC, None, ("codecs", 0)),
             Conflict((CodecDefinition, "gzip"), None, GZIP_CODEC),
@@ -150,14 +150,14 @@ def test_claims_of_says_what_a_reading_claimed_of_each_name(
 
 
 def test_error_claims_of_refuses_one_name_read_two_ways() -> None:
-    """Declarations read in two scopes that give one name two different definitions have no single set of claims. `claims_of` raises a `ScopeConflictError` that names the key."""
+    """Declarations read in two scopes that give one name two different definitions have no single set of claims. `claims_of` raises a `ContextConflictError` that names the key."""
     declarations = [
         *declarations_of(_read("gzip", CodecDefinition, CORE_CONTEXT), ("codecs", 0)),
         *declarations_of(
             _read("gzip", CodecDefinition, ZarrV3Context(codecs=[MY_GZIP])), ("codecs", 1)
         ),
     ]
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         claims_of(declarations)
     (conflict,) = raised.value.conflicts
     assert (conflict.key, conflict.claimed, conflict.found, conflict.loc) == (
@@ -359,8 +359,8 @@ def test_union_is_the_least_scope_above_each(
 
 
 def test_error_union_refuses_one_name_filed_two_ways() -> None:
-    """Scopes that file different definitions under one name have no union. `union` raises a `ScopeConflictError` that names the key and both definitions."""
-    with pytest.raises(ScopeConflictError) as raised:
+    """Scopes that file different definitions under one name have no union. `union` raises a `ContextConflictError` that names the key and both definitions."""
+    with pytest.raises(ContextConflictError) as raised:
         CORE_CONTEXT.union(ZarrV3Context(codecs=[MY_GZIP]))
     (conflict,) = raised.value.conflicts
     assert (conflict.key, conflict.claimed, conflict.found) == (
@@ -419,10 +419,10 @@ OTHER_GZIP = BytesBytesCodecDefinition(name="gzip", configuration=EmptyConfigura
 
 
 def test_a_scope_conflict_error_pickles_and_copies_with_its_conflicts() -> None:
-    """`ScopeConflictError` keeps its conflicts and message through pickling and copying, as `MetadataValidationError` does. So a conflict reported in another process reads the same here."""
+    """`ContextConflictError` keeps its conflicts and message through pickling and copying, as `MetadataValidationError` does. So a conflict reported in another process reads the same here."""
     import copy
 
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         CORE_CONTEXT.union(ZarrV3Context(codecs=[OTHER_GZIP]))
     error = raised.value
     error.add_note("seen in a union")
@@ -447,7 +447,7 @@ def test_a_conflict_names_the_declaration_as_the_document_writes_it_and_tells_th
     )
     model = ZarrV3ArrayMetadata(document, CORE_AND_EXTENSIONS_CONTEXT)
     other = dataclasses.replace(RAW_BYTES_DATA_TYPE, configuration=EmptyConfiguration)
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         model.refined_in(
             CORE_AND_EXTENSIONS_CONTEXT.copy(
                 update={"data_types": {**CORE_AND_EXTENSIONS_CONTEXT.data_types, "r*": other}}
@@ -457,7 +457,7 @@ def test_a_conflict_names_the_declaration_as_the_document_writes_it_and_tells_th
     assert message.startswith("data type 'r16'")
     assert "RawBytesConfiguration" in message
     assert "EmptyConfiguration" in message
-    with pytest.raises(ScopeConflictError) as united:
+    with pytest.raises(ContextConflictError) as united:
         ZarrV3Context(codecs=[GZIP_CODEC]).union(ZarrV3Context(codecs=[OTHER_GZIP]))
     assert str(united.value).count("gzip") >= 2
     assert "EmptyConfiguration" in str(united.value)
@@ -490,8 +490,8 @@ def test_error_a_slot_refuses_a_definition_of_another_kind() -> None:
 
 
 def test_error_a_slot_refuses_two_definitions_under_one_name() -> None:
-    """Two different definitions under one name in a slot raise `ScopeConflictError` naming both, because the scope could not tell which one reads the name. `copy(update=...)` is the way to replace a definition."""
-    with pytest.raises(ScopeConflictError) as raised:
+    """Two different definitions under one name in a slot raise `ContextConflictError` naming both, because the scope could not tell which one reads the name. `copy(update=...)` is the way to replace a definition."""
+    with pytest.raises(ContextConflictError) as raised:
         ZarrV3Context(codecs=[GZIP_CODEC, OTHER_GZIP])
     (conflict,) = raised.value.conflicts
     assert (conflict.key, conflict.claimed, conflict.found) == (

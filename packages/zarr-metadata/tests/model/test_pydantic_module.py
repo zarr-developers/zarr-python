@@ -341,11 +341,11 @@ def test_a_v3_field_type_reads_in_the_scope_the_validation_context_holds(
 class _Bound(BaseModel):
     """A model whose field is read in `CORE_CONTEXT`, whatever the validation context holds."""
 
-    metadata: Annotated[ZarrV3ArrayMetadata, zmp.InScope(CORE_CONTEXT)]
+    metadata: Annotated[ZarrV3ArrayMetadata, zmp.InContext(CORE_CONTEXT)]
 
 
 def test_a_field_bound_to_a_scope_reads_in_that_scope() -> None:
-    """`Annotated[ZarrV3ArrayMetadata, InScope(CORE_CONTEXT)]` reads a document in `CORE_CONTEXT`, whatever the validation context holds, and reads an instance again in `CORE_CONTEXT`: an instance read in `CORE_CONTEXT` with `zstd` unclaimed stays as it is. The field writes the document as written, and a type checker sees the model class."""
+    """`Annotated[ZarrV3ArrayMetadata, InContext(CORE_CONTEXT)]` reads a document in `CORE_CONTEXT`, whatever the validation context holds, and reads an instance again in `CORE_CONTEXT`: an instance read in `CORE_CONTEXT` with `zstd` unclaimed stays as it is. The field writes the document as written, and a type checker sees the model class."""
     for context in (
         None,
         CORE_AND_EXTENSIONS_CONTEXT,
@@ -363,22 +363,22 @@ def test_a_field_bound_to_a_scope_reads_in_that_scope() -> None:
 @pytest.mark.parametrize(
     ("bound", "field_type"),
     [
-        (Annotated[ZarrV3ArrayMetadata, zmp.InScope(CORE_CONTEXT)], zmp.ZarrV3ArrayMetadataField),
-        (Annotated[ZarrV3GroupMetadata, zmp.InScope(CORE_CONTEXT)], zmp.ZarrV3GroupMetadataField),
+        (Annotated[ZarrV3ArrayMetadata, zmp.InContext(CORE_CONTEXT)], zmp.ZarrV3ArrayMetadataField),
+        (Annotated[ZarrV3GroupMetadata, zmp.InContext(CORE_CONTEXT)], zmp.ZarrV3GroupMetadataField),
         (
-            Annotated[ZarrV3ConsolidatedMetadata, zmp.InScope(CORE_CONTEXT)],
+            Annotated[ZarrV3ConsolidatedMetadata, zmp.InContext(CORE_CONTEXT)],
             zmp.ZarrV3ConsolidatedMetadataField,
         ),
         (
-            Annotated[ZarrV2ArrayMetadata, zmp.InScope(CORE_V2_CONTEXT)],
+            Annotated[ZarrV2ArrayMetadata, zmp.InContext(CORE_V2_CONTEXT)],
             zmp.ZarrV2ArrayMetadataField,
         ),
         (
-            Annotated[ZarrV2GroupMetadata, zmp.InScope(CORE_V2_CONTEXT)],
+            Annotated[ZarrV2GroupMetadata, zmp.InContext(CORE_V2_CONTEXT)],
             zmp.ZarrV2GroupMetadataField,
         ),
         (
-            Annotated[ZarrV2ConsolidatedMetadata, zmp.InScope(CORE_V2_CONTEXT)],
+            Annotated[ZarrV2ConsolidatedMetadata, zmp.InContext(CORE_V2_CONTEXT)],
             zmp.ZarrV2ConsolidatedMetadataField,
         ),
     ],
@@ -411,7 +411,7 @@ def test_error_a_field_bound_to_a_scope_refuses_an_instance_it_reads_differently
 def test_error_a_field_bound_to_a_scope_of_the_other_format() -> None:
     """A field of a v3 model bound to a v2 scope is refused when pydantic builds its schema, as every v3 reader refuses a v2 scope."""
     with pytest.raises(TypeError, match="context: expected a ZarrV3Context, got a ZarrV2Context"):
-        TypeAdapter(Annotated[ZarrV3ArrayMetadata, zmp.InScope(CORE_V2_CONTEXT)])
+        TypeAdapter(Annotated[ZarrV3ArrayMetadata, zmp.InContext(CORE_V2_CONTEXT)])
 
 
 def test_error_a_scope_given_to_validation_reads_an_instance_in_it() -> None:
@@ -432,7 +432,7 @@ _READ_IN_SCOPE = [
     ),
     pytest.param(
         lambda value, context: TypeAdapter(
-            Annotated[ZarrV3ArrayMetadata, zmp.InScope(context)]
+            Annotated[ZarrV3ArrayMetadata, zmp.InContext(context)]
         ).validate_python(value),
         id="in-scope",
     ),
@@ -459,12 +459,12 @@ def test_error_an_instance_a_scope_finds_problems_in_reports_each_one(validate: 
 
 @pytest.mark.parametrize("validate", _READ_IN_SCOPE)
 def test_error_an_instance_a_scope_reads_differently_reports_each_conflict(validate: Any) -> None:  # noqa: ANN401 - a validating function
-    """An instance read where `zstd` is claimed would lose that meaning in `CORE_CONTEXT`. pydantic gets one `scope_conflict` line error per conflict, at the declaration it is in, with that declaration as written as its input, and a message that names the codec."""
+    """An instance read where `zstd` is claimed would lose that meaning in `CORE_CONTEXT`. pydantic gets one `context_conflict` line error per conflict, at the declaration it is in, with that declaration as written as its input, and a message that names the codec."""
     instance = ZarrV3ArrayMetadata(_WITH_ZSTD, context=CORE_AND_EXTENSIONS_CONTEXT)
     with pytest.raises(ValidationError) as raised:
         validate(instance, CORE_CONTEXT)
     (line,) = raised.value.errors()
-    assert (line["type"], line["loc"]) == ("scope_conflict", ("codecs", 1))
+    assert (line["type"], line["loc"]) == ("context_conflict", ("codecs", 1))
     assert line["input"] == instance.to_json()["codecs"][1]
     assert "zstd" in line["msg"]
 
@@ -503,7 +503,7 @@ _V2_WITHOUT_CODECS = ZarrV2Context(data_types=CORE_V2_CONTEXT.data_types.values(
         ),
         pytest.param(
             lambda value: TypeAdapter(
-                Annotated[ZarrV3ConsolidatedMetadata, zmp.InScope(CORE_CONTEXT)]
+                Annotated[ZarrV3ConsolidatedMetadata, zmp.InContext(CORE_CONTEXT)]
             ).validate_python(value),
             _V3_LISTING_WITH_ZSTD,
             ("metadata", "a", "codecs", 1),
@@ -523,7 +523,7 @@ _V2_WITHOUT_CODECS = ZarrV2Context(data_types=CORE_V2_CONTEXT.data_types.values(
         ),
         pytest.param(
             lambda value: TypeAdapter(
-                Annotated[ZarrV2ConsolidatedMetadata, zmp.InScope(_V2_WITHOUT_CODECS)]
+                Annotated[ZarrV2ConsolidatedMetadata, zmp.InContext(_V2_WITHOUT_CODECS)]
             ).validate_python(value),
             _V2_LISTING_WITH_ZLIB,
             ("metadata", "a/.zarray", "compressor"),
@@ -540,11 +540,11 @@ def test_error_a_consolidated_instance_a_scope_reads_differently_reports_each_co
     found: object,
     named: str,
 ) -> None:
-    """A consolidated instance read again in a scope that claims less would lose the meaning of a listed node's declaration, through a validation context or a field bound with `InScope`. pydantic gets one `scope_conflict` line error, located at the declaration inside the listed node, a node's path for v3 and its file for v2, with that declaration as written as its input, and a message that names the codec."""
+    """A consolidated instance read again in a scope that claims less would lose the meaning of a listed node's declaration, through a validation context or a field bound with `InContext`. pydantic gets one `context_conflict` line error, located at the declaration inside the listed node, a node's path for v3 and its file for v2, with that declaration as written as its input, and a message that names the codec."""
     with pytest.raises(ValidationError) as raised:
         validate(instance)
     (line,) = raised.value.errors()
-    assert (line["type"], line["loc"]) == ("scope_conflict", loc)
+    assert (line["type"], line["loc"]) == ("context_conflict", loc)
     assert line["input"] == found
     assert named in line["msg"]
 
@@ -552,21 +552,21 @@ def test_error_a_consolidated_instance_a_scope_reads_differently_reports_each_co
 @pytest.mark.parametrize(
     "annotation",
     [
-        Annotated[ZarrV3ArrayMetadata | None, zmp.InScope(CORE_CONTEXT)],
-        Annotated[dict[str, Any], zmp.InScope(CORE_CONTEXT)],
+        Annotated[ZarrV3ArrayMetadata | None, zmp.InContext(CORE_CONTEXT)],
+        Annotated[dict[str, Any], zmp.InContext(CORE_CONTEXT)],
     ],
     ids=["an-optional-model", "a-dict"],
 )
 def test_error_in_scope_annotates_a_model_class(annotation: object) -> None:
-    """`InScope` reads a document as one model class of this package, so annotating anything else, such as an optional model or a `dict`, is a `TypeError` when pydantic builds the schema."""
-    with pytest.raises(TypeError, match="InScope annotates a model class of zarr_metadata.model"):
+    """`InContext` reads a document as one model class of this package, so annotating anything else, such as an optional model or a `dict`, is a `TypeError` when pydantic builds the schema."""
+    with pytest.raises(TypeError, match="InContext annotates a model class of zarr_metadata.model"):
         TypeAdapter(annotation)
 
 
 def test_error_in_scope_takes_a_scope() -> None:
-    """`InScope` fixes a scope, so `None` is a `TypeError` when it is built."""
-    with pytest.raises(TypeError, match="InScope takes a ZarrV3Context or a ZarrV2Context"):
-        zmp.InScope(None)  # pyright: ignore[reportArgumentType]
+    """`InContext` fixes a scope, so `None` is a `TypeError` when it is built."""
+    with pytest.raises(TypeError, match="InContext takes a ZarrV3Context or a ZarrV2Context"):
+        zmp.InContext(None)  # pyright: ignore[reportArgumentType]
 
 
 def test_error_a_validation_context_names_a_key_of_this_package_it_does_not_have() -> None:

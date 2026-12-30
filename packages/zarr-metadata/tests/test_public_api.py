@@ -323,7 +323,7 @@ _STANDALONE_VOCAB = frozenset(
         # What one definition's configurations are drawn from, in
         # `zarr_metadata.testing.strategies`.
         "Configurations",
-        "ScopeConflictError",
+        "ContextConflictError",
         # A reader's problems, as the signatures of every reader name them.
         "Problems",
         "CodecKind",
@@ -360,8 +360,8 @@ _STANDALONE_VOCAB = frozenset(
         "JSONWriter",
         "JSONWriterSchema",
         "JSONWriterLike",
-        # A pydantic field's scope, fixed: `Annotated[Model, InScope(CONTEXT)]`.
-        "InScope",
+        # A pydantic field's scope, fixed: `Annotated[Model, InContext(CONTEXT)]`.
+        "InContext",
         "MetadataValidationError",
         "FixedLengthUtf32",
         "NullTerminatedBytes",
