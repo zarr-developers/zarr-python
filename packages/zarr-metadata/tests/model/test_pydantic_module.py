@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from pydantic.json_schema import JsonSchemaMode
 
 import zarr_metadata.pydantic as zmp
+from zarr_metadata import _pydantic_schema
 from zarr_metadata.definition import AcceptedDeclaration, UnclaimedDeclaration
 from zarr_metadata.json_schema import json_schema, node_metadata_json_schema_v3
 from zarr_metadata.model import (
@@ -413,6 +414,7 @@ def test_a_field_writes_an_unclaimed_member_however_its_context_was_given(
 
 
 _NO_DEFINITIONS_V2 = ZarrV2Context()
+"""A v2 context that leaves data types and codecs unclaimed."""
 
 _UNCLAIMED_CASES = [
     pytest.param(
@@ -481,6 +483,18 @@ _UNCLAIMED_CASES = [
         },
         id="array-v2-declarations",
     ),
+    pytest.param(
+        zmp.ZarrV2ConsolidatedMetadataField,
+        _NO_DEFINITIONS_V2,
+        {
+            "zarr_consolidated_format": 1,
+            "metadata": {
+                ".zgroup": {"zarr_format": 2},
+                "a/.zarray": {**V2_ARRAY_DOC, "dtype": [["a", "<i4", 3]]},
+            },
+        },
+        id="consolidated-v2-listing-such-an-array",
+    ),
 ]
 """Metadata examples with members left unclaimed by a context with no definitions."""
 
@@ -498,7 +512,7 @@ def test_a_field_writes_what_no_definition_claims_as_it_was_written(
     assert json.loads(adapter.dump_json(model)) == json.loads(json.dumps(written))
 
 
-def test_the_schema_a_field_writes_constrains_no_member_a_context_can_leave_unclaimed() -> None:
+def test_the_schema_a_field_writes_accepts_what_a_context_with_no_definitions_reads() -> None:
     """Check the schemas for unclaimed v3 consolidated metadata and v2 dtypes."""
     group = TypeAdapter(zmp.ZarrV3GroupMetadataField)
     assert "consolidated_metadata" in group.json_schema(mode="validation")["properties"]
@@ -510,6 +524,50 @@ def test_the_schema_a_field_writes_constrains_no_member_a_context_can_leave_uncl
     document = json.loads(json.dumps({**V2_ARRAY_DOC, "dtype": [["a", "<i4", 3]]}))
     assert not Draft202012Validator(array.json_schema(mode="validation")).is_valid(document)
     assert Draft202012Validator(array.json_schema(mode="serialization")).is_valid(document)
+    written_array = Draft202012Validator(array.json_schema(mode="serialization"))
+    for dtype in (5, {"a": 1}, None):
+        assert not written_array.is_valid({**document, "dtype": dtype})
+
+
+@pytest.mark.parametrize(
+    ("read", "written", "differing"),
+    [
+        (
+            _pydantic_schema.ZarrV3GroupMetadataJSON,
+            _pydantic_schema.ZarrV3WrittenGroupMetadataJSON,
+            {"consolidated_metadata"},
+        ),
+        (
+            _pydantic_schema.ZarrV3ConsolidatedMetadataJSON,
+            _pydantic_schema.ZarrV3WrittenConsolidatedMetadataJSON,
+            {"metadata"},
+        ),
+        (
+            _pydantic_schema.ZarrV2ArrayMetadataJSON,
+            _pydantic_schema.ZarrV2WrittenArrayMetadataJSON,
+            {"dtype"},
+        ),
+    ],
+    ids=["group-v3", "consolidated-v3", "array-v2"],
+)
+def test_the_type_a_field_writes_is_the_type_it_reads_but_for_the_members_named(
+    read: Any,  # noqa: ANN401 - a TypedDict class
+    written: Any,  # noqa: ANN401 - a TypedDict class
+    differing: set[str],
+) -> None:
+    """Compare the validation and serialization TypedDicts.
+
+    Check member types and required keys outside the expected differences, along
+    with the rules for extra fields.
+    """
+    declared = read.__annotations__.keys() | written.__annotations__.keys()
+    assert {
+        name
+        for name in declared
+        if read.__annotations__.get(name) != written.__annotations__.get(name)
+    } == differing
+    assert read.__required_keys__ - differing == written.__required_keys__ - differing
+    assert (read.__closed__, read.__extra_items__) == (written.__closed__, written.__extra_items__)
 
 
 @pytest.mark.parametrize("mode", ["validation", "serialization"])
