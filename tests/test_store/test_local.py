@@ -110,6 +110,14 @@ async def _collect(keys: AsyncIterator[str]) -> list[str]:
     return [key async for key in keys]
 
 
+def _symlink(target: pathlib.Path, link: pathlib.Path) -> None:
+    """Make `link` a symbolic link to `target`, skipping the test where that is not allowed."""
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:  # pragma: no cover
+        pytest.skip("symbolic links cannot be created here")
+
+
 class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
     store_cls = LocalStore
     buffer_cls = cpu.Buffer
@@ -141,6 +149,197 @@ class TestLocalStore(StoreTests[LocalStore, cpu.Buffer]):
             "key", prototype=default_buffer_prototype(), byte_range=byte_range
         )
         assert_bytes_equal(observed, self.buffer_cls.from_bytes(expected))
+
+    @pytest.mark.parametrize("link", ["symlink", "hardlink"])
+    async def test_link_to_file(self, tmp_path: pathlib.Path, link: str) -> None:
+        """A link to a file reads as the target; `set` and `delete` act on the link alone."""
+        target = tmp_path / "target"
+        target.write_bytes(b"target")
+        store = await LocalStore.open(tmp_path / "root")
+        if link == "symlink":
+            _symlink(target, store.root / "link")
+        else:
+            (store.root / "link").hardlink_to(target)
+
+        assert_bytes_equal(await store.get("link"), self.buffer_cls.from_bytes(b"target"))
+        assert await store.exists("link")
+        assert await store.getsize("link") == 6
+        assert await _collect(store.list()) == ["link"]
+        assert await _collect(store.list_dir("")) == ["link"]
+
+        # set_if_not_exists sees the key as present
+        await store.set_if_not_exists("link", self.buffer_cls.from_bytes(b"other"))
+        assert_bytes_equal(await store.get("link"), self.buffer_cls.from_bytes(b"target"))
+
+        # set replaces the link with a regular file instead of writing through it
+        await store.set("link", self.buffer_cls.from_bytes(b"new"))
+        assert_bytes_equal(await store.get("link"), self.buffer_cls.from_bytes(b"new"))
+        assert not (store.root / "link").is_symlink()
+        assert not (store.root / "link").samefile(target)
+        assert target.read_bytes() == b"target"
+
+        (store.root / "link").unlink()
+        if link == "symlink":
+            _symlink(target, store.root / "link")
+        else:
+            (store.root / "link").hardlink_to(target)
+        await store.delete("link")
+        assert await _collect(store.list_dir("")) == []
+        assert target.read_bytes() == b"target"
+
+    async def test_dangling_symlink(self, tmp_path: pathlib.Path) -> None:
+        """A dangling symlink reads as a missing key, but only `set` can write to that key."""
+        target = tmp_path / "missing"
+        store = await LocalStore.open(tmp_path / "root")
+        _symlink(target, store.root / "link")
+
+        assert await store.get("link") is None
+        assert not await store.exists("link")
+        with pytest.raises(FileNotFoundError):
+            await store.getsize("link")
+        assert await _collect(store.list()) == []
+        assert await _collect(store.list_dir("")) == ["link"]
+
+        # nothing is written, although `exists` reports the key as absent
+        await store.set_if_not_exists("link", self.buffer_cls.from_bytes(b"x"))
+        assert await store.get("link") is None
+        assert (store.root / "link").is_symlink()
+
+        # delete_dir ignores the link; delete removes it
+        await store.delete_dir("link")
+        assert (store.root / "link").is_symlink()
+        await store.delete("link")
+        assert await _collect(store.list_dir("")) == []
+        _symlink(target, store.root / "link")
+
+        await store.set("link", self.buffer_cls.from_bytes(b"x"))
+        assert_bytes_equal(await store.get("link"), self.buffer_cls.from_bytes(b"x"))
+        assert not (store.root / "link").is_symlink()
+        assert not target.exists()
+
+    async def test_symlink_to_directory(self, tmp_path: pathlib.Path) -> None:
+        """Keys below a symlinked directory live in the target; only some listings find them."""
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "key").write_bytes(b"x")
+        store = await LocalStore.open(tmp_path / "root")
+        _symlink(target, store.root / "linked")
+
+        assert_bytes_equal(await store.get("linked/key"), self.buffer_cls.from_bytes(b"x"))
+        assert await store.exists("linked/key")
+        assert await store.getsize("linked/key") == 1
+
+        # a recursive listing that starts above the link does not descend into it ...
+        assert await _collect(store.list()) == []
+        assert await _collect(store.list_prefix("")) == []
+        # ... but one that starts at the link does, and so does list_dir
+        assert await _collect(store.list_prefix("linked")) == ["linked/key"]
+        assert await _collect(store.list_dir("")) == ["linked"]
+        assert await _collect(store.list_dir("linked")) == ["key"]
+
+        await store.set("linked/new", self.buffer_cls.from_bytes(b"y"))
+        assert (target / "new").read_bytes() == b"y"
+        await store.delete("linked/new")
+        assert not (target / "new").exists()
+
+    @pytest.mark.parametrize("prefix", ["linked", "linked/"])
+    async def test_delete_dir_on_symlinked_directory(
+        self, tmp_path: pathlib.Path, prefix: str
+    ) -> None:
+        """`delete_dir` on a symlink to a directory removes the link and leaves the target."""
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "key").write_bytes(b"x")
+        store = await LocalStore.open(tmp_path / "root")
+        _symlink(target, store.root / "linked")
+
+        await store.delete_dir(prefix)
+
+        assert await _collect(store.list_dir("")) == []
+        assert (target / "key").read_bytes() == b"x"
+
+    async def test_delete_on_symlinked_directory_raises(self, tmp_path: pathlib.Path) -> None:
+        """`delete` on a symlink to a directory fails and removes nothing."""
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "key").write_bytes(b"x")
+        store = await LocalStore.open(tmp_path / "root")
+        _symlink(target, store.root / "linked")
+
+        with pytest.raises(OSError):  # noqa: PT011
+            await store.delete("linked")
+
+        assert await _collect(store.list_dir("")) == ["linked"]
+        assert (target / "key").read_bytes() == b"x"
+
+    @pytest.mark.parametrize("method", ["delete_dir", "clear"])
+    async def test_deleting_a_directory_leaves_link_targets(
+        self, tmp_path: pathlib.Path, method: str
+    ) -> None:
+        """Removing a real directory removes the links inside it, not what they point to."""
+        target = tmp_path / "target"
+        (target / "dir").mkdir(parents=True)
+        (target / "dir" / "key").write_bytes(b"x")
+        (target / "file").write_bytes(b"x")
+        store = await LocalStore.open(tmp_path / "root")
+        (store.root / "group").mkdir()
+        _symlink(target / "dir", store.root / "group" / "dir")
+        _symlink(target / "file", store.root / "group" / "file")
+        (store.root / "group" / "hard").hardlink_to(target / "file")
+
+        if method == "delete_dir":
+            await store.delete_dir("group")
+        else:
+            await store.clear()
+
+        assert await _collect(store.list_dir("")) == []
+        assert (target / "dir" / "key").read_bytes() == b"x"
+        assert (target / "file").read_bytes() == b"x"
+
+    async def test_symlinked_root(self, tmp_path: pathlib.Path) -> None:
+        """A root that is a symlink can be read, written and listed, but not emptied."""
+        target = tmp_path / "target"
+        target.mkdir()
+        _symlink(target, tmp_path / "root")
+        store = await LocalStore.open(tmp_path / "root")
+
+        await store.set("a/key", self.buffer_cls.from_bytes(b"x"))
+        assert (target / "a" / "key").read_bytes() == b"x"
+        assert_bytes_equal(await store.get("a/key"), self.buffer_cls.from_bytes(b"x"))
+        assert await _collect(store.list()) == ["a/key"]
+
+        with pytest.raises(OSError):  # noqa: PT011
+            await store.clear()
+        with pytest.raises(OSError):  # noqa: PT011
+            await store.delete_dir("")
+        with pytest.raises(OSError):  # noqa: PT011
+            await asyncio.to_thread(zarr.open_group, tmp_path / "root", mode="w")
+        assert (tmp_path / "root").is_symlink()
+        assert (target / "a" / "key").read_bytes() == b"x"
+
+    def test_group_members_under_symlinked_directory(self, tmp_path: pathlib.Path) -> None:
+        """Nodes below a symlinked directory are group members; deleting one removes the link."""
+        other = zarr.create_group(tmp_path / "other")
+        other.create_array("array", shape=(2,), dtype="uint8")
+        root = zarr.create_group(tmp_path / "root")
+        _symlink(tmp_path / "other", tmp_path / "root" / "linked")
+        _symlink(tmp_path / "root", tmp_path / "root" / "loop")
+
+        assert sorted(name for name, _ in root.members(max_depth=1)) == [
+            "linked",
+            "linked/array",
+            "loop",
+            "loop/linked",
+            "loop/loop",
+        ]
+
+        del root["loop"]
+        assert (tmp_path / "root" / "zarr.json").is_file()
+        root.create_group("linked", overwrite=True)
+
+        assert sorted(name for name, _ in root.members(max_depth=None)) == ["linked"]
+        assert not (tmp_path / "root" / "linked").is_symlink()
+        assert "array" in zarr.open_group(tmp_path / "other", mode="r")
 
     @pytest.fixture(autouse=True)
     def filesystem_calls(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[_FilesystemCalls]:

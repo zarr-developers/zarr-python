@@ -157,7 +157,11 @@ def _delete(path: Path) -> None:
 
 
 def _delete_dir(path: Path, prefix: str) -> None:
-    if path.is_dir():
+    if prefix and path.is_symlink() and path.is_dir():
+        # shutil.rmtree refuses a symbolic link. Remove the link, not what it points to.
+        # The root is left to rmtree: unlinking it would move the store off its target.
+        path.unlink()
+    elif path.is_dir():
         shutil.rmtree(path)
     elif path.is_file():
         raise ValueError(f"delete_dir was passed a {prefix=!r} that is a file")
