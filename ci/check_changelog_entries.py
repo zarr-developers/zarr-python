@@ -5,8 +5,12 @@ Usage:
     python check_changelog_entries.py [DIRECTORY]
 
 DIRECTORY defaults to the repo-root `changes/`.
+When CHANGELOG_PR_NUMBER is set, HEAD must be the PR merge commit. Entries
+added relative to its first parent must use that PR number.
 """
 
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,7 +24,25 @@ def is_issue_number(s: str) -> bool:
     return s.isascii() and s.isdigit() and int(s) > 0
 
 
-def check(directory: Path) -> int:
+def added_entries() -> set[Path]:
+    paths = subprocess.check_output(
+        [
+            "git",
+            "diff",
+            "--name-only",
+            "-z",
+            "--diff-filter=A",
+            "--no-renames",
+            "HEAD^1",
+            "HEAD",
+            "--",
+        ],
+        cwd=REPO_ROOT,
+    )
+    return {REPO_ROOT / os.fsdecode(path) for path in paths.split(b"\0") if path}
+
+
+def check(directory: Path, pr_number: str = "") -> int:
     print(f"Looking for changelog entries in {directory}")
     entries = list(directory.glob("*"))
     entries = [e for e in entries if e.name not in [".gitignore", "README.md"]]
@@ -40,7 +62,12 @@ def check(directory: Path) -> int:
         and e.name.split(".")[1] not in VALID_CHANGELOG_TYPES
     ]
 
-    if bad_suffix or bad_issue_no or bad_type:
+    wrong_pr = []
+    if pr_number:
+        added = added_entries()
+        wrong_pr = [e for e in entries if e in added and e.name.split(".")[0] != pr_number]
+
+    if bad_suffix or bad_issue_no or bad_type or wrong_pr:
         if bad_suffix:
             print("Changelog entries without .md suffix")
             print("-------------------------------------")
@@ -57,10 +84,14 @@ def check(directory: Path) -> int:
             print("\n".join(p.name for p in bad_type))
             print(f"Valid types are: {VALID_CHANGELOG_TYPES}")
             print()
+        if wrong_pr:
+            print(f"New changelog entries must start with {pr_number}. for PR #{pr_number}:")
+            print("\n".join(p.name for p in wrong_pr))
+            print()
         return 1
     return 0
 
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_DIRECTORY
-    sys.exit(check(directory))
+    sys.exit(check(directory, os.environ.get("CHANGELOG_PR_NUMBER", "")))
