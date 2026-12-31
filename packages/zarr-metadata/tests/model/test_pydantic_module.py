@@ -359,6 +359,84 @@ def test_a_field_bound_to_a_context_reads_in_that_context() -> None:
     assert _Bound(metadata=held).model_dump()["metadata"] == held.to_json()
 
 
+_NO_EXTRA_FIELDS = ZarrV3Context()
+"""A v3 context that leaves `consolidated_metadata` unclaimed."""
+
+
+class _BoundGroup(BaseModel):
+    """A model with a group field bound to `_NO_EXTRA_FIELDS`."""
+
+    metadata: Annotated[ZarrV3GroupMetadata, zmp.InContext(_NO_EXTRA_FIELDS)]
+
+
+class _DefaultGroup(BaseModel):
+    """A model with a group field that accepts a context at validation time."""
+
+    metadata: zmp.ZarrV3GroupMetadataField
+
+
+def _read_bound(document: object) -> BaseModel:
+    return _BoundGroup.model_validate({"metadata": document})
+
+
+def _read_with_validation_context(document: object) -> BaseModel:
+    return _DefaultGroup.model_validate({"metadata": document}, context=_NO_EXTRA_FIELDS)
+
+
+def _read_as_an_instance(document: object) -> BaseModel:
+    return _DefaultGroup(metadata=ZarrV3GroupMetadata(document, context=_NO_EXTRA_FIELDS))
+
+
+@pytest.mark.parametrize(
+    "read",
+    [_read_bound, _read_with_validation_context, _read_as_an_instance],
+    ids=["in-context", "validation-context", "instance"],
+)
+@pytest.mark.parametrize(
+    "consolidated_metadata",
+    [
+        {"kind": "elsewhere", "url": "s3://bucket", "must_understand": False},
+        {"kind": "inline", "must_understand": False, "metadata": {}, "written_by": "x"},
+        {"kind": "inline", "must_understand": False, "metadata": {"a": 1}},
+        {"must_understand": False},
+    ],
+    ids=["another-kind", "inline-with-another-member", "inline-listing-no-document", "bare"],
+)
+def test_a_field_writes_a_consolidated_metadata_no_definition_claims_as_it_was_written(
+    read: Callable[[object], BaseModel], consolidated_metadata: dict[str, object]
+) -> None:
+    """Preserve unclaimed `consolidated_metadata` in Python and JSON dumps.
+
+    Exercise a bound context, a validation context, and an existing group instance.
+    """
+    document = {
+        "zarr_format": 3,
+        "node_type": "group",
+        "consolidated_metadata": consolidated_metadata,
+    }
+    model = read(document)
+    assert model.model_dump() == {"metadata": document}
+    assert json.loads(model.model_dump_json()) == {"metadata": document}
+
+
+def test_a_consolidated_field_writes_a_listed_group_as_it_was_written() -> None:
+    """Preserve unclaimed `consolidated_metadata` in groups listed by the field."""
+    listed = {
+        "zarr_format": 3,
+        "node_type": "group",
+        "consolidated_metadata": {
+            "kind": "elsewhere",
+            "url": "s3://bucket",
+            "must_understand": False,
+        },
+    }
+    document = {"kind": "inline", "must_understand": False, "metadata": {"a": listed}}
+    adapter = TypeAdapter(zmp.ZarrV3ConsolidatedMetadataField)
+    model = adapter.validate_python(document, context=_NO_EXTRA_FIELDS)
+    assert adapter.dump_python(model) == document
+    assert json.loads(adapter.dump_json(model)) == document
+
+
 @pytest.mark.parametrize("mode", ["validation", "serialization"])
 @pytest.mark.parametrize(
     ("bound", "field_type"),

@@ -1,10 +1,14 @@
-"""Private input types from which pydantic generates the JSON schemas of documents.
+"""Private types for Pydantic's metadata JSON schemas.
 
-These repeat the public document TypedDicts in a form pydantic builds a schema from.
-The types of a declaration have no `ReadOnly` member. pydantic warns about one. A v3
-group document declares `consolidated_metadata`.
+These TypedDicts mirror the public document types and omit `ReadOnly` qualifiers
+on declaration members because Pydantic warns about them.
 
-pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
+The validation schema for a v3 group defines the inline `consolidated_metadata`
+structure. The serialization schema accepts this member as an extra field with
+any JSON value. This preserves the value when the group was parsed in a context
+that leaves the member unclaimed.
+
+Pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
 own `$defs`, such as the ones `zarr_metadata.json_schema` writes. The v3 document
 schemas are recursive and cannot be inlined either.
 `test_the_pydantic_schema_agrees_with_the_package_schema` checks that the two schemas
@@ -112,6 +116,29 @@ class ZarrV3GroupMetadataJSON(TypedDict, extra_items=JSONValue):
     consolidated_metadata: NotRequired[ZarrV3ConsolidatedMetadataEnvelopeJSON]
 
 
+class ZarrV3WrittenGroupMetadataJSON(TypedDict, extra_items=JSONValue):
+    """Serialization schema for v3 group metadata.
+
+    Pydantic treats `consolidated_metadata` as an extra field and preserves its
+    complete JSON value.
+    """
+
+    zarr_format: Literal[3]
+    node_type: Literal["group"]
+    attributes: NotRequired[Mapping[str, JSONValue]]
+
+
+class ZarrV3WrittenConsolidatedMetadataJSON(TypedDict, closed=True):
+    """Closed serialization schema for v3 inline consolidated metadata.
+
+    Each entry in `metadata` uses the serialization schema for a v3 array or group.
+    """
+
+    kind: Literal["inline"]
+    must_understand: Literal[False]
+    metadata: Mapping[str, ZarrV3ArrayMetadataJSON | ZarrV3WrittenGroupMetadataJSON]
+
+
 class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     """Schema input for a v2 array document merged with its attributes.
 
@@ -161,4 +188,6 @@ __all__ = [
     "ZarrV3ConsolidatedMetadataJSON",
     "ZarrV3DeclarationJSON",
     "ZarrV3GroupMetadataJSON",
+    "ZarrV3WrittenConsolidatedMetadataJSON",
+    "ZarrV3WrittenGroupMetadataJSON",
 ]
