@@ -81,7 +81,7 @@ itself.
 
 - Make the clean break. Do not add a deprecation alias, a shim or a parallel
   code path to keep an old name or behavior alive. `_renamed.py`,
-  `RENAMED_SCOPES` in `v3/_core.py` and `RENAMED_SCOPES_V2` in `v2/_core.py`
+  `RENAMED_CONTEXTS` in `v3/_core.py` and `RENAMED_CONTEXTS_V2` in `v2/_core.py`
   keep old names alive from before this rule. Do not add to them.
 - Do not keep a weaker design because changing it would break a caller.
 - A break still needs a reason. Rule 1 above applies: a rename needs a
@@ -137,10 +137,9 @@ Follow these. Each is a deliberate choice.
 | extra field | a top-level member the spec does not define; the spec's own term |
 
 The class is `Context`, and an instance, parameter or variable is `context`.
-Many names and docstrings still say "scope", such as `ScopeConflictError` and
-`definition/_scope.py`. That is an unfinished rename. Write "context" in new
-code and prose. Do not rename the existing uses as part of other work; that
-rename is a pull request of its own.
+The package once said "scope" for a context. Nothing under `src/` says it now,
+and no guide page does. The release notes of past releases keep it. Do not
+bring the word back.
 
 Do not write that a term "matches the spec". The v3 spec mixes "field", "key"
 and "member".

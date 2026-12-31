@@ -65,7 +65,7 @@ not this type.
 """
 
 # A member that holds a declaration is annotated with the alias for its
-# kind. A scope uses that alias to decide which kind to read the declaration as.
+# kind. A context uses that alias to decide which kind to read the declaration as.
 # Each alias is defined as the JSON type of a declaration of its kind. A reader
 # checks the envelope of a declaration against that type. A codec and a storage
 # transformer may say `"must_understand": false`, so their aliases are

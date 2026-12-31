@@ -34,12 +34,12 @@ from zarr_metadata.testing._data_type import (
 )
 from zarr_metadata.testing._draw import (
     briefly,
+    context_of,
     data_type_declarations,
     data_type_names,
     fill_values_of,
     pipelines_for,
     read,
-    scope_of,
 )
 from zarr_metadata.testing._strategy import EMPTY_CONFIGURATIONS, MAX_RANK, CodecStrategy
 from zarr_metadata.v3._definition import Chunk, DataTypeDefinition, storage_of
@@ -388,7 +388,7 @@ def _cast_value(
     """
     if _number_class_read(chunk.data_type) in NO_REAL_NUMBERS:
         return None
-    data_types = scope_of(strategies).data_types
+    data_types = context_of(strategies).data_types
     targets = [
         name
         for name in data_type_names(strategies)

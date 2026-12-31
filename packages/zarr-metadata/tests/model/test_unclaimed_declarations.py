@@ -210,7 +210,7 @@ def test_unclaimed_declarations_are_what_a_reader_must_understand(
     model: Any,  # noqa: ANN401 - a model of either format
     unclaimed: set[tuple[str | int, ...]],
 ) -> None:
-    """`unclaimed_declarations` maps the location of each declaration nothing in the context claims to the declaration, at any depth: a codec inside a shard is located inside the shard's configuration. An extra field, a codec or a storage transformer that says `"must_understand": false` is left out with every declaration inside it, claimed or not, as the spec lets a reader ignore it. So when it is empty, each declaration the scope does not claim is one a reader may ignore, or is inside one."""
+    """`unclaimed_declarations` maps the location of each declaration nothing in the context claims to the declaration, at any depth: a codec inside a shard is located inside the shard's configuration. An extra field, a codec or a storage transformer that says `"must_understand": false` is left out with every declaration inside it, claimed or not, as the spec lets a reader ignore it. So when it is empty, each declaration the context does not claim is one a reader may ignore, or is inside one."""
     found = model.unclaimed_declarations
     assert set(found) == unclaimed
     assert all(isinstance(declaration, UnclaimedDeclaration) for declaration in found.values())
@@ -237,12 +237,12 @@ def test_unclaimed_declarations_are_what_a_reader_must_understand(
 def test_a_model_that_refines_another_has_no_more_to_understand(
     kind: Any,  # noqa: ANN401 - a v3 node model class
     document: dict[str, Any],
-    context: Any,  # noqa: ANN401 - a v3 scope
+    context: Any,  # noqa: ANN401 - a v3 context
     member: dict[str, Any],
     wider: set[tuple[str | int, ...]],
     narrower: set[tuple[str | int, ...]],
 ) -> None:
-    """A scope that claims more of a document reads a model that refines the model of a scope that claims less, and its `unclaimed_declarations` lie at or inside those of the model it refines, for an array and for a group. Here `CORE_CONTEXT` leaves an unwaived `acme.mirror` member unclaimed as a whole; the scope that claims the member leaves at most the codec inside it, which lies inside the member, and a waived member is left out by both."""
+    """A context that claims more of a document reads a model that refines the model of a context that claims less, and its `unclaimed_declarations` lie at or inside those of the model it refines, for an array and for a group. Here `CORE_CONTEXT` leaves an unwaived `acme.mirror` member unclaimed as a whole; the context that claims the member leaves at most the codec inside it, which lies inside the member, and a waived member is left out by both."""
     claimed_less = kind({**document, "acme.mirror": member}, context=CORE_CONTEXT)
     claimed_more = kind({**document, "acme.mirror": member}, context=context)
     assert claimed_more.refines(claimed_less)
@@ -330,7 +330,7 @@ def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
 )
 def test_read_openable_node_metadata_v3_reports_what_a_reader_must_understand(
     document: object,
-    context: Any,  # noqa: ANN401 - a v3 scope
+    context: Any,  # noqa: ANN401 - a v3 context
     unclaimed: set[tuple[str | int, ...]],
     problems: set[tuple[str | int, ...]],
 ) -> None:

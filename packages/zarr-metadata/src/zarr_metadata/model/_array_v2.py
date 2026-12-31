@@ -25,6 +25,7 @@ from zarr_metadata._json import (
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import typeddict_keys
+from zarr_metadata.definition._claims import ContextConflictError, claims_of
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
@@ -38,7 +39,6 @@ from zarr_metadata.definition._definition import (
     spelled_canonically,
     typed_document,
 )
-from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
@@ -79,7 +79,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._scope import Claims
+    from zarr_metadata.definition._claims import Claims
     from zarr_metadata.v2.array import ZarrV2ArrayMetadataStoreKey
     from zarr_metadata.v2.attributes import ZarrV2AttributesStoreKey
 
@@ -1100,7 +1100,7 @@ class ZarrV2ArrayMetadata(Keyed):
         """Return this document read in a context that contradicts none of its claims.
 
         `context` may claim names that this model's context left unclaimed. The method
-        differs from `with_context` only in raising `ScopeConflictError`.
+        differs from `with_context` only in raising `ContextConflictError`.
 
         Parameters
         ----------
@@ -1116,7 +1116,7 @@ class ZarrV2ArrayMetadata(Keyed):
         ------
         TypeError
             If `context` is not a `ZarrV2Context`.
-        ScopeConflictError
+        ContextConflictError
             If `context` reads a typestr or codec id with a different definition, or
             with no definition, where this model's context read it with one. The error
             names each one and its location in the document.
@@ -1126,7 +1126,7 @@ class ZarrV2ArrayMetadata(Keyed):
         require_context(context, ZarrV2Context)
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
-            raise ScopeConflictError(
+            raise ContextConflictError(
                 located_conflicts(self._reading.declarations(), found.conflicts)
             )
         return self.with_context(context)

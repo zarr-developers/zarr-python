@@ -1,9 +1,9 @@
-"""JSON Schemas for what the package reads: a TypedDict, a declaration in a scope, and a `zarr.json`.
+"""JSON Schemas for what the package reads: a TypedDict, a declaration in a context, and a `zarr.json`.
 
 Each schema is tested against the reader it is generated from. The schema
 accepts every value the reader finds no problem with. The schema also
 expresses what the type declares: a bound, a key that a closed TypedDict
-does not declare, a name that a scope claims. The schema does not express
+does not declare, a name that a context claims. The schema does not express
 constraints that only a rule checks.
 """
 
@@ -540,12 +540,12 @@ def _declaration_validator(kind: type[ZarrV3Kind], context: int) -> Draft202012V
     return _DECLARATION_SCHEMAS[(kind, context)]
 
 
-# --- a declaration in a scope -----------------------------------------------
+# --- a declaration in a context ---------------------------------------------
 
 _INDEXED = {"chunk_shape": [2], "codecs": ["bytes"]}
 
-# Each declaration, the kind and scope it is read in, whether the schema accepts
-# it, and whether the scope reads it without a problem. Where the two
+# Each declaration, the kind and context it is read in, whether the schema accepts
+# it, and whether the context reads it without a problem. Where the two
 # differ, a rule found a problem that the schema cannot express.
 DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, bool]] = [
     (
@@ -663,9 +663,9 @@ DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, boo
         True,
         True,
     ),
-    # Nothing in an empty scope claims gzip, so nothing checks it.
+    # Nothing in an empty context claims gzip, so nothing checks it.
     (
-        "out-of-scope",
+        "empty-context",
         {"name": "gzip", "configuration": {"level": 12}},
         CodecDefinition,
         ZarrV3Context(),
@@ -813,7 +813,7 @@ DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, boo
     [case[1:] for case in DECLARATIONS],
     ids=[case[0] for case in DECLARATIONS],
 )
-def test_declaration_json_schema_says_what_the_scope_reads(
+def test_declaration_json_schema_says_what_the_context_reads(
     declaration: object, kind: type[ZarrV3Kind], context: ZarrV3Context, accepted: bool, clean: bool
 ) -> None:
     schema = declaration_json_schema_v3(kind, context=context)
@@ -835,8 +835,8 @@ def test_every_example_declaration_is_one_its_schema_accepts(key: str, declarati
 def test_a_declaration_read_without_a_problem_is_one_its_schema_accepts(
     data: st.DataObject,
 ) -> None:
-    # Each example is changed in one place and read in one of four scopes.
-    # If the scope still reads it without a problem, the schema accepts it.
+    # Each example is changed in one place and read in one of four contexts.
+    # If the context still reads it without a problem, the schema accepts it.
     key, example = data.draw(st.sampled_from(_DECLARATION_BASES), label="example")
     kind = KINDS[key.split(":")[0]]
     context = data.draw(st.sampled_from(range(len(_CONTEXTS))), label="context")
@@ -847,8 +847,8 @@ def test_a_declaration_read_without_a_problem_is_one_its_schema_accepts(
         assert _declaration_validator(kind, context).is_valid(cast("Any", declaration))
 
 
-def test_error_declaration_json_schema_v3_refuses_a_scope_of_another_format() -> None:
-    """A v2 scope cannot read a v3 declaration, so `declaration_json_schema_v3` raises `TypeError` for one, as every v3 reader does."""
+def test_error_declaration_json_schema_v3_refuses_a_context_of_another_format() -> None:
+    """A v2 context cannot read a v3 declaration, so `declaration_json_schema_v3` raises `TypeError` for one, as every v3 reader does."""
     with pytest.raises(TypeError, match="context: expected a ZarrV3Context, got a ZarrV2Context"):
         declaration_json_schema_v3(CodecDefinition, context=CORE_V2_CONTEXT)  # pyright: ignore[reportArgumentType]
 
@@ -1015,7 +1015,7 @@ def _node_validator(context: int) -> Draft202012Validator:
 @_PROPERTY
 @given(st.data())
 def test_a_document_read_without_a_problem_is_one_its_schema_accepts(data: st.DataObject) -> None:
-    # Each document is changed in one place and read in one of four scopes.
+    # Each document is changed in one place and read in one of four contexts.
     # If `read_node_metadata_v3` finds no problem, the schema accepts it.
     base = data.draw(st.sampled_from(_BASES), label="base")
     context = data.draw(st.sampled_from(range(len(_CONTEXTS))), label="context")

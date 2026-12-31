@@ -1,4 +1,4 @@
-"""Typing a v3 node document by its TypedDict before a scope reads it: `typed_document`."""
+"""Typing a v3 node document by its TypedDict before a context reads it: `typed_document`."""
 
 from __future__ import annotations
 
@@ -301,7 +301,7 @@ def test_a_claimed_extension_field_without_a_problem_is_accepted(
 
 
 def test_error_a_configuration_refuses_a_declaration_in_it_that_is_not_json() -> None:
-    # Without a scope, as with one: the declaration is not JSON, and that is
+    # Without a context, as with one: the declaration is not JSON, and that is
     # reported where it is not.
     definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix)
     configuration, problems = definition.read_configuration(
@@ -423,7 +423,7 @@ def test_error_a_declaration_counts_depth_from_the_root_under_an_envelope_member
 
 
 def test_error_a_configuration_with_a_nested_declaration_too_deep_is_refused() -> None:
-    # Without a scope, a nested declaration that is not JSON refuses the
+    # Without a context, a nested declaration that is not JSON refuses the
     # configuration that holds it, with every reason.
     definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix)
     configuration, problems = definition.read_configuration(
@@ -479,7 +479,7 @@ def _without(key: str) -> dict[Any, Any]:
         # A member the TypedDict does not declare is passed on as written,
         # and is not in the typed document. A declaration with a problem in
         # its configuration, or with a name nothing claims, is still a
-        # declaration: a scope's reading of it reports what is wrong.
+        # declaration: a context's reading of it reports what is wrong.
         (
             _array(
                 codecs=["bytes", GZIP_99, "acme.codec"],
@@ -575,7 +575,7 @@ def test_error_typed_document_holds_no_document_when_a_member_has_not_its_type(
 def test_error_typed_document_holds_no_document_when_a_declaration_is_not_one(
     member: dict[str, object],
 ) -> None:
-    """A member that holds something that is not a declaration (it is not JSON, has no name, or has a configuration that is not an object) leaves no typed document. Typing reports no problem for it: the scope that reads the declaration does."""
+    """A member that holds something that is not a declaration (it is not JSON, has no name, or has a configuration that is not an object) leaves no typed document. Typing reports no problem for it: the context that reads the declaration does."""
     typed = typed_document(_array(**member), ZarrV3ArrayMetadataJSON)
     assert typed.document is None
     assert typed.problems == ()

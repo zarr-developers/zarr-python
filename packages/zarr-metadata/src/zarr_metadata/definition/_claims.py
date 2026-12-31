@@ -12,7 +12,7 @@ here compares two readings.
 
 The internal `disagreements` function in `zarr_metadata.definition._context` is built
 on these operations. A model uses it to compare a context with its claims. A
-context's `union` raises the `ScopeConflictError` defined here when two contexts file
+context's `union` raises the `ContextConflictError` defined here when two contexts file
 different definitions under one name.
 """
 
@@ -132,7 +132,7 @@ def kind_name(kind: type[Definition[Any]]) -> str:
     return kind.label
 
 
-class ScopeConflictError(ValueError):
+class ContextConflictError(ValueError):
     """A `ValueError` for names that two sources give different definitions.
 
     It is raised in three situations:
@@ -157,7 +157,7 @@ class ScopeConflictError(ValueError):
 
     def __reduce__(
         self,
-    ) -> tuple[type[ScopeConflictError], tuple[tuple[Conflict, ...]], dict[str, object]]:
+    ) -> tuple[type[ContextConflictError], tuple[tuple[Conflict, ...]], dict[str, object]]:
         # Pickle and copy the exception as it was raised, keeping its notes
         # and attributes. The default exception reduce calls the constructor
         # with the message, not the conflicts.
@@ -205,7 +205,7 @@ def claims_of(
 
     Raises
     ------
-    ScopeConflictError
+    ContextConflictError
         If two declarations give one name different definitions. No single context
         could have read both. Each conflict carries the location of the later
         declaration.
@@ -222,7 +222,7 @@ def claims_of(
             continue
         claims[key] = definition
     if len(conflicts) != 0:
-        raise ScopeConflictError(conflicts)
+        raise ContextConflictError(conflicts)
     return claims
 
 
@@ -287,8 +287,8 @@ __all__ = [
     "ClaimKey",
     "Claims",
     "Conflict",
+    "ContextConflictError",
     "Disagreements",
-    "ScopeConflictError",
     "claim_key",
     "claims_of",
     "disagreements_of",

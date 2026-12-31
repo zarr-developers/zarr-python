@@ -50,7 +50,7 @@ KINDS: dict[str, type[ZarrV3Kind]] = {
 }
 
 # Declarations that read without problems, per extension: at least one per definition in
-# the widest scope the package provides.
+# the widest context the package provides.
 EXAMPLES: dict[str, tuple[object, ...]] = {
     "codecs:blosc": (
         {
@@ -175,7 +175,7 @@ CASES = [
 
 
 def _read(key: str, declaration: object) -> tuple[type, list[tuple[tuple[str | int, ...], str]]]:
-    """The type of the result of reading `declaration` in the scope (`AcceptedDeclaration`, `UnclaimedDeclaration` or `RefusedDeclaration`), and the location of each problem."""
+    """The type of the result of reading `declaration` in the context (`AcceptedDeclaration`, `UnclaimedDeclaration` or `RefusedDeclaration`), and the location of each problem."""
     resolved, problems = resolve(declaration, KINDS[key.split(":")[0]], ZARR_PYTHON_CONTEXT)
     return type(resolved), [(found.loc, found.kind) for found in problems]
 
@@ -184,8 +184,8 @@ def _problems(key: str, declaration: object) -> list[tuple[tuple[str | int, ...]
     return _read(key, declaration)[1]
 
 
-def test_a_scope_s_definitions_pickle() -> None:
-    # This lets a scope be sent to another process and rebuilt there.
+def test_a_context_s_definitions_pickle() -> None:
+    # This lets a context be sent to another process and rebuilt there.
     data_types = pickle.loads(pickle.dumps(tuple(CORE_AND_EXTENSIONS_CONTEXT.data_types.values())))
     context = ZarrV3Context(data_types=data_types)
     resolved, _ = resolve("complex64", DataTypeDefinition, context)
@@ -203,7 +203,7 @@ def _every(context: ZarrV3Context) -> set[Definition[Any]]:
     }
 
 
-def test_every_definition_in_scope_has_an_example() -> None:
+def test_every_definition_in_the_context_has_an_example() -> None:
     names = {definition.name for definition in _every(ZARR_PYTHON_CONTEXT)}
     assert names == {key.split(":")[1] for key in EXAMPLES}
     assert _every(CORE_CONTEXT) < _every(CORE_AND_EXTENSIONS_CONTEXT) < _every(ZARR_PYTHON_CONTEXT)
@@ -789,7 +789,7 @@ def test_every_codec_says_whether_its_size_is_static() -> None:
         ["bytes"],
         ["bytes", "crc32c"],
         [{"name": "bytes", "configuration": {"endian": "little"}}, {"name": "crc32c"}],
-        # A name that nothing in scope claims is not checked, and its size is unknown.
+        # A name that nothing in the context claims is not checked, and its size is unknown.
         ["bytes", {"name": "acme.lz9"}],
     ],
     ids=["bytes", "bytes-crc32c", "spelled-out", "unclaimed"],
@@ -1004,7 +1004,7 @@ def test_error_a_chunk_key_separator_is_not_one_the_encoding_takes() -> None:
 
 def test_a_rule_is_a_function_over_the_typeddict() -> None:
     # The rules are plain functions over JSON. A caller with one
-    # configuration can call them without a scope or a declaration.
+    # configuration can call them without a context or a declaration.
     from zarr_metadata.v3.codec.blosc import BLOSC_CODEC
 
     _, problems = BLOSC_CODEC.read_configuration({**BLOSC, "clevel": 10})

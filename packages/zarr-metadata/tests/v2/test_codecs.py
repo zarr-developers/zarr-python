@@ -270,7 +270,7 @@ def test_codecs_numcodecs_encodes_differently_are_different_codecs(
     [{"id": "categorize", "labels": ["a"]}, {"id": "pickle"}, {"id": "n5_wrapper", "inner": 1}],
 )
 def test_an_id_the_package_does_not_model_is_unclaimed(declaration: dict[str, Any]) -> None:
-    """A codec id that no definition in scope claims is read as `UnclaimedDeclaration`. Its parameters are kept and not checked, as for an unclaimed v3 extension."""
+    """A codec id that no definition in the context claims is read as `UnclaimedDeclaration`. Its parameters are kept and not checked, as for an unclaimed v3 extension."""
     resolved, problems = resolve(declaration, ZarrV2CodecDefinition, CONTEXT)
     assert isinstance(resolved, UnclaimedDeclaration)
     assert problems == ()

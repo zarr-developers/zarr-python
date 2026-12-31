@@ -397,7 +397,7 @@ STRUCT_FLOAT: dict[str, Any] = {
         (STRUCT_FLOAT, {"a": 1, "b": -math.inf}, {"a": 1, "b": "-Infinity"}, [("b",)]),
         # A field whose own type accepts a bare `NaN` keeps it.
         (STRUCT_LAX, {"h": math.nan, "x": math.nan}, {"h": math.nan, "x": "NaN"}, [("x",)]),
-        # Nothing is written by name for a type nothing in scope reads.
+        # Nothing is written by name for a type nothing in the context reads.
         ("acme.unread", math.nan, math.nan, []),
     ],
     ids=[
@@ -409,10 +409,10 @@ STRUCT_FLOAT: dict[str, Any] = {
         "unread",
     ],
 )
-def test_repair_writes_what_the_data_type_in_its_scope_names(
+def test_repair_writes_what_the_data_type_in_its_context_names(
     data_type: JSONValue, fill_value: object, written: object, at: list[tuple[str, ...]]
 ) -> None:
-    """The `non_finite_fill_value` repair asks the data type, read in the repair's scope, how to write each non-finite number, so an extension data type and a struct's fields take part."""
+    """The `non_finite_fill_value` repair asks the data type, read in the repair's context, how to write each non-finite number, so an extension data type and a struct's fields take part."""
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(
         ZarrV3Context(data_types=[ACME_HALF, ACME_PAIR, ACME_LAX])
     )
@@ -516,8 +516,8 @@ def test_error_repair_passes_on_what_a_named_spelling_raises() -> None:
         repair_node_metadata_v3(named, context=acme)
 
 
-def test_repair_reads_the_dtype_in_the_scope_it_is_given() -> None:
-    """Each v2 repair entry point, and each repaired reader, reads the dtype in its scope: one that reads no float dtype leaves a bare NaN for the strict read."""
+def test_repair_reads_the_dtype_in_the_context_it_is_given() -> None:
+    """Each v2 repair entry point, and each repaired reader, reads the dtype in its context: one that reads no float dtype leaves a bare NaN for the strict read."""
     no_floats = ZarrV2Context(data_types=[])
     files = {".zarray": NAN_ZARRAY}
     zmetadata = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": NAN_ZARRAY}}

@@ -1,4 +1,4 @@
-"""`CORE`, `CORE_AND_EXTENSIONS` and `CORE_V2`, the scopes' names before they ended in `_CONTEXT`, which still work with a warning."""
+"""`CORE`, `CORE_AND_EXTENSIONS` and `CORE_V2`, the contexts' names before they ended in `_CONTEXT`, which still work with a warning."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ _V2 = ("zarr_metadata.v2", "zarr_metadata.v2.definition")
 
 
 @pytest.mark.parametrize(
-    ("module", "old", "new", "scope"),
+    ("module", "old", "new", "context"),
     [
         *((module, "CORE", "CORE_CONTEXT", CORE_CONTEXT) for module in _V3),
         *(
@@ -29,12 +29,12 @@ _V2 = ("zarr_metadata.v2", "zarr_metadata.v2.definition")
         *((module, "CORE_V2", "CORE_V2_CONTEXT", CORE_V2_CONTEXT) for module in _V2),
     ],
 )
-def test_an_old_name_is_the_same_scope_with_a_deprecation_warning(
-    module: str, old: str, new: str, scope: object
+def test_an_old_name_is_the_same_context_with_a_deprecation_warning(
+    module: str, old: str, new: str, context: object
 ) -> None:
     with pytest.warns(DeprecationWarning, match=f"`{old}` is deprecated.*use `{new}`") as caught:
         found = getattr(importlib.import_module(module), old)
-    assert found is scope
+    assert found is context
     # The warning points at the code that used the old name, not at this package.
     assert caught[0].filename == __file__
 
