@@ -384,9 +384,7 @@ def _sharding_codecs(
     is given, which lets a caller nest another ``ShardingCodec`` inside.
     """
     subchunk_write_order = draw(subchunk_write_orders)
-    inner_codecs: Sequence[Codec] = (
-        draw(sharding_inner_codecs, label="sharding inner codecs") if codecs is None else codecs
-    )
+    inner_codecs: Sequence[Codec] = draw(sharding_inner_codecs) if codecs is None else codecs
     return ShardingCodec(
         subchunk_write_order=subchunk_write_order,
         codecs=inner_codecs,
@@ -424,14 +422,14 @@ def arrays(
     subchunk_write_orders: SearchStrategy[SubchunkWriteOrder] = subchunk_write_orders,
     open_mode: AccessModeLiteral = "w",
 ) -> AnyArray:
-    store = draw(stores, label="store")
-    path = draw(paths, label="array parent")
-    name = draw(array_names, label="array name")
-    attributes = draw(attrs, label="attributes")
-    zarr_format = draw(zarr_formats, label="zarr format")
+    store = draw(stores)
+    path = draw(paths)
+    name = draw(array_names)
+    attributes = draw(attrs)
+    zarr_format = draw(zarr_formats)
     if arrays is None:
         arrays = numpy_arrays(shapes=shapes)
-    nparray = draw(arrays, label="array data")
+    nparray = draw(arrays)
     dim_names: list[str | None] | None = None
     serializer: SerializerLike = "auto"
     compressors_unsearched: CompressorsLike = "auto"
@@ -452,15 +450,15 @@ def arrays(
     shard_shape = None
     dim_names = None
     if zarr_format == 3:
-        chunk_grid_meta = draw(st.none() | chunk_grids(shape=nparray.shape), label="chunk grid")
-        dim_names = draw(dimension_names(ndim=nparray.ndim), label="dimension names")
+        chunk_grid_meta = draw(st.none() | chunk_grids(shape=nparray.shape))
+        dim_names = draw(dimension_names(ndim=nparray.ndim))
         if isinstance(chunk_grid_meta, RectilinearChunkGridMetadata):
             # A rectilinear grid is passed either as the metadata object or in
             # the list form of `chunks=`, drawn from its own strategy. A 0-d
             # array has no dimension to hold an edge list.
-            if nparray.ndim > 0 and draw(st.booleans(), label="chunks as lists"):
+            if nparray.ndim > 0 and draw(st.booleans()):
                 event("rectilinear chunks= as lists")
-                chunks_param = draw(_rectilinear_chunks(shape=nparray.shape), label="chunks")
+                chunks_param = draw(_rectilinear_chunks(shape=nparray.shape))
                 chunk_grid_meta = RectilinearChunkGridMetadata(
                     chunk_shapes=tuple(
                         dim if isinstance(dim, int) else tuple(dim) for dim in chunks_param
@@ -472,21 +470,20 @@ def arrays(
         elif isinstance(chunk_grid_meta, RegularChunkGridMetadata):
             chunks_param = chunk_grid_meta.chunk_shape
         else:
-            chunks_param = draw(chunk_shapes(shape=nparray.shape), label="chunk shape")
+            chunks_param = draw(chunk_shapes(shape=nparray.shape))
 
             # Any chunk that fits the array can be sharded: shard_shapes draws a
             # whole number of chunks per axis, one inner chunk included.
             if all(s >= c >= 1 for s, c in zip(nparray.shape, chunks_param, strict=True)):
                 shard_shape = draw(
-                    st.none() | shard_shapes(shape=nparray.shape, chunk_shape=chunks_param),
-                    label="shard shape",
+                    st.none() | shard_shapes(shape=nparray.shape, chunk_shape=chunks_param)
                 )
                 event("sharded" if shard_shape is not None else "unsharded")
                 if shard_shape is not None:
                     serializer = draw(_sharding_codecs(chunk_shape=chunks_param))
                     compressors_unsearched = None
     else:
-        chunks_param = draw(chunk_shapes(shape=nparray.shape), label="chunk shape")
+        chunks_param = draw(chunk_shapes(shape=nparray.shape))
     a = root.create_array(
         array_path,
         shape=nparray.shape,
@@ -597,7 +594,7 @@ def rectilinear_dim_edges(
     if extent == 0:
         event("rectilinear edges: zero extent")
         return draw(st.lists(st.integers(min_value=1, max_value=10), min_size=1, max_size=5))
-    if draw(st.booleans(), label="uneven edges"):
+    if draw(st.booleans()):
         nchunks = draw(st.integers(min_value=1, max_value=min(extent, max_chunks)))
         # Draw distinct dividers by index into the unused positions: no
         # rejection, unlike `st.lists(..., unique=True)`.
@@ -611,7 +608,7 @@ def rectilinear_dim_edges(
     edges = [size] * (extent // size)
     if extent % size:
         edges.append(extent % size)
-    if draw(st.booleans(), label="shuffle uniform edges"):
+    if draw(st.booleans()):
         return list(draw(st.permutations(edges)))
     return edges
 
@@ -657,7 +654,7 @@ def _rectilinear_chunks(draw: st.DrawFn, *, shape: tuple[int, ...]) -> list[int 
     forced_list = draw(st.integers(min_value=0, max_value=len(shape) - 1))
     chunks: list[int | list[int]] = []
     for i, extent in enumerate(shape):
-        if i != forced_list and draw(st.booleans(), label="bare int"):
+        if i != forced_list and draw(st.booleans()):
             chunks.append(_rectilinear_step(draw, extent=extent, max_chunks=max_chunks))
         else:
             chunks.append(draw(rectilinear_dim_edges(extent=extent, max_chunks=max_chunks)))
@@ -669,7 +666,7 @@ def _rle_encode(draw: st.DrawFn, edges: list[int]) -> list[int | list[int]]:
     `[size, count]` pairs. Either the canonical form (each run as one pair,
     a run of one as a bare int) or an arbitrary grouping, which may split a
     run across pairs and use `count == 1`."""
-    canonical = draw(st.booleans(), label="canonical rle")
+    canonical = draw(st.booleans())
     if not canonical:
         event("rectilinear rle: arbitrary grouping")
     encoded: list[int | list[int]] = []
@@ -683,7 +680,7 @@ def _rle_encode(draw: st.DrawFn, edges: list[int]) -> list[int | list[int]]:
             bare = run == 1
         else:
             count = draw(st.integers(min_value=1, max_value=run))
-            bare = count == 1 and draw(st.booleans(), label="bare edge")
+            bare = count == 1 and draw(st.booleans())
         encoded.append(edges[i] if bare else [edges[i], count])
         i += count
     return encoded
@@ -698,13 +695,13 @@ def _rectilinear_chunk_shapes(
     max_chunks = _max_chunks_per_dim(len(shape))
     chunk_shapes: list[int | tuple[int, ...]] = []
     for extent in shape:
-        if draw(st.booleans(), label="bare int"):
+        if draw(st.booleans()):
             chunk_shapes.append(_rectilinear_step(draw, extent=extent, max_chunks=max_chunks))
             continue
         edges = draw(rectilinear_dim_edges(extent=extent, max_chunks=max_chunks))
-        if extent > 0 and draw(st.booleans(), label="overhang"):
+        if extent > 0 and draw(st.booleans()):
             event("rectilinear edges: overhang")
-            if draw(st.booleans(), label="trailing edge"):
+            if draw(st.booleans()):
                 edges = [*edges, draw(st.integers(min_value=1, max_value=5))]
             else:
                 edges[-1] += draw(st.integers(min_value=1, max_value=5))
@@ -733,7 +730,7 @@ def rectilinear_chunk_shape_declarations(
         dim
         if isinstance(dim, int)
         else list(dim)
-        if draw(st.booleans(), label="write edges in full")
+        if draw(st.booleans())
         else _rle_encode(draw, list(dim))
         for dim in chunk_shapes
     ]
@@ -835,25 +832,21 @@ def sharded_arrays(
     codec's ``chunk_shape``.
     """
     shape = draw(shapes)
-    chunk_shape = draw(chunk_shapes(shape=shape), label="chunk shape")
+    chunk_shape = draw(chunk_shapes(shape=shape))
     serializer = draw(_sharding_codecs(chunk_shape=chunk_shape))
-    nest = draw(st.booleans(), label="nested sharding") if nested is None else nested
+    nest = draw(st.booleans()) if nested is None else nested
     if nest:
         # Each level's shard is an integral number of the level below's chunks.
-        codec_chunk_shape = draw(
-            shard_shapes(shape=shape, chunk_shape=chunk_shape), label="inner shard shape"
-        )
+        codec_chunk_shape = draw(shard_shapes(shape=shape, chunk_shape=chunk_shape))
         serializer = draw(_sharding_codecs(chunk_shape=codec_chunk_shape, codecs=[serializer]))
     else:
         codec_chunk_shape = chunk_shape
-    shard_shape = draw(
-        shard_shapes(shape=shape, chunk_shape=codec_chunk_shape), label="shard shape"
-    )
+    shard_shape = draw(shard_shapes(shape=shape, chunk_shape=codec_chunk_shape))
     event("nested sharding" if nest else "single-level sharding")
 
-    nparray = draw(numpy_arrays(shapes=st.just(shape)), label="array data")
+    nparray = draw(numpy_arrays(shapes=st.just(shape)))
     fill_value = draw(st.one_of([st.none(), npst.from_dtype(nparray.dtype)]))
-    dim_names = draw(dimension_names(ndim=len(shape)), label="dimension names")
+    dim_names = draw(dimension_names(ndim=len(shape)))
 
     # The shard is the array's chunk grid and the drawn codec is its serializer.
     # Passing ``shards=`` instead would make ``create_array`` wrap the codec in a
@@ -1174,9 +1167,9 @@ def complex_rectilinear_arrays(
     fill_value = draw(st.one_of([st.none(), npst.from_dtype(nparray.dtype)]))
     attributes = draw(attrs)
 
-    store = draw(stores, label="store")
-    path = draw(paths, label="array parent")
-    name = draw(array_names, label="array name")
+    store = draw(stores)
+    path = draw(paths)
+    name = draw(array_names)
     array_path = _join_paths([path, name])
 
     root = zarr.open_group(store, mode="w", zarr_format=3)
