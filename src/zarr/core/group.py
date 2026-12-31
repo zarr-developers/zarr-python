@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import unicodedata
 import warnings
@@ -43,6 +44,9 @@ from zarr.core.common import (
     NodeType,
     ShapeLike,
     ZarrFormat,
+    concurrent_iter,
+    expand_short_hand_name,
+    parse_named_configuration,
     parse_shapelike,
 )
 from zarr.core.config import config
@@ -64,6 +68,7 @@ from zarr.errors import (
     GroupNotFoundError,
     MetadataValidationError,
     NodeTypeValidationError,
+    UnknownCodecError,
     ZarrUserWarning,
 )
 from zarr.storage import StoreLike, StorePath
@@ -1424,6 +1429,8 @@ class AsyncGroup:
                 )
         # TODO: consider using aioitertools.builtins.sum for this
         # return await aioitertools.builtins.sum((1 async for _ in self.members()), start=0)
+        if max_depth == 0:
+            return len([key async for key in self.keys()])
         n = 0
         async for _ in self.members(max_depth=max_depth):
             n += 1
@@ -1610,9 +1617,60 @@ class AsyncGroup:
                 out_key = key.removeprefix(prefix + "/")
             yield out_key, node
 
+    async def _member_keys(self, node_type: NodeType | None = None) -> AsyncGenerator[str, None]:
+        """List immediate children without constructing arrays or resolving their codecs."""
+        consolidated = self.metadata.consolidated_metadata
+        if consolidated is not None:
+            for key, metadata in consolidated.metadata.items():
+                consolidated_kind = "group" if isinstance(metadata, GroupMetadata) else "array"
+                if node_type is None or consolidated_kind == node_type:
+                    yield key
+            return
+
+        if not self.store.supports_listing:
+            msg = (
+                f"The store associated with this group ({type(self.store)}) "
+                "does not support listing, "
+                "specifically via the `list_dir` method. "
+                "This function requires a store that supports listing."
+            )
+            raise ValueError(msg)
+
+        zarr_format = self.metadata.zarr_format
+        skip_keys = (
+            (ZARRAY_JSON, ZGROUP_JSON, ZATTRS_JSON, ZMETADATA_V2_JSON)
+            if zarr_format == 2
+            else (ZARR_JSON,)
+        )
+        keys = [key async for key in self.store.list_dir(self.path) if key not in skip_keys]
+
+        async def read_kind(key: str) -> tuple[str, NodeType | None]:
+            return key, await _read_node_type(self.store_path / key, zarr_format)
+
+        # Yield each name as soon as its child is read, as `members()` does, so one slow
+        # child does not hold back the others.
+        tasks = concurrent_iter(
+            [(key,) for key in keys], read_kind, limit=config.get("async.concurrency")
+        )
+        try:
+            for next_done in asyncio.as_completed(tasks):
+                key, kind = await next_done
+                if kind is None:
+                    warnings.warn(
+                        f"Object at {key} is not recognized as a component of a Zarr hierarchy.",
+                        ZarrUserWarning,
+                        stacklevel=1,
+                    )
+                elif node_type is None or kind == node_type:
+                    yield key
+        finally:
+            # A caller that stops early, or a child that fails, leaves the other reads running.
+            for task in tasks:
+                task.cancel()
+
     async def keys(self) -> AsyncGenerator[str, None]:
-        """Iterate over member names."""
-        async for key, _ in self.members():
+        """Iterate over member names without opening the members."""
+        async for key in self._member_keys():
             yield key
 
     async def contains(self, member: str) -> bool:
@@ -1642,8 +1700,8 @@ class AsyncGroup:
                 yield name, value
 
     async def group_keys(self) -> AsyncGenerator[str, None]:
-        """Iterate over group names."""
-        async for key, _ in self.groups():
+        """Iterate over group names without opening the members."""
+        async for key in self._member_keys("group"):
             yield key
 
     async def group_values(self) -> AsyncGenerator[AsyncGroup, None]:
@@ -1660,8 +1718,8 @@ class AsyncGroup:
                 yield key, value
 
     async def array_keys(self) -> AsyncGenerator[str, None]:
-        """Iterate over array names."""
-        async for key, _ in self.arrays():
+        """Iterate over array names without opening the members."""
+        async for key in self._member_keys("array"):
             yield key
 
     async def array_values(
@@ -2463,7 +2521,7 @@ class Group(SyncMixin):
             yield (key, _parse_async_node(node))
 
     def keys(self) -> Generator[str]:
-        """Return an iterator over group member names.
+        """Return an iterator over member names without opening the members.
 
         Examples
         --------
@@ -2511,7 +2569,7 @@ class Group(SyncMixin):
             yield name, Group(async_group)
 
     def group_keys(self) -> Generator[str, None]:
-        """Return an iterator over group member names.
+        """Return an iterator over group names without opening the members.
 
         Examples
         --------
@@ -2521,8 +2579,7 @@ class Group(SyncMixin):
         >>> list(group.group_keys())
         ['subgroup']
         """
-        for name, _ in self.groups():
-            yield name
+        yield from self._sync_iter(self._async_group.group_keys())
 
     def group_values(self) -> Generator[Group, None]:
         """Return an iterator over group members.
@@ -2553,7 +2610,7 @@ class Group(SyncMixin):
             yield name, Array(async_array)
 
     def array_keys(self) -> Generator[str, None]:
-        """Return an iterator over group member names.
+        """Return an iterator over array names without opening the members.
 
         Examples
         --------
@@ -2564,8 +2621,7 @@ class Group(SyncMixin):
         ['subarray']
         """
 
-        for name, _ in self.arrays():
-            yield name
+        yield from self._sync_iter(self._async_group.array_keys())
 
     def array_values(self) -> Generator[AnyArray, None]:
         """Return an iterator over group members.
@@ -3698,6 +3754,80 @@ async def _iter_members_deep(
         async for name, node in subgroup_iter:
             key = f"{prefix}/{name}".lstrip("/")
             yield key, node
+
+
+async def _read_node_type(store_path: StorePath, zarr_format: ZarrFormat) -> NodeType | None:
+    """Identify the node at `store_path` without requiring its codec implementations.
+
+    Array documents are checked as `_check_array_document` describes. Returns None when
+    there is no node at `store_path`.
+    """
+    if zarr_format == 2:
+        # Match get_node's precedence when both metadata documents are present.
+        for filename, kind in ((ZARRAY_JSON, "array"), (ZGROUP_JSON, "group")):
+            buffer = await (store_path / filename).get()
+            if buffer is not None:
+                metadata = buffer_to_json_object(buffer)
+                if parse_zarr_format(metadata.get("zarr_format")) != 2:
+                    raise MetadataValidationError("Expected zarr_format 2")
+                if kind == "array":
+                    _check_array_document(metadata, 2, store_path.path)
+                return cast("NodeType", kind)
+        return None
+
+    buffer = await (store_path / ZARR_JSON).get()
+    if buffer is None:
+        return None
+    metadata = buffer_to_json_object(buffer)
+    if parse_zarr_format(metadata.get("zarr_format")) != 3:
+        raise MetadataValidationError("Expected zarr_format 3")
+    node_type = parse_node_type(metadata.get("node_type"))
+    if node_type == "array":
+        _check_array_document(metadata, 3, store_path.path)
+    return node_type
+
+
+def _check_array_document(document: dict[str, JSON], zarr_format: ZarrFormat, path: str) -> None:
+    """Raise for an array document that opening the array would reject, unless the only
+    problem is a codec whose implementation is not installed.
+
+    With an unavailable codec, a format 3 document is checked up to its codecs, which the
+    parser reads after the shape, data type, fill value and chunk layout. A format 2
+    document is checked again with its compressor and then its filters set aside.
+    """
+    if zarr_format == 2:
+        _check_v2_codec_shape(document)
+        for attempt in (document, {**document, "compressor": None}):
+            try:
+                ArrayV2Metadata.from_dict(attempt, path=path)
+            except UnknownCodecError:
+                continue
+            return
+        ArrayV2Metadata.from_dict({**document, "compressor": None, "filters": None}, path=path)
+        return
+
+    codecs = document.get("codecs")
+    if not isinstance(codecs, list):
+        raise MetadataValidationError("codecs", "a list", codecs)
+    for codec in codecs:
+        parse_named_configuration(expand_short_hand_name(codec), require_configuration=False)
+    with contextlib.suppress(UnknownCodecError):
+        ArrayV3Metadata.from_dict(document, path=path)
+
+
+def _check_v2_codec_shape(document: dict[str, JSON]) -> None:
+    """Check that a format 2 compressor and filters are codec configurations, before
+    they are set aside for being unavailable."""
+    compressor = document.get("compressor")
+    filters = document.get("filters")
+    configs = [compressor] if compressor is not None else []
+    if filters is not None:
+        if not isinstance(filters, list):
+            raise MetadataValidationError("filters", "a list or null", filters)
+        configs.extend(filters)
+    for config_ in configs:
+        if not isinstance(config_, dict) or not isinstance(config_.get("id"), str):
+            raise MetadataValidationError("codec", "an object with a string id", config_)
 
 
 async def _read_metadata_v3(store: Store, path: str) -> ArrayV3Metadata | GroupMetadata:
