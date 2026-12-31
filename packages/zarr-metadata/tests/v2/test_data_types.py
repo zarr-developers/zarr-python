@@ -272,7 +272,7 @@ def test_every_family_reads_its_typestrs(value: object, family: str, canonical: 
 
 @pytest.mark.parametrize("value", ["<e2", "<T16", "|a1"])
 def test_a_type_code_the_spec_does_not_list_is_unclaimed(value: str) -> None:
-    """A typestr whose type code is not listed in the v2 spec is filed under its own name, which no definition in scope claims. It is read as `UnclaimedDeclaration` with no problem, and written back unchanged."""
+    """A typestr whose type code is not listed in the v2 spec is filed under its own name, which no definition in the context claims. It is read as `UnclaimedDeclaration` with no problem, and written back unchanged."""
     resolved, problems = resolve(value, ZarrV2DataTypeDefinition, CONTEXT)
     assert isinstance(resolved, UnclaimedDeclaration)
     assert problems == ()

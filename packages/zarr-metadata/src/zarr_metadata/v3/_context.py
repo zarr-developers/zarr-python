@@ -154,7 +154,7 @@ class ZarrV3Context:
         If a slot is unknown, if a slot is given a value that is not a definition of the
         kind it holds, or if a slot given as a mapping has a key that is not the name of
         its definition.
-    ScopeConflictError
+    ContextConflictError
         If two different definitions are given under one name in a slot.
     """
 
@@ -303,7 +303,7 @@ class ZarrV3Context:
         ------
         TypeError
             Under the conditions the class documents for its constructor.
-        ScopeConflictError
+        ContextConflictError
             If two different definitions are given under one name in a slot.
         """
         return self._of(updated(self._tables, self.kinds, {} if update is None else update, 3))
@@ -330,7 +330,7 @@ class ZarrV3Context:
         ------
         TypeError
             If one of `others` is not a `ZarrV3Context`.
-        ScopeConflictError
+        ContextConflictError
             If two of the contexts file different definitions under one name in a slot.
         """
         refuse_others(others, ZarrV3Context)
@@ -346,8 +346,8 @@ class ZarrV3Context:
         return f"ZarrV3Context(<{count} definitions>)"
 
     def __reduce__(self) -> tuple[object, tuple[dict[str, tuple[Definition[Any], ...]]]]:
-        # A scope is defined by the definitions in its slots, so pickle it as
-        # them. This lets a scope go to another process along with the
+        # A context is defined by the definitions in its slots, so pickle it as
+        # them. This lets a context go to another process along with the
         # documents it will read there.
         return (type(self)._restored, (slot_contents(self._tables, self.kinds),))
 
@@ -355,7 +355,7 @@ class ZarrV3Context:
         return self
 
     def __deepcopy__(self, memo: dict[int, object]) -> ZarrV3Context:
-        # A scope is immutable, so a copy can be the same object.
+        # A context is immutable, so a copy can be the same object.
         return self
 
     def __eq__(self, other: object) -> bool:

@@ -310,7 +310,7 @@ class WideBits(TypedDict, closed=True):
 
 
 def test_a_problem_with_what_a_name_carries_is_the_declaration_s() -> None:
-    # `r24` carries `{"bits": 24}`, which this scope's raw-bits definition
+    # `r24` carries `{"bits": 24}`, which this context's raw-bits definition
     # refuses. The problem is located at the declaration, because the name is what
     # the document wrote there. The bound on `bits` is not a bound on the
     # name, so the problem's `ctx` is empty, and its message names the

@@ -210,7 +210,7 @@ def test_attributes_holding_non_finite_numbers_round_trip_through_the_store(
     [
         ("extension", {"must_understand": False, "x": math.nan}),
         # Only a v3 group holds node documents inline. In an array, a member
-        # with that name is an extra field that nothing in scope claims.
+        # with that name is an extra field that nothing in the context claims.
         (
             "consolidated_metadata",
             {"must_understand": False, "metadata": {"a": {"attributes": {"x": math.nan}}}},
@@ -221,7 +221,7 @@ def test_attributes_holding_non_finite_numbers_round_trip_through_the_store(
 def test_an_unclaimed_member_holding_non_finite_numbers_round_trips_through_the_store(
     key: str, member: dict[str, object]
 ) -> None:
-    """Nothing reads a member that no definition in scope claims, so like attributes it may hold `NaN` and the infinities: the model reads it, and writes it back as bare tokens."""
+    """Nothing reads a member that no definition in the context claims, so like attributes it may hold `NaN` and the infinities: the model reads it, and writes it back as bare tokens."""
     model = ZarrV3ArrayMetadata.from_key_value(_stored("zarr.json", {**_ARRAY, key: member}))
     written = model.to_key_value()
     assert b"NaN" in written["zarr.json"]

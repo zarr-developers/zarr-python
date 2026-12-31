@@ -1,4 +1,4 @@
-"""Tests for building consolidated metadata from node models. A model is accepted when it reads the same in the scope of the consolidated metadata, or gains information there. It is refused when it conflicts or would lose information. A group takes the result through `replace`, and writes its document."""
+"""Tests for building consolidated metadata from node models. A model is accepted when it reads the same in the consolidated metadata's context, or gains information there. It is refused when it conflicts or would lose information. A group takes the result through `replace`, and writes its document."""
 
 from __future__ import annotations
 
@@ -78,15 +78,15 @@ def _group_document(**entries: object) -> dict[str, Any]:
             True,
         ),
     ],
-    ids=["same-scope", "unused-definitions", "gain", "listed-group-and-its-child"],
+    ids=["same-context", "unused-definitions", "gain", "listed-group-and-its-child"],
 )
-def test_a_model_is_accepted_as_a_consolidated_entry_when_it_refines_into_the_scope(
+def test_a_model_is_accepted_as_a_consolidated_entry_when_it_refines_into_the_context(
     context: ZarrV3Context,
     child: ZarrV3ArrayMetadata | ZarrV3GroupMetadata,
     beside: dict[str, Any],
     gained: bool,
 ) -> None:
-    """A node model can be given wherever consolidated metadata lists a document. The model is accepted in two cases. If the scope of the consolidated metadata reads every claim of the model identically, the model's reading is kept and not read again. If that scope claims something that the model's scope left unclaimed, the model's document is read again in that scope. In both cases the consolidated metadata holds the model in its own scope, equals the one built from the documents, and a group it is given to writes plain JSON. A group model's declarations are its extra fields: read in a scope that claims nothing, its `consolidated_metadata` is unclaimed, and the scope of the consolidated metadata gains it. A listed group's own listing is listed flat next to it, as the convention asks."""
+    """A node model can be given wherever consolidated metadata lists a document. The model is accepted in two cases. If the context of the consolidated metadata reads every claim of the model identically, the model's reading is kept and not read again. If that context claims something that the model's context left unclaimed, the model's document is read again in that context. In both cases the consolidated metadata holds the model in its own context, equals the one built from the documents, and a group it is given to writes plain JSON. A group model's declarations are its extra fields: read in a context that claims nothing, its `consolidated_metadata` is unclaimed, and the context of the consolidated metadata gains it. A listed group's own listing is listed flat next to it, as the convention asks."""
     held = _consolidated(context, a=child, **beside)
     node = held.metadata["a"]
     assert node.context is held.context
@@ -124,8 +124,8 @@ def test_documents_as_written_and_pickle() -> None:
     assert pickle.loads(pickle.dumps(group)) == group
 
 
-def test_error_a_model_that_conflicts_with_the_scope_is_refused_at_its_path() -> None:
-    """A model read with a private `bytes`, given to consolidated metadata whose scope reads the core `bytes`, is a conflict. The problem is at the entry's path, names the kind and the name, and tells the two definitions apart. The model is not silently read again."""
+def test_error_a_model_that_conflicts_with_the_context_is_refused_at_its_path() -> None:
+    """A model read with a private `bytes`, given to consolidated metadata whose context reads the core `bytes`, is a conflict. The problem is at the entry's path, names the kind and the name, and tells the two definitions apart. The model is not silently read again."""
     child = ZarrV3ArrayMetadata(ARRAY, context=PRIVATE)
     with pytest.raises(MetadataValidationError) as raised:
         _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=child)
@@ -140,7 +140,7 @@ def test_error_a_model_that_conflicts_with_the_scope_is_refused_at_its_path() ->
 
 
 def test_error_a_model_that_would_lose_a_meaning_is_refused_at_its_path() -> None:
-    """A model read in a scope that claims `zstd`, given to consolidated metadata whose scope leaves `zstd` unclaimed, would lose information. It is refused, the same way a conflict is."""
+    """A model read in a context that claims `zstd`, given to consolidated metadata whose context leaves `zstd` unclaimed, would lose information. It is refused, the same way a conflict is."""
     child = ZarrV3ArrayMetadata(WITH_ZSTD, context=CORE_AND_EXTENSIONS_CONTEXT)
     with pytest.raises(MetadataValidationError) as raised:
         _consolidated(CORE_CONTEXT, a=child)
@@ -150,7 +150,7 @@ def test_error_a_model_that_would_lose_a_meaning_is_refused_at_its_path() -> Non
 
 
 def test_error_a_gain_that_surfaces_a_problem_is_reported_at_the_problem() -> None:
-    """A model whose scope left `zstd` unclaimed, given to consolidated metadata whose scope claims it, is read again in that scope. A level that the `zstd` definition refuses is reported as a problem at its location."""
+    """A model whose context left `zstd` unclaimed, given to consolidated metadata whose context claims it, is read again in that context. A level that the `zstd` definition refuses is reported as a problem at its location."""
     child = ZarrV3ArrayMetadata(WITH_LOOSE_ZSTD, context=CORE_CONTEXT)
     with pytest.raises(MetadataValidationError) as raised:
         _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=child)
@@ -170,15 +170,15 @@ def test_the_reader_sees_models_as_the_constructor_does() -> None:
 
 
 def test_error_the_reader_reports_a_conflicting_model_as_the_constructor_does() -> None:
-    """Given a member that lists a model which conflicts with the scope, `read_consolidated_metadata_v3` reports the conflict at the entry's path, as the constructor refuses it."""
+    """Given a member that lists a model which conflicts with the context, `read_consolidated_metadata_v3` reports the conflict at the entry's path, as the constructor refuses it."""
     member = {**INLINE, "metadata": {"a": ZarrV3ArrayMetadata(ARRAY, context=PRIVATE)}}
     reading = read_consolidated_metadata_v3(member)
     assert [problem.loc for problem in reading.problems] == [("metadata", "a", "codecs", 0)]
     assert reading.metadata is None
 
 
-def test_a_group_writes_the_consolidated_metadata_it_is_given_in_its_own_scope() -> None:
-    """A `ZarrV3ConsolidatedMetadata` given to `replace` is written as its document. It does not bring its own scope into the group: the group's `context` stays its own, and reading the written member in that scope gives the models in it."""
+def test_a_group_writes_the_consolidated_metadata_it_is_given_in_its_own_context() -> None:
+    """A `ZarrV3ConsolidatedMetadata` given to `replace` is written as its document. It does not bring its own context into the group: the group's `context` stays its own, and reading the written member in that context gives the models in it."""
     held = _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=ZarrV3ArrayMetadata(ARRAY))
     group = ZarrV3GroupMetadata.create_default(context=CORE_CONTEXT, attributes={"t": 1})
     updated = group.replace(consolidated_metadata=held)
@@ -190,8 +190,8 @@ def test_a_group_writes_the_consolidated_metadata_it_is_given_in_its_own_scope()
     assert again == held
 
 
-def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_scope() -> None:
-    """A `ZarrV3ConsolidatedMetadata` read in another scope is read again in the group's scope before the group writes it, as a listing of node models is. A model read with a private `bytes` conflicts with the core `bytes` the group reads, so `replace` and `create_default` refuse it at the child's path."""
+def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_context() -> None:
+    """A `ZarrV3ConsolidatedMetadata` read in another context is read again in the group's context before the group writes it, as a listing of node models is. A model read with a private `bytes` conflicts with the core `bytes` the group reads, so `replace` and `create_default` refuse it at the child's path."""
     held = _consolidated(PRIVATE, a=ZarrV3ArrayMetadata(ARRAY, context=PRIVATE))
     group = ZarrV3GroupMetadata.create_default(context=CORE_AND_EXTENSIONS_CONTEXT)
     for write in (
@@ -211,7 +211,7 @@ def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_sco
 
 
 def test_error_a_group_refuses_consolidated_metadata_that_would_lose_a_meaning() -> None:
-    """A listing read in a scope that claims `zstd`, given to a group whose scope leaves `zstd` unclaimed, would lose information when the group's scope reads it, so the group refuses it at the child's path."""
+    """A listing read in a context that claims `zstd`, given to a group whose context leaves `zstd` unclaimed, would lose information when the group's context reads it, so the group refuses it at the child's path."""
     held = _consolidated(CORE_AND_EXTENSIONS_CONTEXT, a=ZarrV3ArrayMetadata(WITH_ZSTD))
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV3GroupMetadata.create_default(context=CORE_CONTEXT).replace(consolidated_metadata=held)
@@ -228,17 +228,17 @@ def test_error_a_group_refuses_consolidated_metadata_that_would_lose_a_meaning()
     ],
     ids=["unclaimed", "claimed"],
 )
-def test_a_listed_group_s_listing_is_read_only_where_the_scope_claims_it(
+def test_a_listed_group_s_listing_is_read_only_where_the_context_claims_it(
     context: ZarrV3Context, found: list[tuple[str | int, ...]]
 ) -> None:
-    """A listed group's own `consolidated_metadata` is a listing only in a scope that claims the member. In a scope that leaves it unclaimed, the listed group keeps it as written, so the reader does not read it either, whatever it holds."""
+    """A listed group's own `consolidated_metadata` is a listing only in a context that claims the member. In a context that leaves it unclaimed, the listed group keeps it as written, so the reader does not read it either, whatever it holds."""
     group = {"zarr_format": 3, "node_type": "group", "consolidated_metadata": {"garbage": 1}}
     reading = read_consolidated_metadata_v3({**INLINE, "metadata": {"g": group}}, context=context)
     assert [problem.loc for problem in reading.problems if problem.kind == "unknown_key"] == found
 
 
-def test_a_group_reads_its_listing_in_its_own_scope() -> None:
-    """`consolidated()` reads the documents a group's `consolidated_metadata` lists in the group's own scope, so a child reads as the group's reader would read it, and returns None for a group that lists none."""
+def test_a_group_reads_its_listing_in_its_own_context() -> None:
+    """`consolidated()` reads the documents a group's `consolidated_metadata` lists in the group's own context, so a child reads as the group's reader would read it, and returns None for a group that lists none."""
     group = ZarrV3GroupMetadata(_group_document(a=WITH_ZSTD), context=CORE_CONTEXT)
     listing = group.consolidated()
     assert listing is not None
@@ -260,7 +260,7 @@ def test_error_a_group_s_listing_with_a_problem_is_located_in_the_group() -> Non
 
 @pytest.mark.parametrize("listing", [5, None], ids=["a-number", "null"])
 def test_error_a_group_s_listing_that_is_not_an_object(listing: object) -> None:
-    """In a scope that leaves `consolidated_metadata` unclaimed, a group holding one that is not an object, a number or null, opens. The group still writes a listing, so `consolidated()` refuses it with an `invalid_type` problem located at the member, rather than answering that the group lists none."""
+    """In a context that leaves `consolidated_metadata` unclaimed, a group holding one that is not an object, a number or null, opens. The group still writes a listing, so `consolidated()` refuses it with an `invalid_type` problem located at the member, rather than answering that the group lists none."""
     group = ZarrV3GroupMetadata(
         {"zarr_format": 3, "node_type": "group", "consolidated_metadata": listing},
         context=ZarrV3Context(),
@@ -272,8 +272,8 @@ def test_error_a_group_s_listing_that_is_not_an_object(listing: object) -> None:
     ]
 
 
-def test_children_of_different_scopes_consolidate_in_their_union() -> None:
-    """Children read in different scopes are consolidated in the union of their scopes. Each child refines into that scope, and the consolidated metadata reads in it."""
+def test_children_of_different_contexts_consolidate_in_their_union() -> None:
+    """Children read in different contexts are consolidated in the union of their contexts. Each child refines into that context, and the consolidated metadata reads in it."""
     a = ZarrV3ArrayMetadata(ARRAY, context=CORE_CONTEXT)
     b = ZarrV3ArrayMetadata(WITH_ZSTD, context=CORE_AND_EXTENSIONS_CONTEXT)
     context = a.context.union(b.context)

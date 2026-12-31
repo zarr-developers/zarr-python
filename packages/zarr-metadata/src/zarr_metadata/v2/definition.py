@@ -33,9 +33,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from zarr_metadata._renamed import renamed_scope
+from zarr_metadata._renamed import renamed_context
 from zarr_metadata.v2._context import ZarrV2Context, ZarrV2ContextSlots, ZarrV2Kind
-from zarr_metadata.v2._core import CORE_V2_CONTEXT, RENAMED_SCOPES_V2
+from zarr_metadata.v2._core import CORE_V2_CONTEXT, RENAMED_CONTEXTS_V2
 from zarr_metadata.v2._declaration_json import ZarrV2CodecDeclaration, ZarrV2DataTypeDeclaration
 from zarr_metadata.v2._definition import ZarrV2CodecDefinition, ZarrV2DataTypeDefinition
 
@@ -53,7 +53,7 @@ __all__ = [
 
 if not TYPE_CHECKING:
     # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a scope.
+    # name of this module as a context.
     def __getattr__(name: str) -> object:
         """Return `CORE_V2_CONTEXT` for the deprecated name `CORE_V2`.
 
@@ -64,4 +64,4 @@ if not TYPE_CHECKING:
         AttributeError
             If `name` is not a deprecated name.
         """
-        return renamed_scope(__name__, name, RENAMED_SCOPES_V2)
+        return renamed_context(__name__, name, RENAMED_CONTEXTS_V2)

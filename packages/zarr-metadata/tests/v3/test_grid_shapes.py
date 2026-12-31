@@ -3,7 +3,7 @@
 Each grid's definition declares two things: what the spec disallows for
 a grid with its configuration over an array of a given shape, and, for a
 shape the grid fits, the lengths its chunks take along each axis.
-`chunk_grid_lengths` reports both for a grid declaration that a scope read. The
+`chunk_grid_lengths` reports both for a grid declaration that a context read. The
 v3 array validators check a document's `chunk_grid` against its `shape`.
 """
 
@@ -68,7 +68,7 @@ def _problems(grid: JSONValue, shape: tuple[int, ...]) -> list[tuple[tuple[str |
         # list still lists at least one.
         (_rectilinear(4, [3]), (0, 0), ({4}, {3})),
         (_rectilinear(2, [3, 3]), (7, 6), ({2}, {3})),
-        # A grid that nothing in scope claims, or one that is not read, is
+        # A grid that nothing in the context claims, or one that is not read, is
         # not checked, and its lengths are unknown along each axis.
         ({"name": "acme.grid", "configuration": {"x": 1}}, (3, 2), (None, None)),
         (_regular(-1), (3,), (None,)),

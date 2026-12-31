@@ -80,8 +80,8 @@ from zarr_metadata.testing._document import (
 from zarr_metadata.testing._draw import (
     any_spelling,
     briefly,
+    context_with,
     pipelines_for,
-    scope_with,
     strategy_for,
 )
 from zarr_metadata.testing._strategy import (
@@ -473,7 +473,7 @@ def _checked(
     *,
     definition: Definition[Any],
     kind: type[Definition[Any]],
-    scope: ZarrV3Context,
+    context: ZarrV3Context,
     spellings: Spellings,
 ) -> ZarrV3DeclarationJSON:
     """Return `declaration`, canonicalized when `spellings` is `"canonical"`.
@@ -481,9 +481,9 @@ def _checked(
     Raises
     ------
     ValueError
-        If reading `declaration` as `kind` in `scope` finds a problem.
+        If reading `declaration` as `kind` in `context` finds a problem.
     """
-    canonical, problems = canonicalize(declaration, kind, scope)
+    canonical, problems = canonicalize(declaration, kind, context)
     if len(problems) != 0:
         msg = f"{declaration!r}, drawn for {definition.name!r}, which is refused: {problems!r}"
         raise ValueError(msg)
@@ -573,7 +573,7 @@ def declarations(
         _checked,
         definition=definition,
         kind=as_kind(kind_of(definition)),
-        scope=scope_with(definition, strategies),
+        context=context_with(definition, strategies),
         spellings=spellings,
     )
     return any_spelling(definition, drawn).map(checked)

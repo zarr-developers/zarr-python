@@ -1,7 +1,7 @@
 """How a data type's values are stored: in single bytes, in several bytes each, or each in as many bytes as it needs.
 
 Each data type's definition declares its storage. `storage_of` returns
-the storage of a data type declaration that a scope read. The `bytes` codec
+the storage of a data type declaration that a context read. The `bytes` codec
 asks for the storage of the data type it receives, and a struct asks for
 the storage of each of its fields. A definition also declares the
 array -> bytes codec that encodes its values in a document built without
@@ -72,7 +72,7 @@ DATETIME: JSONValue = {
         (_struct("int8", "r16"), None),
         (_struct("float32", "r16"), "multi_byte"),
         (_struct("int8", "acme.decimal"), None),
-        # A data type that nothing in scope claims, or one that is not read.
+        # A data type that nothing in the context claims, or one that is not read.
         ("acme.decimal", None),
         ({"name": "numpy.datetime64", "configuration": {"unit": "s", "scale_factor": 0}}, None),
     ],

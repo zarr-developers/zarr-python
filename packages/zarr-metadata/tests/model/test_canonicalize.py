@@ -100,10 +100,10 @@ _V3_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
         ],
     )
 )
-"""The scope the v3 documents here are read in. It is not the default scope: it also claims an extra field `note` and a storage transformer `acme.st`, each with a `canonical`."""
+"""The context the v3 documents here are read in. It is not the default context: it also claims an extra field `note` and a storage transformer `acme.st`, each with a `canonical`."""
 
 _V2_CONTEXT = CORE_V2_CONTEXT.union(ZarrV2Context())
-"""The scope the v2 documents here are read in: the default scope as another object, which tells whether a model kept the scope it was read in."""
+"""The context the v2 documents here are read in: the default context as another object, which tells whether a model kept the context it was read in."""
 
 _LITTLE: dict[str, Any] = {"name": "bytes", "configuration": {"endian": "little"}}
 _BIG: dict[str, Any] = {"name": "bytes", "configuration": {"endian": "big"}}
@@ -179,7 +179,7 @@ _V3_UNCLAIMED: dict[str, Any] = {
     "codecs": [{"name": "acme.codec", "configuration": {"level": 1}}, _LITTLE],
     "attributes": {"b": [1.0, {}], "a": None},
 }
-"""A v3 array document that holds names nothing in scope claims. Their configurations are kept as written, since only their own definitions could simplify them, and so is the `endian` of the `bytes` codec, which receives values nothing is known of."""
+"""A v3 array document that holds names nothing in the context claims. Their configurations are kept as written, since only their own definitions could simplify them, and so is the `endian` of the `bytes` codec, which receives values nothing is known of."""
 
 _V3_UNCLAIMED_ENVELOPES: dict[str, Any] = {
     **_V3_ARRAY,
@@ -192,7 +192,7 @@ _V3_UNCLAIMED_ENVELOPES: dict[str, Any] = {
         _LITTLE,
     ],
 }
-"""A v3 array document that holds names nothing in scope claims, each in an envelope that has a shorter form."""
+"""A v3 array document that holds names nothing in the context claims, each in an envelope that has a shorter form."""
 
 _V3_UNCLAIMED_SHORTEST: dict[str, Any] = {
     **_V3_ARRAY,
@@ -414,12 +414,12 @@ def _v2_array_entry(document: dict[str, Any]) -> dict[str, Any]:
 def test_a_model_canonicalizes_to_the_simplest_spelling_of_its_document(
     model: type[Model], document: dict[str, Any], canonical: dict[str, Any]
 ) -> None:
-    """`canonicalize` returns an equal model of the same class, in the same scope, whose document is in its simplest equivalent spelling, with the members that remain in the order they were written. A document already in that spelling is returned as it is."""
+    """`canonicalize` returns an equal model of the same class, in the same context, whose document is in its simplest equivalent spelling, with the members that remain in the order they were written. A document already in that spelling is returned as it is."""
     read = _read(model, document)
     result = read.canonicalize()
     assert json.dumps(result.to_json()) == json.dumps(canonical)
     assert type(result) is type(read)
-    # Neither scope here is the default one, so a model that lost its scope would show.
+    # Neither context here is the default one, so a model that lost its context would show.
     assert result.context is (_V2_CONTEXT if _is_v2(model) else _V3_CONTEXT)
     assert result == read
     assert hash(result) == hash(read)
@@ -531,7 +531,7 @@ def _stored(model: Model) -> object:
 def _assert_canonicalizes(
     model: ZarrV3ArrayMetadata | ZarrV3GroupMetadata | ZarrV3ConsolidatedMetadata,
 ) -> None:
-    """`model` equals its canonical model, which is in the same scope, has nothing left to simplify and reads as the same model from the JSON text a store holds. The document of `model` with the members of every object in the reverse order gives the same canonical document."""
+    """`model` equals its canonical model, which is in the same context, has nothing left to simplify and reads as the same model from the JSON text a store holds. The document of `model` with the members of every object in the reverse order gives the same canonical document."""
     canonical = model.canonicalize()
     assert canonical == model
     assert canonical.context is model.context

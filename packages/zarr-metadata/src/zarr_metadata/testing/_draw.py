@@ -76,8 +76,8 @@ class _Brief(Mapping["Definition[Any]", "DefinitionStrategy"]):
     30,000 characters. The full repr of every definition's strategy is longer than
     that. The warning fails a test suite that turns warnings into errors.
 
-    The context is the `scope` attribute. It is built once, not for every declaration
-    read.
+    The `context` attribute is the context that drawn declarations are read in. It is
+    built once, not for every declaration read.
 
     Parameters
     ----------
@@ -85,11 +85,11 @@ class _Brief(Mapping["Definition[Any]", "DefinitionStrategy"]):
         The strategies to wrap.
     """
 
-    __slots__ = ("_strategies", "scope")
+    __slots__ = ("_strategies", "context")
 
     def __init__(self, strategies: Strategies) -> None:
         self._strategies = strategies
-        self.scope = _scope(strategies)
+        self.context = _context(strategies)
 
     def __getitem__(self, definition: Definition[Any]) -> DefinitionStrategy:
         return self._strategies[definition]
@@ -122,7 +122,7 @@ def _slot_of(definition: Definition[Any]) -> str:
     raise TypeError(msg)
 
 
-def _scope(definitions: Iterable[Definition[Any]]) -> ZarrV3Context:
+def _context(definitions: Iterable[Definition[Any]]) -> ZarrV3Context:
     """Return the context that claims `definitions` and nothing else.
 
     Each definition is in the slot of its kind. Of two definitions with one name, the
@@ -190,7 +190,7 @@ def strategy_for(definition: Definition[Any], strategies: Strategies) -> Definit
     return found
 
 
-def scope_of(strategies: Strategies) -> ZarrV3Context:
+def context_of(strategies: Strategies) -> ZarrV3Context:
     """Return the context a drawn declaration is read in.
 
     Parameters
@@ -203,10 +203,10 @@ def scope_of(strategies: Strategies) -> ZarrV3Context:
     ZarrV3Context
         A context of every definition the strategies draw for.
     """
-    return briefly(strategies).scope
+    return briefly(strategies).context
 
 
-def scope_with(definition: Definition[Any], strategies: Strategies) -> ZarrV3Context:
+def context_with(definition: Definition[Any], strategies: Strategies) -> ZarrV3Context:
     """Return the context a declaration of `definition` is read in.
 
     Parameters
@@ -227,7 +227,7 @@ def scope_with(definition: Definition[Any], strategies: Strategies) -> ZarrV3Con
     TypeError
         If no slot of a `ZarrV3Context` holds `definition`, such as a v2 codec.
     """
-    return _scope((*strategies, definition))
+    return _context((*strategies, definition))
 
 
 def read(declaration: object, kind: type[D], strategies: Strategies) -> ResolvedDeclaration[D]:
@@ -257,7 +257,7 @@ def read(declaration: object, kind: type[D], strategies: Strategies) -> Resolved
     ValueError
         If reading the declaration finds a problem.
     """
-    resolved, problems = resolve(declaration, kind, scope_of(strategies))
+    resolved, problems = resolve(declaration, kind, context_of(strategies))
     if len(problems) != 0:
         msg = f"{declaration!r}, read in the strategies' context, is refused: {problems!r}"
         raise ValueError(msg)
@@ -337,7 +337,7 @@ def data_type_names(strategies: Strategies) -> list[str]:
     list of str
         The names, sorted.
     """
-    return sorted(scope_of(strategies).data_types)
+    return sorted(context_of(strategies).data_types)
 
 
 @st.composite
@@ -360,7 +360,7 @@ def data_type_declarations(
     ZarrV3MandatoryDeclarationJSON
         The drawn declaration, in any spelling the spec allows.
     """
-    definition = scope_of(strategies).data_types[draw(st.sampled_from(among))]
+    definition = context_of(strategies).data_types[draw(st.sampled_from(among))]
     found = cast("DataTypeStrategy", strategy_for(definition, strategies))
     return draw(any_spelling(definition, found.configurations(strategies)))
 
@@ -412,7 +412,7 @@ def _taking(
     such a codec takes depends on what its pipelines do.
     """
     taking: list[tuple[K, Configurations]] = []
-    for definition in sorted(scope_of(strategies).codecs.values(), key=lambda d: d.name):
+    for definition in sorted(context_of(strategies).codecs.values(), key=lambda d: d.name):
         if not isinstance(definition, kind) or definition.size not in sizes:
             continue
         if not holding and _holds_pipelines(definition):
@@ -511,12 +511,12 @@ __all__ = [
     "EVERY_SIZE",
     "any_spelling",
     "briefly",
+    "context_of",
+    "context_with",
     "data_type_declarations",
     "data_type_names",
     "fill_values_of",
     "pipelines_for",
     "read",
-    "scope_of",
-    "scope_with",
     "strategy_for",
 ]

@@ -3060,7 +3060,7 @@ def resolve(
         If `context` is not a context, `kind` is not a kind, or `context` is of another
         Zarr format than `kind`.
     """
-    if not _is_scope(context):
+    if not _implements_context(context):
         msg = f"a declaration is read in a context, such as CORE_AND_EXTENSIONS_CONTEXT, got {described(context)}"
         raise TypeError(msg)
     asked = as_kind(kind)
@@ -3081,16 +3081,16 @@ def _check_format(kind: type[Definition[Any]], context: Context) -> None:
     TypeError
         If the formats differ.
     """
-    scope_format = context.zarr_format
-    if scope_format != format_of(kind):
+    context_format = context.zarr_format
+    if context_format != format_of(kind):
         msg = (
             f"a {kind.label} is a declaration of a Zarr v{format_of(kind)} document, read in a context "
-            f"of that format, got a v{scope_format} context"
+            f"of that format, got a v{context_format} context"
         )
         raise TypeError(msg)
 
 
-def _is_scope(value: object) -> bool:
+def _implements_context(value: object) -> bool:
     """Return whether `value` has what `resolve` needs of a `Context`.
 
     That is a `zarr_format` of 2 or 3 and a callable `claimant`. A class does not have
@@ -3271,7 +3271,7 @@ def _read(
         ), missing
     typed, found, nested = _given(definition.configuration, given, at)
     # Read the nested declarations first, each one stack frame deeper, so the
-    # rules see them as the scope read them. Each is put back as a document
+    # rules see them as the context read them. Each is put back as a document
     # writes it, so the configuration shows what was read, however each was
     # spelled. Their problems are reported after the problems from the
     # rules.
