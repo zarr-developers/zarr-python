@@ -63,6 +63,7 @@ def test_config_defaults_set() -> None:
                     "allow_unsafe_pickle_decode": False,
                 },
                 "async": {"concurrency": 10, "timeout": None},
+                "local_store": {"temp_dir": None},
                 "threading": {"max_workers": None},
                 "json_indent": 2,
                 "codec_pipeline": {
@@ -137,7 +138,12 @@ def test_array_config_init_defaults_match_global_config() -> None:
 
 @pytest.mark.parametrize(
     ("key", "old_val", "new_val"),
-    [("array.order", "C", "F"), ("async.concurrency", 10, 128), ("json_indent", 2, 0)],
+    [
+        ("array.order", "C", "F"),
+        ("async.concurrency", 10, 128),
+        ("local_store.temp_dir", None, "/tmp/zarr-staging"),
+        ("json_indent", 2, 0),
+    ],
 )
 def test_config_defaults_can_be_overridden(key: str, old_val: Any, new_val: Any) -> None:
     assert config.get(key) == old_val

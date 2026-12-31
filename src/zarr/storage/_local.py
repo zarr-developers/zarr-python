@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import io
 import os
 import shutil
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal, Self
+from typing import TYPE_CHECKING, BinaryIO, Literal, Self, cast
 
 from zarr.abc.store import (
     ByteRequest,
@@ -21,6 +23,7 @@ from zarr.abc.store import (
 from zarr.core.buffer import Buffer
 from zarr.core.buffer.core import default_buffer_prototype
 from zarr.core.common import AccessModeLiteral, concurrent_map
+from zarr.core.config import config
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterable, Iterator
@@ -105,30 +108,84 @@ def _move_with_retry(tmp_path: Path, path: Path, move: Callable[[Path, Path], ob
     move(tmp_path, path)
 
 
+# Windows reports ERROR_NOT_SAME_DEVICE (17) instead of POSIX EXDEV when a
+# rename crosses volume boundaries.
+_ERROR_NOT_SAME_DEVICE = 17
+
+
+def _is_cross_device_error(error: OSError) -> bool:
+    """Return whether `error` indicates a cross-filesystem move failure."""
+    return error.errno == errno.EXDEV or getattr(error, "winerror", None) == _ERROR_NOT_SAME_DEVICE
+
+
+def _cross_device_copy(src: Path, dst: Path, *, exclusive: bool) -> None:
+    """Copy `src` to `dst` after a cross-device move failure.
+
+    Preserves exclusive-creation semantics via ``O_CREAT | O_EXCL`` so an
+    existing destination is never overwritten when `exclusive=True`.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_EXCL if exclusive else os.O_TRUNC)
+    if hasattr(os, "O_BINARY"):  # pragma: no cover
+        flags |= os.O_BINARY
+    fd = os.open(dst, flags, 0o666)
+    with os.fdopen(fd, "wb") as dst_file, src.open("rb") as src_file:
+        shutil.copyfileobj(src_file, dst_file)
+    src.unlink(missing_ok=True)
+
+
+def _resolve_temp_dir(temp_dir: Path | str | None) -> Path:
+    """Resolve and validate the directory used for temporary staging files."""
+    if temp_dir is None:
+        return Path(tempfile.gettempdir())
+    if isinstance(temp_dir, str):
+        resolved = Path(temp_dir)
+    elif isinstance(temp_dir, Path):
+        resolved = temp_dir
+    else:
+        raise TypeError(
+            f"'temp_dir' must be a string, Path instance, or None. "
+            f"Got an instance of {type(temp_dir)} instead."
+        )
+    resolved.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
 @contextlib.contextmanager
 def _atomic_write(
     path: Path,
     mode: Literal["r+b", "wb"],
     exclusive: bool = False,
+    *,
+    temp_dir: Path | str | None = None,
 ) -> Iterator[BinaryIO]:
-    tmp_path = path.with_suffix(f".{uuid.uuid4().hex}.partial")
+    staging_dir = _resolve_temp_dir(temp_dir)
+    tmp_path = staging_dir / f"{path.name}.{uuid.uuid4().hex}.partial"
     try:
         with tmp_path.open(mode) as f:
             yield f
-        if exclusive:
-            _move_with_retry(tmp_path, path, _safe_move)
-        else:
-            _move_with_retry(tmp_path, path, Path.replace)
+        move = _safe_move if exclusive else Path.replace
+        try:
+            _move_with_retry(tmp_path, path, move)
+        except OSError as exc:
+            if not _is_cross_device_error(exc):
+                raise
+            _cross_device_copy(tmp_path, path, exclusive=exclusive)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
 
 
-def _put(path: Path, value: Buffer, exclusive: bool = False) -> int:
+def _put(
+    path: Path,
+    value: Buffer,
+    exclusive: bool = False,
+    *,
+    temp_dir: Path | str | None = None,
+) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     # write takes any object supporting the buffer protocol
     view = value.as_buffer_like()
-    with _atomic_write(path, "wb", exclusive=exclusive) as f:
+    with _atomic_write(path, "wb", exclusive=exclusive, temp_dir=temp_dir) as f:
         return f.write(view)
 
 
@@ -202,6 +259,11 @@ class LocalStore(Store):
         Directory to use as root of store.
     read_only : bool
         Whether the store is read-only
+    temp_dir : str or Path, optional
+        Directory used to stage temporary ``.partial`` files before moving them
+        into place. When ``None`` (the default), the runtime config option
+        ``local_store.temp_dir`` is consulted, falling back to the system
+        temporary directory via :func:`tempfile.gettempdir`.
 
     Attributes
     ----------
@@ -209,6 +271,7 @@ class LocalStore(Store):
     supports_deletes
     supports_listing
     root
+    temp_dir
     """
 
     supports_writes: bool = True
@@ -216,8 +279,15 @@ class LocalStore(Store):
     supports_listing: bool = True
 
     root: Path
+    temp_dir: Path | None
 
-    def __init__(self, root: Path | str, *, read_only: bool = False) -> None:
+    def __init__(
+        self,
+        root: Path | str,
+        *,
+        read_only: bool = False,
+        temp_dir: Path | str | None = None,
+    ) -> None:
         super().__init__(read_only=read_only)
         if isinstance(root, str):
             root = Path(root)
@@ -225,18 +295,39 @@ class LocalStore(Store):
             raise TypeError(
                 f"'root' must be a string or Path instance. Got an instance of {type(root)} instead."
             )
+        if temp_dir is not None:
+            if isinstance(temp_dir, str):
+                temp_dir = Path(temp_dir)
+            if not isinstance(temp_dir, Path):
+                raise TypeError(
+                    f"'temp_dir' must be a string, Path instance, or None. "
+                    f"Got an instance of {type(temp_dir)} instead."
+                )
         self.root = root
+        self.temp_dir = temp_dir
+
+    def _get_temp_dir(self) -> Path | str | None:
+        """Return the configured staging directory without performing filesystem I/O."""
+        if self.temp_dir is not None:
+            return self.temp_dir
+        return cast("Path | str | None", config.get("local_store.temp_dir"))
 
     def with_read_only(self, read_only: bool = False) -> Self:
         # docstring inherited
         return type(self)(
             root=self.root,
             read_only=read_only,
+            temp_dir=self.temp_dir,
         )
 
     @classmethod
     async def open(
-        cls, root: Path | str, *, read_only: bool = False, mode: AccessModeLiteral | None = None
+        cls,
+        root: Path | str,
+        *,
+        read_only: bool = False,
+        mode: AccessModeLiteral | None = None,
+        temp_dir: Path | str | None = None,
     ) -> Self:
         """
         Create and open the store.
@@ -251,6 +342,9 @@ class LocalStore(Store):
             Mode in which to create the store. This only affects opening the store,
             and the final read-only state of the store is controlled through the
             read_only parameter.
+        temp_dir : str or Path, optional
+            Directory used to stage temporary ``.partial`` files before moving them
+            into place.
 
         Returns
         -------
@@ -263,7 +357,7 @@ class LocalStore(Store):
             read_only_creation = mode in ["r", "r+"]
         else:
             read_only_creation = read_only
-        store = cls(root, read_only=read_only_creation)
+        store = cls(root, read_only=read_only_creation, temp_dir=temp_dir)
         await store._open()
 
         # Set read_only state
@@ -335,7 +429,7 @@ class LocalStore(Store):
                 f"Got an instance of {type(value)} instead."
             )
         path = self.root / key
-        _put(path, value)
+        _put(path, value, temp_dir=self._get_temp_dir())
 
     def delete_sync(self, key: str) -> None:
         self._ensure_open_sync()
@@ -390,7 +484,9 @@ class LocalStore(Store):
                 f"LocalStore.set(): `value` must be a Buffer instance. Got an instance of {type(value)} instead."
             )
         path = self.root / key
-        await asyncio.to_thread(_put, path, value, exclusive=exclusive)
+        await asyncio.to_thread(
+            _put, path, value, exclusive=exclusive, temp_dir=self._get_temp_dir()
+        )
 
     async def delete(self, key: str) -> None:
         """
