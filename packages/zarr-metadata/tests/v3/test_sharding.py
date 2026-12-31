@@ -148,7 +148,7 @@ def _handed(stages: tuple[Stage, ...], at: Where = ()) -> dict[Where, Chunk | No
                 (0, "index_codecs", 1): None,
             },
         ),
-        # A codec that nothing in scope claims may be the array -> bytes codec
+        # A codec that nothing in the context claims may be the array -> bytes codec
         # of either pipeline.
         (
             [_shard([4, 4], codecs=["acme.codec", "crc32c"], index=["acme.codec", "crc32c"])],

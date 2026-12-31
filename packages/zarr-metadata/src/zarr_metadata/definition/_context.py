@@ -18,6 +18,12 @@ from typing import TYPE_CHECKING, Any, TypeAlias, cast, get_args, get_origin, ge
 
 from typing_extensions import TypeIs, TypeVar
 
+from zarr_metadata.definition._claims import (
+    Conflict,
+    ContextConflictError,
+    disagreements_of,
+    kind_name,
+)
 from zarr_metadata.definition._definition import (
     Context,
     Definition,
@@ -27,16 +33,10 @@ from zarr_metadata.definition._definition import (
     format_of,
     kind_of,
 )
-from zarr_metadata.definition._scope import (
-    Conflict,
-    ScopeConflictError,
-    disagreements_of,
-    kind_name,
-)
 
 if TYPE_CHECKING:
+    from zarr_metadata.definition._claims import Claims, Disagreements
     from zarr_metadata.definition._definition import D
-    from zarr_metadata.definition._scope import Claims, Disagreements
     from zarr_metadata.v2._context import ZarrV2Context
     from zarr_metadata.v3._context import ZarrV3Context
 
@@ -139,7 +139,7 @@ def filed(
         If `given` has a slot that `kinds` does not, if a slot is given a value that is
         not a definition of the kind it holds, or if a slot given as a mapping has a
         key that is not the name of its definition.
-    ScopeConflictError
+    ContextConflictError
         If two different definitions are given under one name in a slot.
     """
     unknown = sorted(set(given) - set(kinds))
@@ -165,7 +165,7 @@ def filed(
             table[definition.name] = definition
         tables[kind] = MappingProxyType(table)
     if len(conflicts) != 0:
-        raise ScopeConflictError(conflicts)
+        raise ContextConflictError(conflicts)
     return MappingProxyType(tables)
 
 
@@ -198,7 +198,7 @@ def updated(
     ------
     TypeError
         Under the conditions `filed` documents.
-    ScopeConflictError
+    ContextConflictError
         Under the conditions `filed` documents.
     """
     replacing = filed(kinds, given, zarr_format)
@@ -226,7 +226,7 @@ def joined_tables(kinds: Mapping[str, type[Definition[Any]]], many: Iterable[Tab
 
     Raises
     ------
-    ScopeConflictError
+    ContextConflictError
         If two of `many` file different definitions under one name of a kind.
     """
     merged: dict[type[Definition[Any]], dict[str, Definition[Any]]] = {
@@ -242,7 +242,7 @@ def joined_tables(kinds: Mapping[str, type[Definition[Any]]], many: Iterable[Tab
                     continue
                 merged[kind][name] = definition
     if len(conflicts) != 0:
-        raise ScopeConflictError(conflicts)
+        raise ContextConflictError(conflicts)
     return MappingProxyType({kind: MappingProxyType(table) for kind, table in merged.items()})
 
 
@@ -327,7 +327,7 @@ def disagreements(context: ZarrV3Context | ZarrV2Context, claims: Claims) -> Dis
     TypeError
         If a claim is of a kind of the other format.
     """
-    # This module files, looks up and compares the tables a scope holds,
+    # This module files, looks up and compares the tables a context holds,
     # so it reads them here.
     tables = context._tables  # pyright: ignore[reportPrivateUsage]
     return disagreements_of(lambda kind, name: definitions_in(tables, kind).get(name), claims)
@@ -409,8 +409,10 @@ def _misfiled(slot: str, kind: type[Definition[Any]], value: object) -> str | No
     return f"{slot} holds {kind_name(kind)} definitions, got {value.name!r}, {of}"
 
 
-def refuse_others(contexts: Iterable[object], scope: type[ZarrV2Context | ZarrV3Context]) -> None:
-    """Raise `TypeError` unless each of `contexts` is an instance of `scope`.
+def refuse_others(
+    contexts: Iterable[object], context_class: type[ZarrV2Context | ZarrV3Context]
+) -> None:
+    """Raise `TypeError` unless each of `contexts` is an instance of `context_class`.
 
     A context's `union` calls this to take only contexts of its own format.
 
@@ -418,17 +420,17 @@ def refuse_others(contexts: Iterable[object], scope: type[ZarrV2Context | ZarrV3
     ----------
     contexts : iterable of object
         The values given as contexts.
-    scope : type
+    context_class : type
         The class of one format's contexts, `ZarrV3Context` or `ZarrV2Context`.
 
     Raises
     ------
     TypeError
-        If one of `contexts` is not an instance of `scope`.
+        If one of `contexts` is not an instance of `context_class`.
     """
     for context in contexts:
-        if not isinstance(context, scope):
-            zarr_format = format_of(next(iter(scope.kinds.values())))
+        if not isinstance(context, context_class):
+            zarr_format = format_of(next(iter(context_class.kinds.values())))
             msg = (
                 f"a context reads documents of one Zarr format; a union of v{zarr_format} contexts "
                 f"takes v{zarr_format} contexts, got {described(context)}"

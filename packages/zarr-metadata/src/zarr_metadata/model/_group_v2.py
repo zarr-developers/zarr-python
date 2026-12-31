@@ -29,9 +29,9 @@ from zarr_metadata._json import (
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata.definition._claims import Conflict, ContextConflictError, claims_of
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import typed_document
-from zarr_metadata.definition._scope import Conflict, ScopeConflictError, claims_of
 from zarr_metadata.model._array_v2 import (
     ARRAY_FILE_ATTRIBUTES,
     ZarrV2ArrayMetadata,
@@ -69,8 +69,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from zarr_metadata._typed_json import Loc
+    from zarr_metadata.definition._claims import Claims
     from zarr_metadata.definition._definition import ResolvedDeclaration, UnclaimedDeclaration
-    from zarr_metadata.definition._scope import Claims
     from zarr_metadata.v2.attributes import ZarrV2AttributesStoreKey
     from zarr_metadata.v2.consolidated import ZarrV2ConsolidatedMetadataStoreKey
     from zarr_metadata.v2.group import ZarrV2GroupMetadataStoreKey
@@ -643,7 +643,7 @@ class ZarrV2GroupMetadata(Keyed):
     def refined_in(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2GroupMetadata:
         """Return this group holding `context`, refusing a context that conflicts.
 
-        On the other models, `refined_in` raises `ScopeConflictError` when `context`
+        On the other models, `refined_in` raises `ContextConflictError` when `context`
         contradicts a claim the model holds. A group has no declarations, so no context
         conflicts with it. For a group this is the same as `with_context`.
 
@@ -1170,7 +1170,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
 
         Raises
         ------
-        ScopeConflictError
+        ContextConflictError
             If `context` contradicts a claim. The error names each conflict, located
             under the node's `.zarray` entry.
         MetadataValidationError
@@ -1193,7 +1193,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
                 for conflict in located_conflicts(node.reading.declarations(), found.conflicts)
             )
         if len(conflicts) != 0:
-            raise ScopeConflictError(conflicts)
+            raise ContextConflictError(conflicts)
         return self.with_context(context)
 
     def refines(self, other: ZarrV2ConsolidatedMetadata) -> bool:

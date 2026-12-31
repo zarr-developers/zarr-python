@@ -17,8 +17,8 @@ returns the context and emits a `DeprecationWarning`.
 
 from typing import TYPE_CHECKING
 
-from zarr_metadata._renamed import renamed_scope
-from zarr_metadata.v2._core import RENAMED_SCOPES_V2
+from zarr_metadata._renamed import renamed_context
+from zarr_metadata.v2._core import RENAMED_CONTEXTS_V2
 from zarr_metadata.v2.codec.checksum import (
     ADLER32_CODEC_V2,
     CRC32_CODEC_V2,
@@ -109,7 +109,7 @@ __all__ = [
 
 if not TYPE_CHECKING:
     # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a scope.
+    # name of this module as a context.
     def __getattr__(name: str) -> object:
         """Return `CORE_V2_CONTEXT` for its deprecated name `CORE_V2`.
 
@@ -130,4 +130,4 @@ if not TYPE_CHECKING:
         AttributeError
             If `name` is not `CORE_V2`.
         """
-        return renamed_scope(__name__, name, RENAMED_SCOPES_V2)
+        return renamed_context(__name__, name, RENAMED_CONTEXTS_V2)

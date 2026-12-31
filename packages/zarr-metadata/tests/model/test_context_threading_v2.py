@@ -1,4 +1,4 @@
-"""Tests that every v2 entry point reads in the scope it is given, and refuses any other value."""
+"""Tests that every v2 entry point reads in the context it is given, and refuses any other value."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 EMPTY = ZarrV2Context()
 BASE: dict[str, Any] = dict(ZarrV2ArrayMetadata.create_default(shape=(4,), chunks=(2,)).to_json())
 BAD: dict[str, Any] = {**BASE, "compressor": {"id": "gzip", "level": "x"}}
-"""An array that the v2 scope refuses (a gzip level that is not an integer) and that an empty scope does not check."""
+"""An array that the v2 context refuses (a gzip level that is not an integer) and that an empty context does not check."""
 GROUP: dict[str, Any] = {"zarr_format": 2}
 CONSOLIDATED: dict[str, Any] = {
     "zarr_consolidated_format": 1,
@@ -111,12 +111,12 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
 REFUSES_BAD = frozenset(
     name for name in ENTRY_POINTS if "Group" not in name and "group" not in name
 )
-"""The entry points whose document contains the refused compressor. The other entry points accept their document in every scope."""
+"""The entry points whose document contains the refused compressor. The other entry points accept their document in every context."""
 
 
 @pytest.mark.parametrize("name", ENTRY_POINTS.keys())
-def test_every_v2_entry_point_reads_in_the_scope_it_is_given(name: str) -> None:
-    """Each v2 entry point accepts its document in an empty scope. In `CORE_V2_CONTEXT`, it refuses the non-integer gzip level when the document contains it. This shows that each entry point reads in the scope it is given."""
+def test_every_v2_entry_point_reads_in_the_context_it_is_given(name: str) -> None:
+    """Each v2 entry point accepts its document in an empty context. In `CORE_V2_CONTEXT`, it refuses the non-integer gzip level when the document contains it. This shows that each entry point reads in the context it is given."""
     accepted = _accepts(ENTRY_POINTS[name])
     assert accepted(EMPTY) is True
     assert accepted(CORE_V2_CONTEXT) is (name not in REFUSES_BAD)
@@ -143,10 +143,10 @@ STORE_READERS: dict[str, Callable[..., object]] = {
 
 
 @pytest.mark.parametrize("name", STORE_READERS.keys())
-def test_error_a_v2_store_reader_refuses_a_scope_of_another_format_before_decoding(
+def test_error_a_v2_store_reader_refuses_a_context_of_another_format_before_decoding(
     name: str,
 ) -> None:
-    """A v2 entry point that reads a store's bytes raises `TypeError` for a v3 scope before it decodes the bytes, so the wrong scope is reported even when the bytes are not JSON. With a v2 scope, the same bytes raise `MetadataValidationError`."""
+    """A v2 entry point that reads a store's bytes raises `TypeError` for a v3 context before it decodes the bytes, so the wrong context is reported even when the bytes are not JSON. With a v2 context, the same bytes raise `MetadataValidationError`."""
     with pytest.raises(TypeError, match="context: expected a ZarrV2Context"):
         STORE_READERS[name](context=CORE_AND_EXTENSIONS_CONTEXT)
     with pytest.raises(MetadataValidationError):

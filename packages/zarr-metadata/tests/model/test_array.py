@@ -418,7 +418,7 @@ _ACME_TEXT_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
         ],
     )
 )
-"""A scope with an extension's data types whose values vary in size: `acme.text`, which declares its array -> bytes codec `acme.vlen-text`, and `acme.bare-text`, which declares none."""
+"""A context with an extension's data types whose values vary in size: `acme.text`, which declares its array -> bytes codec `acme.vlen-text`, and `acme.bare-text`, which declares none."""
 
 
 _UINT8_IS_7_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.copy(
@@ -726,7 +726,7 @@ def test_error_a_default_document_takes_no_unknown_member(model: Any) -> None:  
 
 
 def test_error_create_default_needs_a_fill_value_for_a_data_type_without_a_default() -> None:
-    """A data type that nothing in scope claims has no default fill value, so `create_default` needs one given: the fill value is reported missing."""
+    """A data type that nothing in the context claims has no default fill value, so `create_default` needs one given: the fill value is reported missing."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV3ArrayMetadata.create_default(data_type="acme.unknown")
     assert [(p.loc, p.kind) for p in raised.value.problems] == [(("fill_value",), "missing_key")]
@@ -865,8 +865,8 @@ def test_replace_can_add_an_extension_member() -> None:
     assert _written_extra_fields(updated) == {"my_ext": {"must_understand": False}}
 
 
-def test_replace_reads_every_member_in_the_models_own_scope() -> None:
-    """`replace` reads the new document in the scope the model was read in, so a name that scope leaves unclaimed stays unclaimed. Use `with_context` to read it in another scope.
+def test_replace_reads_every_member_in_the_models_own_context() -> None:
+    """`replace` reads the new document in the context the model was read in, so a name that context leaves unclaimed stays unclaimed. Use `with_context` to read it in another context.
 
     `zstd` is an extension, so `CORE_CONTEXT` leaves it unclaimed and unchecked.
     """
@@ -957,7 +957,7 @@ _LITTLE = {"name": "bytes", "configuration": {"endian": "little"}}
         ("float32", "NaN", "0xffc00000", False),
         (_DATETIME, "NaT", -(2**63), True),
         ("bytes", [65], "QR==", True),
-        # The fill value of a data type that nothing in the scope claims is
+        # The fill value of a data type that nothing in the context claims is
         # not interpreted, and is compared as JSON text.
         ("acme.decimal", {"a": 1, "b": 2}, {"b": 2, "a": 1}, True),
         ("acme.decimal", [1, 2], [2, 1], False),
@@ -1278,7 +1278,7 @@ def test_v3_from_json_defaults_for_omitted_optionals() -> None:
 
 
 def test_v3_from_json_routes_unknown_keys_to_extra_fields() -> None:
-    """V3 from_json routes unknown top-level keys into extra_fields. No definition in the default scope claims `my_ext`, so it is an `UnclaimedDeclaration`, written as the document wrote it."""
+    """V3 from_json routes unknown top-level keys into extra_fields. No definition in the default context claims `my_ext`, so it is an `UnclaimedDeclaration`, written as the document wrote it."""
     doc = ZarrV3ArrayMetadata.create_default(
         extra_fields={"my_ext": {"must_understand": False}}
     ).to_json()
@@ -1413,7 +1413,7 @@ TO_JSON_NO_ALIASING_PARAMS = [
         ZarrV3ArrayMetadata.create_default(
             shape=(2,),
             attributes={"a": {"b": [1]}},
-            # A name that nothing in the scope claims, so reading it checks
+            # A name that nothing in the context claims, so reading it checks
             # only the document structure, and its configuration can nest.
             codecs=({"name": "acme.nested", "configuration": {"opts": {"level": 1}}},),
             extra_fields={"ext": {"must_understand": False, "cfg": {"x": [1]}}},
@@ -1423,7 +1423,7 @@ TO_JSON_NO_ALIASING_PARAMS = [
     pytest.param(
         ZarrV2ArrayMetadata.create_default(
             attributes={"a": {"b": [1]}},
-            # Ids that nothing in the scope claims, so their parameters can
+            # Ids that nothing in the context claims, so their parameters can
             # nest. A complex type, whose fill value is a pair.
             dtype="<c8",
             compressor={"id": "acme.zstd", "opts": {"level": 1}},
@@ -1471,7 +1471,7 @@ def test_v3_parser_accepts_bare_string_data_type() -> None:
 
 @pytest.mark.parametrize("name", ["bytes", "acme.codec", "urn:example:codec"])
 def test_declaration_accepts_a_name_as_the_spec_names_one(name: str) -> None:
-    """The envelope check accepts a name in a form the spec allows for an extension name, whether or not a definition in scope claims it."""
+    """The envelope check accepts a name in a form the spec allows for an extension name, whether or not a definition in the context claims it."""
     assert resolve({"name": name}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)[1] == ()
 
 
@@ -2470,7 +2470,7 @@ def test_a_shard_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
 
 
 def test_a_model_is_written_as_deep_as_it_is_read() -> None:
-    """A fill value nested as deep as a reader walks is written back. Its data type is claimed by nothing in the scope, so it accepts any JSON. The model also survives pickling and deep-copying, which use two stack frames per level."""
+    """A fill value nested as deep as a reader walks is written back. Its data type is claimed by nothing in the context, so it accepts any JSON. The model also survives pickling and deep-copying, which use two stack frames per level."""
     fill_value: dict[str, object] = {}
     for _ in range(JSON_DEPTH - 2):
         fill_value = {"x": fill_value}
