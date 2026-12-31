@@ -116,7 +116,7 @@ test = [
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "numpydoc==1.11.0",
-    "hypothesis==6.177.3",
+    "hypothesis==6.178.0",
     "pytest-reportlog==1.0.0",
     "pytest-xdist==3.9.0",
     "pytest-benchmark==5.3.1",
