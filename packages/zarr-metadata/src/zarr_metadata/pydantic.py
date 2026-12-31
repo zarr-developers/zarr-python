@@ -128,6 +128,9 @@ from zarr_metadata._pydantic_schema import (
     ZarrV2GroupMetadataJSON as _ZarrV2GroupMetadataSchema,
 )
 from zarr_metadata._pydantic_schema import (
+    ZarrV2WrittenArrayMetadataJSON as _ZarrV2WrittenArrayMetadataSchema,
+)
+from zarr_metadata._pydantic_schema import (
     ZarrV3ArrayMetadataJSON as _ZarrV3ArrayMetadataSchema,
 )
 from zarr_metadata._pydantic_schema import (
@@ -497,7 +500,9 @@ ZarrV2ArrayMetadataField = Annotated[
         ),
         json_schema_input_type=_ZarrV2ArrayMetadataSchema,
     ),
-    PlainSerializer(_model.ZarrV2ArrayMetadata.to_json, return_type=_ZarrV2ArrayMetadataSchema),
+    PlainSerializer(
+        _model.ZarrV2ArrayMetadata.to_json, return_type=_ZarrV2WrittenArrayMetadataSchema
+    ),
 ]
 """The field type for a Zarr v2 array document (`.zarray` merged with `.zattrs`)."""
 
@@ -584,7 +589,7 @@ _FIELD_PARTS: Final[Mapping[type[Any], tuple[ZarrV3Context | ZarrV2Context, obje
             _model.ZarrV2ArrayMetadata: (
                 CORE_V2_CONTEXT,
                 _ZarrV2ArrayMetadataSchema,
-                _ZarrV2ArrayMetadataSchema,
+                _ZarrV2WrittenArrayMetadataSchema,
             ),
             _model.ZarrV3GroupMetadata: (
                 CORE_AND_EXTENSIONS_CONTEXT,

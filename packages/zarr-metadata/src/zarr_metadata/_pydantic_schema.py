@@ -3,10 +3,17 @@
 These TypedDicts mirror the public document types and omit `ReadOnly` qualifiers
 on declaration members because Pydantic warns about them.
 
-The validation schema for a v3 group defines the inline `consolidated_metadata`
-structure. The serialization schema accepts this member as an extra field with
-any JSON value. This preserves the value when the group was parsed in a context
-that leaves the member unclaimed.
+The validation schema describes the default context. The serialization schema
+also covers documents parsed with a context that has no definitions. If the
+serialization type excludes values the model can hold, Pydantic can drop object
+members or emit warnings.
+
+A v3 group's validation schema defines the inline `consolidated_metadata`
+structure. Its serialization schema accepts this member as an extra field with
+any JSON value.
+
+A v2 array's validation schema accepts `dtype` as a string or an array of field
+records. Its serialization schema allows any JSON value as an array element.
 
 Pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
 own `$defs`, such as the ones `zarr_metadata.json_schema` writes. The v3 document
@@ -162,6 +169,25 @@ class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     attributes: NotRequired[Mapping[str, JSONValue]]
 
 
+class ZarrV2WrittenArrayMetadataJSON(TypedDict, extra_items=JSONValue):
+    """Serialization schema for v2 array metadata merged with its attributes.
+
+    `dtype` accepts a string or an array of JSON values so Pydantic can preserve
+    unclaimed structured data types.
+    """
+
+    zarr_format: Literal[2]
+    shape: tuple[NonNegativeInt, ...]
+    chunks: tuple[NonNegativeInt, ...]
+    dtype: str | tuple[JSONValue, ...]
+    compressor: ZarrV2CodecMetadata | None
+    fill_value: JSONValue
+    order: Literal["C", "F"]
+    filters: ZarrV2FilterPipelineJSON | None
+    dimension_separator: NotRequired[Literal[".", "/"]]
+    attributes: NotRequired[Mapping[str, JSONValue]]
+
+
 class ZarrV2GroupMetadataJSON(TypedDict, closed=True):
     """Schema input for a v2 group document merged with its attributes, closed."""
 
@@ -183,6 +209,7 @@ __all__ = [
     "ZarrV2ArrayMetadataJSON",
     "ZarrV2ConsolidatedMetadataJSON",
     "ZarrV2GroupMetadataJSON",
+    "ZarrV2WrittenArrayMetadataJSON",
     "ZarrV3ArrayMetadataJSON",
     "ZarrV3ConsolidatedMetadataEnvelopeJSON",
     "ZarrV3ConsolidatedMetadataJSON",
