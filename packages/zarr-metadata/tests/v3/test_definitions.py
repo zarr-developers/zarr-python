@@ -2302,3 +2302,118 @@ def test_error_a_declared_default_that_is_not_a_scalar_is_refused(
 def test_item_at_follows_a_location_into_json(path: tuple[str | int, ...], item: object) -> None:
     """`item_at` returns the item at a location, and `UNSET` when the location does not lead into the value: a key an object lacks, an index outside an array, or a step into a scalar."""
     assert item_at({"a": ({"b": 1}, 2)}, path) == item
+
+
+class _CodecWithNested(TypedDict, closed=True):
+    codecs: tuple[ZarrV3CodecDeclaration, ...]
+    flag: NotRequired[bool]
+
+
+class _CodecWithOptionalNested(TypedDict, closed=True):
+    inner: NotRequired[ZarrV3CodecDeclaration | None]
+
+
+class _RawBitsNoBits(TypedDict, closed=True):
+    width: int
+
+
+def test_declaration_key_passes_well_typed_nested_declarations_to_canonical() -> None:
+    """`declaration_key` (used by `==` and `hash`) passes real nested declarations to `canonical`, not `None`."""
+
+    def inspect_nested(cfg: _CodecWithNested) -> _CodecWithNested:
+        assert all(isinstance(c, (str, Mapping)) for c in cfg["codecs"])
+        return {"codecs": cfg["codecs"]} if cfg.get("flag") is False else cfg
+
+    defn = BytesBytesCodecDefinition(
+        name="acme.wrap",
+        configuration=_CodecWithNested,
+        size="dynamic",
+        canonical=inspect_nested,
+    )
+    ctx = CORE_CONTEXT.union(ZarrV3Context(codecs=[defn]))
+    first, _ = resolve(
+        {"name": "acme.wrap", "configuration": {"codecs": [{"name": "crc32c"}], "flag": False}},
+        CodecDefinition,
+        ctx,
+    )
+    second, _ = resolve(
+        {
+            "name": "acme.wrap",
+            "configuration": {"codecs": [{"name": "crc32c", "configuration": {}}]},
+        },
+        CodecDefinition,
+        ctx,
+    )
+    assert first == second
+    assert hash(first) == hash(second)
+
+    opt_defn = BytesBytesCodecDefinition(
+        name="acme.opt_wrap",
+        configuration=_CodecWithOptionalNested,
+        size="dynamic",
+        canonical=without_defaults(inner=None),
+    )
+    opt_ctx = CORE_CONTEXT.union(ZarrV3Context(codecs=[opt_defn]))
+    with_inner, _ = resolve(
+        {"name": "acme.opt_wrap", "configuration": {"inner": {"name": "crc32c"}}},
+        CodecDefinition,
+        opt_ctx,
+    )
+    without_inner, _ = resolve(
+        {"name": "acme.opt_wrap", "configuration": {"inner": None}},
+        CodecDefinition,
+        opt_ctx,
+    )
+    assert with_inner != without_inner
+
+
+def test_error_canonical_of_enforces_idempotence_and_nested_preservation() -> None:
+    """`canonical_of` rejects non-idempotent `canonical` callbacks, nested-declaration mutations, and refines lists to tuples."""
+    flip_defn = dataclasses.replace(
+        GZIP_CODEC,
+        name="acme.flip",
+        canonical=lambda cfg: {"level": 1 if cfg["level"] == 2 else 2},
+    )
+    flip_ctx = CORE_CONTEXT.union(ZarrV3Context(codecs=[flip_defn]))
+    flip_decl, _ = resolve(
+        {"name": "acme.flip", "configuration": {"level": 1}}, CodecDefinition, flip_ctx
+    )
+    with pytest.raises(ValueError, match="not the simplest spelling"):
+        canonical_of(flip_decl, ())
+
+    drop_defn = BytesBytesCodecDefinition(
+        name="acme.drop_nested",
+        configuration=_CodecWithOptionalNested,
+        size="dynamic",
+        canonical=lambda cfg: {},
+    )
+    drop_ctx = CORE_CONTEXT.union(ZarrV3Context(codecs=[drop_defn]))
+    drop_decl, _ = resolve(
+        {"name": "acme.drop_nested", "configuration": {"inner": {"name": "crc32c"}}},
+        CodecDefinition,
+        drop_ctx,
+    )
+    with pytest.raises(ValueError, match="expected the nested declaration to stay as it is"):
+        canonical_of(drop_decl, ())
+
+    list_defn = BytesBytesCodecDefinition(
+        name="acme.list_canonical",
+        configuration=_CodecWithNested,
+        size="dynamic",
+        canonical=lambda cfg: cast("_CodecWithNested", {"codecs": list(cfg["codecs"])}),
+    )
+    list_ctx = CORE_CONTEXT.union(ZarrV3Context(codecs=[list_defn]))
+    list_decl, _ = resolve(
+        {"name": "acme.list_canonical", "configuration": {"codecs": [{"name": "crc32c"}]}},
+        CodecDefinition,
+        list_ctx,
+    )
+    simplest = canonical_of(list_decl, ())
+    assert isinstance(simplest, Mapping)
+    assert isinstance(cast("Mapping[str, Any]", simplest["configuration"])["codecs"], tuple)
+
+
+def test_custom_raw_bits_carrying_name_handles_missing_bits_without_key_error() -> None:
+    """`_carrying_name` on a custom `r*` definition returns `None` instead of raising `KeyError` when `bits` is absent."""
+    defn = DataTypeDefinition(name="r*", configuration=_RawBitsNoBits)
+    assert defn._carrying_name({}) is None

@@ -259,3 +259,10 @@ def test_error_writer_refuses_a_flag_that_is_not_a_bool(name: str) -> None:
     """Each flag takes only a `bool`: a truthy value such as `1` is refused."""
     with pytest.raises(TypeError, match=f"{name} must be a bool, got int"):
         JSONWriter(**{name: cast("Any", 1)})
+
+
+def test_writer_encodes_read_only_mapping_proxy_views() -> None:
+    """`JSONWriter.encode` serializes read-only `MappingProxyType` views such as `model.attributes`."""
+    arr = ZarrV3ArrayMetadata.create_default(shape=(4,), attributes={"nested": {"a": 1}})
+    encoded = JSONWriter().encode(arr.attributes)
+    assert json.loads(encoded) == {"nested": {"a": 1}}

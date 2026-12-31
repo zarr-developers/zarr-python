@@ -2162,19 +2162,26 @@ def _read_alike(
         if not isinstance(members, ArrayMembersV3) or not isinstance(other_members, ArrayMembersV3):
             return True
         return array_key_of(reading, members) == array_key_of(other, other_members)
-    if isinstance(members, GroupMembersV3) and isinstance(other_members, GroupMembersV3):
-        return (json_text(members.attributes), json_text(_unlisted(members))) == (
+    if (
+        isinstance(reading, ZarrV3GroupMetadataReading)
+        and isinstance(other, ZarrV3GroupMetadataReading)
+        and isinstance(members, GroupMembersV3)
+        and isinstance(other_members, GroupMembersV3)
+    ):
+        return (json_text(members.attributes), _unlisted_declarations(reading)) == (
             json_text(other_members.attributes),
-            json_text(_unlisted(other_members)),
+            _unlisted_declarations(other),
         )
     return True
 
 
-def _unlisted(members: GroupMembersV3) -> dict[str, JSONValue]:
-    """Return the extra fields of a group's members, without its own listing."""
+def _unlisted_declarations(
+    reading: ZarrV3GroupMetadataReading,
+) -> dict[str, ResolvedDeclaration[GroupExtraFieldDefinition[Any]]]:
+    """Return the extra field declarations of a group reading, without its own listing."""
     return {
-        key: value
-        for key, value in members.extra_fields.items()
+        key: declaration
+        for key, declaration in reading.extra_fields.items()
         if key != ZARR_V3_CONSOLIDATED_METADATA_KEY
     }
 

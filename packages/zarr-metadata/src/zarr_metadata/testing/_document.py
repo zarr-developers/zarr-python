@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from hypothesis import reject
 from hypothesis import strategies as st
 
-from zarr_metadata.definition._definition import canonicalize
+from zarr_metadata.definition._definition import canonicalize, resolve
 from zarr_metadata.model import read_array_metadata_v3, read_consolidated_metadata_v3
 from zarr_metadata.testing._draw import (
     any_spelling,
@@ -44,6 +44,7 @@ from zarr_metadata.v3._definition import (
     chunk_grid_lengths,
 )
 from zarr_metadata.v3._hierarchy import name_faults
+from zarr_metadata.v3._pipeline import codec_for_chunk, read_pipeline
 from zarr_metadata.v3.consolidated import (
     ZARR_V3_CONSOLIDATED_METADATA_KEY,
     ZarrV3ConsolidatedMetadataJSON,
@@ -125,7 +126,10 @@ def _spelled(
 
 
 def spelled_pipeline(
-    pipeline: tuple[ZarrV3DeclarationJSON, ...], spellings: Spellings, strategies: Strategies
+    pipeline: tuple[ZarrV3DeclarationJSON, ...],
+    spellings: Spellings,
+    strategies: Strategies,
+    chunk: Chunk | None = None,
 ) -> tuple[ZarrV3DeclarationJSON, ...]:
     """Return each codec of `pipeline`, spelled as `spellings` says.
 
@@ -135,16 +139,33 @@ def spelled_pipeline(
         The codec declarations of a pipeline, as drawn.
     spellings : Spellings
         `"all"` returns each codec as it is. `"canonical"` returns its canonical
-        spelling.
+        spelling (including chunk-dependent `chunk_canonical` hooks when `chunk` is
+        given).
     strategies : Strategies
         The strategies whose context the codecs are read in.
+    chunk : Chunk or None, optional
+        The chunk the first codec receives. When provided and `spellings` is
+        `"canonical"`, each stage is simplified with `codec_for_chunk`.
 
     Returns
     -------
     tuple of ZarrV3DeclarationJSON
         The codecs, in the same order.
     """
-    return tuple(_spelled(codec, CodecDefinition, spellings, strategies) for codec in pipeline)
+    if spellings == "all":
+        return pipeline
+    if chunk is None:
+        return tuple(_spelled(codec, CodecDefinition, spellings, strategies) for codec in pipeline)
+    context = scope_of(strategies)
+    resolved = tuple(resolve(codec, CodecDefinition, context)[0] for codec in pipeline)
+    stages, _ = read_pipeline(resolved, chunk)
+    return tuple(
+        cast(
+            "ZarrV3DeclarationJSON",
+            codec_for_chunk(stage) or _spelled(codec, CodecDefinition, spellings, strategies),
+        )
+        for codec, stage in zip(pipeline, stages, strict=True)
+    )
 
 
 def _extra_fields(kind: type[ExtraFieldDefinition[Any]]) -> SearchStrategy[dict[str, JSONValue]]:
@@ -242,7 +263,8 @@ def array_document(
     read_data_type = read(data_type, DataTypeDefinition, strategies)
     shape = draw(shapes)
     chunk_grid, lengths = draw(_chunk_grid(shape, spellings, strategies))
-    pipeline = pipelines_for(Chunk(lengths, read_data_type), strategies)
+    chunk = Chunk(lengths, read_data_type)
+    pipeline = pipelines_for(chunk, strategies)
     if pipeline is None:
         reject()  # no array -> bytes codec the strategies hold takes this data type
     document: dict[str, Any] = {
@@ -253,7 +275,7 @@ def array_document(
         "chunk_grid": chunk_grid,
         "chunk_key_encoding": draw(_chunk_key_encoding(spellings, strategies)),
         "fill_value": draw(fill_values_of(read_data_type, strategies)),
-        "codecs": spelled_pipeline(draw(pipeline), spellings, strategies),
+        "codecs": spelled_pipeline(draw(pipeline), spellings, strategies, chunk),
     }
     if draw(st.booleans()):
         document["attributes"] = draw(_ATTRIBUTES)

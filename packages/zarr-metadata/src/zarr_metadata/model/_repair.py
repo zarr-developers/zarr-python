@@ -262,6 +262,29 @@ def _members(document: Mapping[str, object], keys: tuple[str, ...]) -> dict[str,
     return {key: document[key] for key in keys if key in document}
 
 
+def _inner_chunk_shape(document: Mapping[str, object]) -> tuple[int, ...] | None:
+    """Return the inner chunk shape of a `sharding_indexed` codec, `()` if none, or None if invalid."""
+    codecs = document.get("codecs")
+    if not isinstance(codecs, (list, tuple)):
+        return ()
+    for codec in cast("list[object] | tuple[object, ...]", codecs):
+        if not is_object(codec) or codec.get("name") != "sharding_indexed":
+            continue
+        configuration = codec.get("configuration")
+        if not is_object(configuration):
+            return None
+        inner = configuration.get("chunk_shape")
+        if not isinstance(inner, (list, tuple)):
+            return None
+        sizes: list[int] = []
+        for size in cast("list[object] | tuple[object, ...]", inner):
+            if not isinstance(size, int) or isinstance(size, bool) or size < 1:
+                return None
+            sizes.append(size)
+        return tuple(sizes)
+    return ()
+
+
 def _zero_chunk_length(
     document: Mapping[str, object], at: Loc, repairs: list[Repair]
 ) -> Mapping[str, object]:
@@ -277,18 +300,24 @@ def _zero_chunk_length(
         # Nothing to repair, or a 0 that is not a known writer bug. The
         # strict read reports the latter.
         return document
+    units = _inner_chunk_shape(document)
+    if units is None or (len(units) != 0 and len(units) != len(shape)):
+        return document
+    axis_units = units if len(units) != 0 else (1,) * len(shape)
     repairs.extend(
         Repair(
             (*at, "chunk_grid", "configuration", "chunk_shape", axis),
             "zero_chunk_length",
             "a regular grid's chunk length of 0 along a dimension of length 0, as zarr-python "
-            "3.0 and 3.1 wrote it, written as 1",
+            f"3.0 and 3.1 wrote it, written as {axis_units[axis]}",
         )
         for axis in zeros
     )
     grid = cast("Mapping[str, object]", document["chunk_grid"])
     configuration = cast("Mapping[str, object]", grid["configuration"])
-    repaired = tuple(max(length, 1) for length in chunk_shape)
+    repaired = tuple(
+        axis_units[axis] if length == 0 else length for axis, length in enumerate(chunk_shape)
+    )
     return {
         **document,
         "chunk_grid": {**grid, "configuration": {**configuration, "chunk_shape": repaired}},
@@ -398,7 +427,7 @@ class ZarrV2ZGroupWithConsolidatedMetadataJSON(TypedDict):
     """
 
     zarr_format: Literal[2]
-    consolidated_metadata: Mapping[str, JSONValue]
+    consolidated_metadata: Mapping[str, JSONValue] | None
 
 
 def repair_consolidated_metadata_v2(

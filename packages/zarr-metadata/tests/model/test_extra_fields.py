@@ -358,3 +358,17 @@ def test_error_an_extra_field_of_a_group_is_not_an_extra_field_of_an_array() -> 
     tiling = GroupExtraFieldDefinition(name="acme.tiling", configuration=AcmeTilingConfiguration)
     with pytest.raises(TypeError, match="array extra field definitions"):
         ZarrV3Context(array_extra_fields=[tiling])  # pyright: ignore[reportArgumentType]
+
+
+def test_resolve_extra_field_populates_problem_input_from_member_value() -> None:
+    """`resolve` on an `ExtraFieldDefinition` populates `problem.input` from the member's value rather than returning `UNSET` or the synthetic wrapper dict."""
+    _, nested_problems = resolve(
+        {"consolidated_metadata": {"kind": "wrong"}}, GroupExtraFieldDefinition, CORE_CONTEXT
+    )
+    by_loc = {p.loc: p for p in nested_problems}
+    assert by_loc[("kind",)].input == "wrong"
+
+    _, non_object_problems = resolve(
+        {"consolidated_metadata": "bad"}, GroupExtraFieldDefinition, CORE_CONTEXT
+    )
+    assert [(p.loc, p.kind, p.input) for p in non_object_problems] == [((), "invalid_type", "bad")]

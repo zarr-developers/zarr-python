@@ -220,6 +220,7 @@ class JSONWriter:
             sort_keys=self.sort_keys,
             ensure_ascii=self.ensure_ascii,
             allow_nan=self.allow_nan,
+            default=_json_default,
         )
         if self.trailing_newline:
             text += "\n"
@@ -227,6 +228,14 @@ class JSONWriter:
         # only ones UTF-8 cannot encode are lone surrogates, so the replacement
         # writes each as the JSON escape `ensure_ascii` would have written.
         return text.encode("utf-8", "backslashreplace")
+
+
+def _json_default(value: object) -> object:
+    """Convert read-only mappings (such as `MappingProxyType` views) for `json.dumps`."""
+    if isinstance(value, Mapping):
+        return dict(cast("Mapping[object, object]", value))
+    msg = f"Object of type {type(value).__name__} is not JSON serializable"
+    raise TypeError(msg)
 
 
 JSONWriterLike = JSONWriter | JSONWriterSchema

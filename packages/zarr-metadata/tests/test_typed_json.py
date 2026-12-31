@@ -2256,3 +2256,115 @@ class _Three(TypedDict, closed=True):
 
 def test_metadata_of_three_annotated_layers_is_kept_in_order() -> None:
     assert typeddict_keys(_Three).members["x"] == (Annotated[int, "inner", "middle", "outer"], True)
+
+
+class _Color(StrEnum):
+    RED = "red"
+
+
+class _Flag(IntEnum):
+    ONE = 1
+
+
+class _ForwardItem(TypedDict, closed=True):
+    x: int
+
+
+class _CompoundForwardExtra(TypedDict, extra_items=tuple["_ForwardItem", ...]):
+    pass
+
+
+class _ReadOnlyForwardExtra(TypedDict, extra_items=ReadOnly["_ForwardItem"]):
+    pass
+
+
+_SelfLoop = TypeAliasType("_SelfLoop", "_SelfLoop")  # pyright: ignore[reportGeneralTypeIssues]
+_MutualA = TypeAliasType("_MutualA", "_MutualB")  # pyright: ignore[reportGeneralTypeIssues]
+_MutualB = TypeAliasType("_MutualB", "_MutualA")
+
+
+class _TaggedA(TypedDict, closed=True):
+    kind: Literal["a"]
+    a: int
+
+
+class _TaggedB(TypedDict, closed=True):
+    kind: Literal["b"]
+    b: str
+
+
+_AliasTaggedA = TypeAliasType("_AliasTaggedA", _TaggedA)
+_AliasTaggedB = TypeAliasType("_AliasTaggedB", _TaggedB)
+
+
+class _WithBadConstraint(TypedDict, closed=True):
+    x: Annotated[str, Ge(0)]
+
+
+class _WithUnsupportedConstraint(TypedDict, closed=True):
+    x: Annotated[int, Predicate(lambda v: v > 0)]
+
+
+@pytest.mark.parametrize("annotation", [Literal[_Color.RED], Literal[_Flag.ONE]])
+def test_error_literal_enum_subclasses_are_rejected(annotation: object) -> None:
+    """`StrEnum` and `IntEnum` members are rejected in `Literal` at compile time and in schema generation."""
+    from zarr_metadata._typed_json import Schemas
+
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        parser(annotation, no_leaf)
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        Schemas().of(annotation)
+
+
+def test_error_unwritable_int_literal_is_rejected() -> None:
+    """A huge integer literal exceeding Python's string conversion limit raises `TypeError`, not `ValueError`."""
+    from zarr_metadata._typed_json import Schemas
+
+    huge = 10**5000
+    annotation = Literal[huge]
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        parser(annotation, no_leaf)
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        Schemas().of(annotation)
+
+
+def test_compound_forward_references_in_extra_items_resolve() -> None:
+    """Compound annotations containing forward references in `extra_items` resolve cleanly."""
+    parsed, problems = check({"k": [{"x": 1}]}, _CompoundForwardExtra)
+    assert problems == ()
+    assert parsed == {"k": ({"x": 1},)}
+    parsed_ro, problems_ro = check({"k": {"x": 2}}, _ReadOnlyForwardExtra)
+    assert problems_ro == ()
+    assert parsed_ro == {"k": {"x": 2}}
+
+
+@pytest.mark.parametrize("alias", [_SelfLoop, _MutualA])
+def test_error_unguarded_recursive_type_alias_is_refused(alias: object) -> None:
+    """Direct or mutually recursive `TypeAliasType` cycles fail compilation with `TypeError`."""
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        parser(alias, no_leaf)
+
+
+def test_error_parser_names_typeddict_member_on_constraint_errors() -> None:
+    """`parser` formats TypedDict constraint errors through `unread_in`, naming the TypedDict and member."""
+    with pytest.raises(TypeError, match=r"_WithBadConstraint\.x:"):
+        parser(_WithBadConstraint, no_leaf)
+    with pytest.raises(UnreadConstraintError, match=r"_WithUnsupportedConstraint\.x:"):
+        parser(_WithUnsupportedConstraint, no_leaf)
+
+
+def test_tagged_union_unwraps_type_alias_branches() -> None:
+    """A discriminated union whose TypedDict branches are wrapped in `TypeAliasType` still dispatches by tag."""
+    _, problems = parser(_AliasTaggedA | _AliasTaggedB, no_leaf)({"kind": "a"}, ())
+    assert [(p.loc, p.kind) for p in problems] == [(("a",), "missing_key")]
+
+
+def test_by_tag_enforces_depth_and_reports_non_json_tag() -> None:
+    """A discriminated union checks container depth and reports non-JSON tag values as JSON errors."""
+    union_parser = parser(_TaggedA | _TaggedB, no_leaf)
+    _, deep = union_parser({"kind": "a", "a": 1}, ("x",) * JSON_DEPTH)
+    assert len(deep) == 1
+    assert "levels" in deep[0].message
+    _, non_json = union_parser({"kind": object(), "a": 1}, ())
+    assert [(p.loc, p.kind) for p in non_json] == [(("kind",), "invalid_type")]
+    assert "not a JSON-serializable value" in non_json[0].message

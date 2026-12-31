@@ -355,7 +355,9 @@ def pipelines(
     drawn = pipelines_for(chunk, strategies)
     if drawn is None:
         return None
-    return drawn.map(partial(spelled_pipeline, spellings=spellings, strategies=strategies))
+    return drawn.map(
+        partial(spelled_pipeline, spellings=spellings, strategies=strategies, chunk=chunk)
+    )
 
 
 def array_documents(
