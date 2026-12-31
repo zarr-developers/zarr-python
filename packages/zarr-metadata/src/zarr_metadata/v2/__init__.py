@@ -10,15 +10,8 @@ This module also exports every v2 definition (`GZIP_CODEC_V2`, `FLOAT_DATA_TYPE_
 enough to build or update a context. Each export is the same object as in its own
 submodule. The submodule of a definition also holds its configuration types and
 constants.
-
-`CORE_V2` is a deprecated name of `CORE_V2_CONTEXT`. Reading it from this module
-returns the context and emits a `DeprecationWarning`.
 """
 
-from typing import TYPE_CHECKING
-
-from zarr_metadata._renamed import renamed_context
-from zarr_metadata.v2._core import RENAMED_CONTEXTS_V2
 from zarr_metadata.v2.codec.checksum import (
     ADLER32_CODEC_V2,
     CRC32_CODEC_V2,
@@ -105,29 +98,3 @@ __all__ = [
     "ZSTD_CODEC_V2",
     "ZarrV2Context",
 ]
-
-
-if not TYPE_CHECKING:
-    # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a context.
-    def __getattr__(name: str) -> object:
-        """Return `CORE_V2_CONTEXT` for its deprecated name `CORE_V2`.
-
-        The lookup emits a `DeprecationWarning`.
-
-        Parameters
-        ----------
-        name : str
-            The attribute name looked up on this module.
-
-        Returns
-        -------
-        object
-            The context `CORE_V2_CONTEXT`.
-
-        Raises
-        ------
-        AttributeError
-            If `name` is not `CORE_V2`.
-        """
-        return renamed_context(__name__, name, RENAMED_CONTEXTS_V2)

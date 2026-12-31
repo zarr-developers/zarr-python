@@ -141,16 +141,8 @@ their spelling may change. They are therefore kept out of
 writes.
 """
 
-RENAMED_CONTEXTS: Final = {
-    "CORE": ("CORE_CONTEXT", CORE_CONTEXT),
-    "CORE_AND_EXTENSIONS": ("CORE_AND_EXTENSIONS_CONTEXT", CORE_AND_EXTENSIONS_CONTEXT),
-}
-"""The deprecated names of the v3 contexts, each mapped to the current name and the context."""
-
-
 __all__ = [
     "CORE_AND_EXTENSIONS_CONTEXT",
     "CORE_CONTEXT",
-    "RENAMED_CONTEXTS",
     "ZARR_PYTHON_CONTEXT",
 ]

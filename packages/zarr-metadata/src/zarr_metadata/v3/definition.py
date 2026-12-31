@@ -26,9 +26,6 @@ Each kind of v3 metadata is a class of definition:
 - `ZARR_PYTHON_CONTEXT` adds the data types that zarr-python writes but no specification
   registers.
 
-The deprecated names `CORE` and `CORE_AND_EXTENSIONS` return `CORE_CONTEXT` and
-`CORE_AND_EXTENSIONS_CONTEXT` with a `DeprecationWarning`.
-
 **Documents.** A `ZarrV3Context` reads whole documents as well as declarations.
 `read_array_metadata_v3(value, context=context)`, from `zarr_metadata.model`, reads each
 extension point of a v3 array document through the definitions in `context`. The
@@ -130,9 +127,6 @@ nothing in any context.
 `zarr.json`, as a JSON Schema.
 """
 
-from typing import TYPE_CHECKING
-
-from zarr_metadata._renamed import renamed_context
 from zarr_metadata.v3._common import (
     ZarrV3ChunkGridDeclaration,
     ZarrV3ChunkKeyEncodingDeclaration,
@@ -145,7 +139,6 @@ from zarr_metadata.v3._context import ZarrV3Context, ZarrV3ContextSlots, ZarrV3K
 from zarr_metadata.v3._core import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
-    RENAMED_CONTEXTS,
     ZARR_PYTHON_CONTEXT,
 )
 from zarr_metadata.v3._definition import (
@@ -208,30 +201,3 @@ __all__ = [
     "default_array_bytes_codec",
     "storage_of",
 ]
-
-
-if not TYPE_CHECKING:
-    # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a context.
-    def __getattr__(name: str) -> object:
-        """Return the context of a deprecated name and emit a `DeprecationWarning`.
-
-        The deprecated names are `CORE` and `CORE_AND_EXTENSIONS`.
-
-        Parameters
-        ----------
-        name : str
-            The attribute name looked up on this module.
-
-        Returns
-        -------
-        object
-            `CORE_CONTEXT` for `CORE`, and `CORE_AND_EXTENSIONS_CONTEXT` for
-            `CORE_AND_EXTENSIONS`.
-
-        Raises
-        ------
-        AttributeError
-            If `name` is not a deprecated name.
-        """
-        return renamed_context(__name__, name, RENAMED_CONTEXTS)

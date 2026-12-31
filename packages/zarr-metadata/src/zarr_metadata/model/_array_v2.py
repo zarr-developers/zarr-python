@@ -17,7 +17,6 @@ from zarr_metadata._json import (
     copied,
     frozen,
     is_object,
-    is_tuple,
     not_an_object,
     prefixed,
     refine_json,
@@ -92,23 +91,6 @@ _ARRAY_METADATA_STANDARD_KEYS_V2: Final[frozenset[str]] = frozenset(
 The merged document holds the `.zarray` members and `attributes` from `.zattrs`.
 `extra_fields` never holds one of these names.
 """
-
-
-def _is_canonical_dtype_v2(value: object) -> bool:
-    """Return whether a validated v2 dtype writes every JSON array as a tuple."""
-    if isinstance(value, str):
-        return True
-    if not is_tuple(value):
-        return False
-    for record in value:
-        if not is_tuple(record):
-            return False
-        fields = record
-        if not _is_canonical_dtype_v2(fields[1]):
-            return False
-        if len(fields) == 3 and not isinstance(fields[2], tuple):
-            return False
-    return True
 
 
 @dataclass(frozen=True, slots=True)
