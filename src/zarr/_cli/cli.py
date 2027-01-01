@@ -178,6 +178,8 @@ def main(
     ] = False,
 ) -> None:
     """
+    The Zarr CLI is experimental. Its commands and options may change in future releases.
+
     See available commands below - access help for individual commands with zarr COMMAND --help.
     """
     _set_logging_level(verbose=verbose)

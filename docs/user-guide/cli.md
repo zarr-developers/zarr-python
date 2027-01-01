@@ -6,6 +6,9 @@ Zarr-Python provides a command-line interface that enables:
   migrating your *code* from the Zarr-Python 2 API to the Zarr-Python 3 API)
 - removal of v2 or v3 metadata
 
+!!! warning
+    The Zarr CLI is experimental. Its commands and options may change in future releases.
+
 ## Installation
 
 The command-line interface requires the `cli` optional dependencies. Install them with:
