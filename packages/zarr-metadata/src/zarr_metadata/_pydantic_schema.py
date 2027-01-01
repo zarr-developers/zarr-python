@@ -1,10 +1,21 @@
-"""Private input types from which pydantic generates the JSON schemas of documents.
+"""Private types for Pydantic's metadata JSON schemas.
 
-These repeat the public document TypedDicts in a form pydantic builds a schema from.
-The types of a declaration have no `ReadOnly` member. pydantic warns about one. A v3
-group document declares `consolidated_metadata`.
+These TypedDicts mirror the public document types and omit `ReadOnly` qualifiers
+on declaration members because Pydantic warns about them.
 
-pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
+The validation schema describes the default context. The serialization schema
+also covers documents parsed with a context that has no definitions. If the
+serialization type excludes values the model can hold, Pydantic can drop object
+members or emit warnings.
+
+A v3 group's validation schema defines the inline `consolidated_metadata`
+structure. Its serialization schema accepts this member as an extra field with
+any JSON value.
+
+A v2 array's validation schema accepts `dtype` as a string or an array of field
+records. Its serialization schema allows any JSON value as an array element.
+
+Pydantic builds a schema from Python types. It cannot embed a JSON Schema that has its
 own `$defs`, such as the ones `zarr_metadata.json_schema` writes. The v3 document
 schemas are recursive and cannot be inlined either.
 `test_the_pydantic_schema_agrees_with_the_package_schema` checks that the two schemas
@@ -112,6 +123,29 @@ class ZarrV3GroupMetadataJSON(TypedDict, extra_items=JSONValue):
     consolidated_metadata: NotRequired[ZarrV3ConsolidatedMetadataEnvelopeJSON]
 
 
+class ZarrV3WrittenGroupMetadataJSON(TypedDict, extra_items=JSONValue):
+    """Serialization schema for v3 group metadata.
+
+    Pydantic treats `consolidated_metadata` as an extra field and preserves its
+    complete JSON value.
+    """
+
+    zarr_format: Literal[3]
+    node_type: Literal["group"]
+    attributes: NotRequired[Mapping[str, JSONValue]]
+
+
+class ZarrV3WrittenConsolidatedMetadataJSON(TypedDict, closed=True):
+    """Closed serialization schema for v3 inline consolidated metadata.
+
+    Each entry in `metadata` uses the serialization schema for a v3 array or group.
+    """
+
+    kind: Literal["inline"]
+    must_understand: Literal[False]
+    metadata: Mapping[str, ZarrV3ArrayMetadataJSON | ZarrV3WrittenGroupMetadataJSON]
+
+
 class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     """Schema input for a v2 array document merged with its attributes.
 
@@ -127,6 +161,25 @@ class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     shape: tuple[NonNegativeInt, ...]
     chunks: tuple[NonNegativeInt, ...]
     dtype: ZarrV2DataTypeMetadata
+    compressor: ZarrV2CodecMetadata | None
+    fill_value: JSONValue
+    order: Literal["C", "F"]
+    filters: ZarrV2FilterPipelineJSON | None
+    dimension_separator: NotRequired[Literal[".", "/"]]
+    attributes: NotRequired[Mapping[str, JSONValue]]
+
+
+class ZarrV2WrittenArrayMetadataJSON(TypedDict, extra_items=JSONValue):
+    """Serialization schema for v2 array metadata merged with its attributes.
+
+    `dtype` accepts a string or an array of JSON values so Pydantic can preserve
+    unclaimed structured data types.
+    """
+
+    zarr_format: Literal[2]
+    shape: tuple[NonNegativeInt, ...]
+    chunks: tuple[NonNegativeInt, ...]
+    dtype: str | tuple[JSONValue, ...]
     compressor: ZarrV2CodecMetadata | None
     fill_value: JSONValue
     order: Literal["C", "F"]
@@ -156,9 +209,12 @@ __all__ = [
     "ZarrV2ArrayMetadataJSON",
     "ZarrV2ConsolidatedMetadataJSON",
     "ZarrV2GroupMetadataJSON",
+    "ZarrV2WrittenArrayMetadataJSON",
     "ZarrV3ArrayMetadataJSON",
     "ZarrV3ConsolidatedMetadataEnvelopeJSON",
     "ZarrV3ConsolidatedMetadataJSON",
     "ZarrV3DeclarationJSON",
     "ZarrV3GroupMetadataJSON",
+    "ZarrV3WrittenConsolidatedMetadataJSON",
+    "ZarrV3WrittenGroupMetadataJSON",
 ]

@@ -128,6 +128,9 @@ from zarr_metadata._pydantic_schema import (
     ZarrV2GroupMetadataJSON as _ZarrV2GroupMetadataSchema,
 )
 from zarr_metadata._pydantic_schema import (
+    ZarrV2WrittenArrayMetadataJSON as _ZarrV2WrittenArrayMetadataSchema,
+)
+from zarr_metadata._pydantic_schema import (
     ZarrV3ArrayMetadataJSON as _ZarrV3ArrayMetadataSchema,
 )
 from zarr_metadata._pydantic_schema import (
@@ -135,6 +138,12 @@ from zarr_metadata._pydantic_schema import (
 )
 from zarr_metadata._pydantic_schema import (
     ZarrV3GroupMetadataJSON as _ZarrV3GroupMetadataSchema,
+)
+from zarr_metadata._pydantic_schema import (
+    ZarrV3WrittenConsolidatedMetadataJSON as _ZarrV3WrittenConsolidatedMetadataSchema,
+)
+from zarr_metadata._pydantic_schema import (
+    ZarrV3WrittenGroupMetadataJSON as _ZarrV3WrittenGroupMetadataSchema,
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._claims import ContextConflictError
@@ -491,7 +500,9 @@ ZarrV2ArrayMetadataField = Annotated[
         ),
         json_schema_input_type=_ZarrV2ArrayMetadataSchema,
     ),
-    PlainSerializer(_model.ZarrV2ArrayMetadata.to_json, return_type=_ZarrV2ArrayMetadataSchema),
+    PlainSerializer(
+        _model.ZarrV2ArrayMetadata.to_json, return_type=_ZarrV2WrittenArrayMetadataSchema
+    ),
 ]
 """The field type for a Zarr v2 array document (`.zarray` merged with `.zattrs`)."""
 
@@ -507,7 +518,9 @@ ZarrV3GroupMetadataField = Annotated[
         ),
         json_schema_input_type=_ZarrV3GroupMetadataSchema,
     ),
-    PlainSerializer(_model.ZarrV3GroupMetadata.to_json, return_type=_ZarrV3GroupMetadataSchema),
+    PlainSerializer(
+        _model.ZarrV3GroupMetadata.to_json, return_type=_ZarrV3WrittenGroupMetadataSchema
+    ),
 ]
 """The field type for a Zarr v3 group document (`zarr.json` content)."""
 
@@ -541,7 +554,7 @@ ZarrV3ConsolidatedMetadataField = Annotated[
     ),
     PlainSerializer(
         _model.ZarrV3ConsolidatedMetadata.to_json,
-        return_type=_ZarrV3ConsolidatedMetadataSchema,
+        return_type=_ZarrV3WrittenConsolidatedMetadataSchema,
     ),
 ]
 """The field type for Zarr v3 inline consolidated metadata."""
@@ -565,22 +578,43 @@ ZarrV2ConsolidatedMetadataField = Annotated[
 ]
 """The field type for a Zarr v2 `.zmetadata` document."""
 
-_FIELD_PARTS: Final[Mapping[type[Any], tuple[ZarrV3Context | ZarrV2Context, object]]] = (
+_FIELD_PARTS: Final[Mapping[type[Any], tuple[ZarrV3Context | ZarrV2Context, object, object]]] = (
     MappingProxyType(
         {
-            _model.ZarrV3ArrayMetadata: (CORE_AND_EXTENSIONS_CONTEXT, _ZarrV3ArrayMetadataSchema),
-            _model.ZarrV2ArrayMetadata: (CORE_V2_CONTEXT, _ZarrV2ArrayMetadataSchema),
-            _model.ZarrV3GroupMetadata: (CORE_AND_EXTENSIONS_CONTEXT, _ZarrV3GroupMetadataSchema),
-            _model.ZarrV2GroupMetadata: (CORE_V2_CONTEXT, _ZarrV2GroupMetadataSchema),
+            _model.ZarrV3ArrayMetadata: (
+                CORE_AND_EXTENSIONS_CONTEXT,
+                _ZarrV3ArrayMetadataSchema,
+                _ZarrV3ArrayMetadataSchema,
+            ),
+            _model.ZarrV2ArrayMetadata: (
+                CORE_V2_CONTEXT,
+                _ZarrV2ArrayMetadataSchema,
+                _ZarrV2WrittenArrayMetadataSchema,
+            ),
+            _model.ZarrV3GroupMetadata: (
+                CORE_AND_EXTENSIONS_CONTEXT,
+                _ZarrV3GroupMetadataSchema,
+                _ZarrV3WrittenGroupMetadataSchema,
+            ),
+            _model.ZarrV2GroupMetadata: (
+                CORE_V2_CONTEXT,
+                _ZarrV2GroupMetadataSchema,
+                _ZarrV2GroupMetadataSchema,
+            ),
             _model.ZarrV3ConsolidatedMetadata: (
                 CORE_AND_EXTENSIONS_CONTEXT,
                 _ZarrV3ConsolidatedMetadataSchema,
+                _ZarrV3WrittenConsolidatedMetadataSchema,
             ),
-            _model.ZarrV2ConsolidatedMetadata: (CORE_V2_CONTEXT, _ZarrV2ConsolidatedMetadataSchema),
+            _model.ZarrV2ConsolidatedMetadata: (
+                CORE_V2_CONTEXT,
+                _ZarrV2ConsolidatedMetadataSchema,
+                _ZarrV2ConsolidatedMetadataSchema,
+            ),
         }
     )
 )
-"""The default context and the document's pydantic schema, for each model class."""
+"""Default context, validation type, and serialization type for each model class."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -627,17 +661,16 @@ class InContext:
         if parts is None:
             msg = f"InContext annotates a model class of zarr_metadata.model, got {source!r}"
             raise TypeError(msg)
-        default, schema = parts
+        default, read, written = parts
         cls: type[Any] = source
-        document = handler.generate_schema(schema)
         return core_schema.no_info_before_validator_function(
             _read_in(
                 cls, cls.from_json, cls.refined_in, require_context(self.context, type(default))
             ),
             core_schema.is_instance_schema(cls),
-            json_schema_input_schema=document,
+            json_schema_input_schema=handler.generate_schema(read),
             serialization=core_schema.plain_serializer_function_ser_schema(
-                cls.to_json, return_schema=document
+                cls.to_json, return_schema=handler.generate_schema(written)
             ),
         )
 
