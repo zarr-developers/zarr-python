@@ -611,6 +611,7 @@ async def test_list_dir_http_yields_only_children(tmp_path: pathlib.Path) -> Non
     with a trailing "/".
     Regression test for https://github.com/zarr-developers/zarr-python/issues/3575,
     where the site-root link surfaced as a group member named "".
+    The "a%2Bb" link also covers #2076: percent-encoded names are decoded.
     """
     pytest.importorskip("aiohttp")
     links = [
@@ -622,6 +623,7 @@ async def test_list_dir_http_yields_only_children(tmp_path: pathlib.Path) -> Non
         "?sort=name",
         "a/",
         "a",
+        "a%2Bb",
         "b",
         "./d",
         ".zgroup",
@@ -645,7 +647,7 @@ async def test_list_dir_http_yields_only_children(tmp_path: pathlib.Path) -> Non
             store.close()
             server.shutdown()
 
-    assert sorted(observed) == [".zgroup", "a", "b", "c", "d"]
+    assert sorted(observed) == [".zgroup", "a", "a+b", "b", "c", "d"]
 
 
 @pytest.mark.parametrize("names", [("a+b", "a%2Bb"), ("a#b",)], ids=["percent", "hash"])
