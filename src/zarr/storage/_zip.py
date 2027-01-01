@@ -226,12 +226,22 @@ class ZipStore(Store):
                 "archive it wrote cannot be read back"
             )
 
-        self._zf = zipfile.ZipFile(
-            self.path if self.path is not None else self._fileobj,  # type: ignore[arg-type]
-            mode=self._zmode,
-            compression=self.compression,
-            allowZip64=self.allowZip64,
-        )
+        try:
+            self._zf = zipfile.ZipFile(
+                self.path if self.path is not None else self._fileobj,  # type: ignore[arg-type]
+                mode=self._zmode,
+                compression=self.compression,
+                allowZip64=self.allowZip64,
+            )
+        except FileNotFoundError as e:
+            if self._zmode != "r":
+                raise
+            raise FileNotFoundError(
+                e.errno,
+                "a ZipStore opened with mode='r' reads an existing zip file; "
+                "create it first, e.g. with mode='w'",
+                e.filename,
+            ) from e
         # "w" truncates and "x" refuses an existing file. Both apply only to the
         # first open: reopening after close(), move(), or unpickling must keep
         # the entries already written.
