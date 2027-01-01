@@ -54,9 +54,8 @@ _pool_lock = threading.Lock()
 
 def _resolve_max_workers() -> int:
     """Helper for getting the maximum number of workers available to the `FusedCodecPipeline`"""
-    import os as _os
-
-    default = _os.cpu_count() or 1
+    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)
+    default = cpu_count() or 1
     cfg = config.get("codec_pipeline.max_workers", default=None)
     if cfg is None:
         return default
