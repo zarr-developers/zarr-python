@@ -3691,7 +3691,11 @@ async def _iter_members_deep(
         if is_group and do_recursion:
             node = cast("AsyncGroup", node)
             to_recurse[name] = _iter_members_deep(
-                node, max_depth=new_depth, skip_keys=skip_keys, semaphore=semaphore
+                node,
+                max_depth=new_depth,
+                skip_keys=skip_keys,
+                semaphore=semaphore,
+                use_consolidated_for_children=use_consolidated_for_children,
             )
 
     for prefix, subgroup_iter in to_recurse.items():
