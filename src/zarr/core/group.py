@@ -51,6 +51,7 @@ from zarr.core.json_parse import parse_field
 from zarr.core.metadata import ArrayV2Metadata, ArrayV3Metadata
 from zarr.core.metadata.io import (
     encode_documents,
+    read_documents,
     save_metadata,
     save_new_metadata,
     store_documents,
@@ -868,7 +869,8 @@ class AsyncGroup:
         # In place, so every handle sharing this consolidated metadata (a parent's or a
         # subgroup's) sees the deletion.
         consolidated.metadata.pop(key, None)
-        await store_documents(self.store_path, encode_documents(self.store_path, self.metadata))
+        metadata = await self._metadata_to_store(self.metadata)
+        await store_documents(self.store_path, encode_documents(self.store_path, metadata))
 
     async def get[DefaultT](
         self, key: str, default: DefaultT | None = None
@@ -958,6 +960,24 @@ class AsyncGroup:
 
     async def _save_metadata(self, ensure_parents: bool = False) -> None:
         await save_metadata(self.store_path, self.metadata, ensure_parents=ensure_parents)
+
+    async def _metadata_to_store(self, metadata: GroupMetadata) -> GroupMetadata:
+        """`metadata` without consolidated metadata, unless the group's own documents hold it.
+
+        A group read from its parent's consolidated metadata carries its part of it. Storing
+        that part with the group would hide members added to the group later. The root group
+        has no parent, so its documents are not read.
+        """
+        if metadata.consolidated_metadata is None or not self.path:
+            return metadata
+        key = ZMETADATA_V2_JSON if metadata.zarr_format == 2 else ZARR_JSON
+        document = (await read_documents(self.store_path, [key])).get(key)
+        if document is not None and (
+            metadata.zarr_format == 2
+            or buffer_to_json_object(document).get("consolidated_metadata") is not None
+        ):
+            return metadata
+        return replace(metadata, consolidated_metadata=None)
 
     @property
     def path(self) -> str:
@@ -1382,7 +1402,7 @@ class AsyncGroup:
         self.metadata.attributes.update(new_attributes)
 
         # Write new metadata
-        await self._save_metadata()
+        await save_metadata(self.store_path, await self._metadata_to_store(self.metadata))
 
         return self
 
@@ -2253,7 +2273,8 @@ class Group(SyncMixin):
         new_metadata = replace(self.metadata, attributes=new_attributes)
 
         # Write new metadata
-        to_save = new_metadata.to_buffer_dict(default_buffer_prototype())
+        stored_metadata = await self._async_group._metadata_to_store(new_metadata)
+        to_save = stored_metadata.to_buffer_dict(default_buffer_prototype())
         awaitables = [set_or_delete(self.store_path / key, value) for key, value in to_save.items()]
         await asyncio.gather(*awaitables)
 
