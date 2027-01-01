@@ -51,9 +51,11 @@ reader reports from [`zarr_metadata.problems`](problems.md).
 
 ## Top-level names
 
-Two cross-cutting types are also exported from the top-level
-`zarr_metadata` namespace: `JSONValue`, documented in
-[`zarr_metadata.typed_json`](typed_json.md), and `ZarrV3NamedConfigJSON`,
+Cross-cutting types are also exported from the top-level `zarr_metadata`
+namespace. `JSONValue` is documented in
+[`zarr_metadata.typed_json`](typed_json.md). `ZarrV3ExtensionName`,
+`ZarrV3DeclarationJSON`, `ZarrV3NamedConfigJSON`,
+`ZarrV3MandatoryDeclarationJSON` and `ZarrV3MandatoryNamedConfigJSON` are
 documented in [`zarr_metadata.v3`](v3/index.md).
 
 The package version is exported only from the top level:

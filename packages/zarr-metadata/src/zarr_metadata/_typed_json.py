@@ -16,7 +16,9 @@ A number type may carry bounds. An integer type may carry a step. An array or st
 type may carry bounds on its length. They are written with annotated-types, for example
 `Annotated[int, Interval(ge=0, le=9)]`, `Annotated[int, MultipleOf(4)]` or
 `Annotated[tuple[int, ...], MinLen(1)]`. A value outside the bounds is a problem.
-`constraints_of` lists the supported constraints.
+`constraints_of` lists the supported constraints. A string type may also carry a regular
+expression that it must match, written with the package's `Pattern`:
+`Annotated[str, Pattern("^[a-z]+$")]`. A string that does not match is a problem.
 
 A TypedDict is read as the typing spec defines it. This is not always what its runtime
 attributes say. `typeddict_keys` reads which keys the TypedDict declares, the type of
@@ -41,6 +43,7 @@ from __future__ import annotations
 import functools
 import math
 import operator
+import re
 import sys
 import types
 import typing
@@ -52,7 +55,6 @@ from typing import (
     TYPE_CHECKING,
     Annotated,
     Final,
-    ForwardRef,
     Literal,
     Never,
     NewType,
@@ -77,6 +79,7 @@ from zarr_metadata._json import (
     choices,
     copied,
     is_array,
+    is_canonical_json,
     is_list_or_tuple,
     is_object,
     listed,
@@ -88,6 +91,7 @@ from zarr_metadata._json import (
     shown,
     with_input,
 )
+from zarr_metadata._pattern import Pattern
 
 if TYPE_CHECKING:
     from collections.abc import Sized
@@ -561,17 +565,16 @@ def _extra_items_type(typeddict: type, extra_items: object) -> object:
     TypeError
         If a name in `extra_items` does not resolve in the module.
     """
-    if isinstance(extra_items, (str, ForwardRef)):
-        holder = type(
-            "_ExtraItems",
-            (),
-            {"__annotations__": {"extra": extra_items}, "__module__": typeddict.__module__},
-        )
-        try:
-            extra_items = get_type_hints(holder, include_extras=True)["extra"]
-        except NameError as error:
-            msg = f"{typeddict.__name__}: {error}; its extra_items must resolve in its module"
-            raise TypeError(msg) from error
+    holder = type(
+        "_ExtraItems",
+        (),
+        {"__annotations__": {"extra": extra_items}, "__module__": typeddict.__module__},
+    )
+    try:
+        extra_items = get_type_hints(holder, include_extras=True)["extra"]
+    except NameError as error:
+        msg = f"{typeddict.__name__}: {error}; its extra_items must resolve in its module"
+        raise TypeError(msg) from error
     return unqualified(extra_items)
 
 
@@ -1092,12 +1095,19 @@ def _by_tag(branches: Sequence[Branch], tag: Tag, value: object, loc: Loc) -> Pa
     A missing tag, or a tag value no branch has, is one problem at the tag's location.
     """
     key, picks = tag
-    if not is_object(value) or key not in value:
+    if not is_object(value):
+        return value, (missing_key(loc, key),)
+    deep = _too_deep(value, loc)
+    if len(deep) != 0:
+        return value, deep
+    if key not in value:
         return value, (missing_key(loc, key),)
     said = value[key]
     if not _plain(said) and not _container(said):
         refined, found = refine_json(said, (*loc, key))
-        said = said if len(found) != 0 else refined
+        if len(found) != 0:
+            return value, found
+        said = refined
     index = picks.get((type(said), said)) if _hashable(said) else None
     if index is None:
         return value, (outside_of((*loc, key), said, tuple(entry for _, entry in picks)),)
@@ -1302,13 +1312,13 @@ _CONSTRAINTS: Final[Mapping[str, _Constraint]] = {
 The name is also the attribute of the marker that holds the bound.
 """
 
-_NAMES: Final = tuple(each.marker.__name__ for each in _CONSTRAINTS.values())
-"""The names of the supported markers, in the order of `_CONSTRAINTS`."""
+_NAMES: Final = (*(each.marker.__name__ for each in _CONSTRAINTS.values()), Pattern.__name__)
+"""The names of the supported markers: those of `_CONSTRAINTS`, in its order, then `Pattern`."""
 
 _MARKERS: Final = f"{', '.join(_NAMES[:-1])} and {_NAMES[-1]}"
 """The supported markers as a `TypeError` message lists them.
 
-The value is "Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen".
+The value is "Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern".
 """
 
 _MEASURED: Final[Mapping[str, str]] = {
@@ -1350,7 +1360,8 @@ def constraints_of(metadata: Sequence[object]) -> dict[str, int | float]:
     - `MinLen` and `MaxLen` bound the length of an array or a string.
     - `Interval` and `Len` unpack to the constraints above.
 
-    A note (a string or a `Doc`) does not constrain the value and is skipped.
+    A note (a string or a `Doc`) does not constrain the value and is skipped. A `Pattern`
+    is skipped too. `patterns_of` reads it.
 
     A bound is stored as the number it equals, which is an `int` when the number is
     whole. `Ge(True)`, `Ge(1.0)` and `Ge(1)` are the same bound. Python's `Annotated`
@@ -1382,7 +1393,7 @@ def constraints_of(metadata: Sequence[object]) -> dict[str, int | float]:
     """
     said: dict[str, int | float] = {}
     for item in _unpacked(metadata):
-        if isinstance(item, (str, typing_extensions.Doc)):
+        if isinstance(item, (str, typing_extensions.Doc, Pattern)):
             continue
         name = next(
             (name for name, each in _CONSTRAINTS.items() if isinstance(item, each.marker)), None
@@ -1492,6 +1503,114 @@ def _constrainable(inner: object, said: Constraints) -> None:
         if any(shape not in _CONSTRAINTS[name].keywords for name in names):
             msg = f"{', '.join(names)}: {applies}, and {describe(inner)} is not one"
             raise TypeError(msg)
+
+
+def patterns_of(metadata: Sequence[object]) -> tuple[Pattern, ...]:
+    """Return each `Pattern` in the metadata of an `Annotated` type, in the order written.
+
+    Parameters
+    ----------
+    metadata : Sequence of object
+        The metadata that `strip_annotation` returns.
+
+    Returns
+    -------
+    tuple of Pattern
+        The patterns.
+    """
+    return tuple(item for item in _unpacked(metadata) if isinstance(item, Pattern))
+
+
+def _pattern_within(inner: object) -> Pattern | None:
+    """Return the first `Pattern` on a `NewType` or a type alias that `inner` is built from."""
+    seen: set[object] = set()
+    while (isinstance(inner, NewType) or is_alias(inner)) and inner not in seen:
+        seen.add(inner)
+        within = inner.__supertype__ if isinstance(inner, NewType) else alias_value(inner)
+        inner, metadata = strip_annotation(within)
+        patterns = patterns_of(metadata)
+        if len(patterns) != 0:
+            return patterns[0]
+    return None
+
+
+def _limits(inner: object, metadata: Sequence[object]) -> tuple[Constraints, Pattern | None]:
+    """Return the constraints and the pattern in `metadata`, the metadata of the type `inner`.
+
+    Raises
+    ------
+    TypeError
+        If the checker does not support an item of the metadata. If a constraint is on a
+        type it does not limit. If a pattern is on a type that is not a string. If the
+        type carries two patterns, counting one on a `NewType` or a type alias it is
+        built from.
+    """
+    said = constraints_of(metadata)
+    _constrainable(inner, said)
+    patterns = patterns_of(metadata)
+    if len(patterns) == 0:
+        return said, None
+    if shape_of(inner) != "str":
+        msg = f"{patterns[0]!r}: a pattern is on a string, and {describe(inner)} is not one"
+        raise TypeError(msg)
+    second = patterns[1] if len(patterns) > 1 else _pattern_within(inner)
+    if second is not None:
+        msg = (
+            f"a string type carries one pattern, and this one carries {patterns[0]!r} and "
+            f"{second!r}; write one expression for both"
+        )
+        raise TypeError(msg)
+    return said, patterns[0]
+
+
+def matching(parse: Parser, description: str, pattern: Pattern) -> Parser:
+    """Wrap `parse`, the parser of a string type, to also check `pattern`.
+
+    A string that does not match is one `invalid_value` problem. Its message says what
+    `pattern.expected` says, for example 'expected lower-case letters, got "A"'. With no
+    `expected` it shows the expression: 'expected a string that matches the pattern
+    ^[a-z]+$, got "A"'. The `ctx` of the problem holds the expression as `pattern`, the
+    name pydantic uses.
+
+    The pattern is checked only when `parse` reports no problem, the same as a bound.
+
+    Parameters
+    ----------
+    parse : Parser
+        The parser of the string type.
+    description : str
+        The description of the type that `describe` returns.
+    pattern : Pattern
+        The pattern to check.
+
+    Returns
+    -------
+    Parser
+        The wrapped parser.
+    """
+    expected = (
+        f"{description} that matches the pattern {pattern.pattern}"
+        if pattern.expected is None
+        else pattern.expected
+    )
+    ctx: dict[str, JSONValue] = {"pattern": pattern.pattern}
+    search = re.compile(pattern.pattern).search
+    return functools.partial(_parse_matching, parse, search, f"expected {expected}", ctx)
+
+
+def _parse_matching(
+    parse: Parser,
+    search: Callable[[str], object],
+    expected: str,
+    ctx: Mapping[str, JSONValue],
+    value: object,
+    loc: Loc,
+) -> Parsed:
+    typed, found = parse(value, loc)
+    if len(found) != 0 or search(cast("str", typed)) is not None:
+        return typed, found
+    message = f"{expected}, got {shown(value)}"
+    return typed, (ValidationProblem(loc, message, "invalid_value", ctx=ctx),)
 
 
 def constrained(
@@ -1628,7 +1747,7 @@ def _union(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
         member = _compile(branch, leaf, building)
         if member is None:
             return None
-        typeddict = strip_annotation(branch)[0]
+        typeddict = _unaliased(branch)
         keys = (
             frozenset(typeddict_keys(typeddict).members)
             if isinstance(typeddict, type) and is_typeddict(typeddict)
@@ -1671,7 +1790,7 @@ def _tag(arguments: Sequence[object]) -> Tag | None:
     A union of configurations writes this discriminator as `name`. None when a branch is
     not a TypedDict or no key qualifies.
     """
-    typeddicts = [strip_annotation(argument)[0] for argument in arguments]
+    typeddicts = [_unaliased(argument) for argument in arguments]
     if not all(isinstance(typed, type) and is_typeddict(typed) for typed in typeddicts):
         return None
     keys = [typeddict_keys(cast("type", typed)) for typed in typeddicts]
@@ -1681,7 +1800,7 @@ def _tag(arguments: Sequence[object]) -> Tag | None:
     for key in sorted(shared):
         picks: dict[tuple[type, object], int] = {}
         for index, each in enumerate(keys):
-            annotation = strip_annotation(each.members[key][0])[0]
+            annotation = _unaliased(each.members[key][0])
             if get_origin(annotation) is not Literal:
                 break
             values: tuple[object, ...] = get_args(annotation)
@@ -1721,14 +1840,19 @@ def _recursive(
     """Return the parser `compile_` builds for `key`.
 
     `key` is a TypedDict or alias that may refer to itself. None when `compile_` returns
-    None.
+    None, or when an alias resolves back to itself without passing through a container.
     """
     if key in building:
         return building[key]
     built: list[Parser] = []
-    building[key] = lambda value, loc: built[0](value, loc)
+
+    def placeholder(value: object, loc: Loc) -> Parsed:
+        return built[0](value, loc)
+
+    building[key] = placeholder
     parser = compile_()
-    if parser is None:
+    if parser is None or parser is placeholder:
+        building.pop(key, None)
         return None
     built.append(parser)
     building[key] = parser
@@ -1748,8 +1872,8 @@ def _object(typeddict: type, leaf: Leaf, building: _Building) -> Parser | None:
             return object_of(members, None)
         if keys.open:
             # Any JSON value is allowed. A note does not change that, and a
-            # bound cannot apply, but the metadata is still checked.
-            _constrainable(object, constraints_of(strip_annotation(keys.extra_items)[1]))
+            # bound or a pattern cannot apply, but the metadata is still checked.
+            _limits(object, strip_annotation(keys.extra_items)[1])
             return object_of(members, _JSON)
         extra = _compile(keys.extra_items, leaf, building)
         return None if extra is None else object_of(members, extra)
@@ -1763,10 +1887,26 @@ def _alias(
     return _recursive(alias, building, lambda: _compile(alias_value(alias), leaf, building))
 
 
+_LITERAL_TYPES: Final[frozenset[type]] = frozenset({str, int, bool, types.NoneType})
+
+
+def _safe_repr(value: object) -> str:
+    """Return `repr(value)`, falling back to its type name when `repr` fails (e.g., huge ints)."""
+    try:
+        return repr(value)
+    except ValueError:
+        return f"<{type(value).__name__}>"
+
+
+def _literal_value(value: object) -> bool:
+    """Return whether `value` is a plain JSON literal (not an enum, bytes, or huge int)."""
+    return type(value) in _LITERAL_TYPES and is_canonical_json(value)
+
+
 def _literal(inner: object) -> Parser | None:
     values: tuple[object, ...] = get_args(inner)
-    if not all(value is None or isinstance(value, (str, int)) for value in values):
-        return None  # an enum member, or bytes: a JSON document cannot hold these
+    if not all(_literal_value(value) for value in values):
+        return None  # an enum member, bytes, or unwritable int: JSON cannot hold these
     # Sort the values, because `get_args` may not report them in the order
     # this `Literal` was written in. Two `Literal`s over the same values
     # compare and hash equal, so every later one resolves to the first one
@@ -1781,12 +1921,16 @@ def _compile(annotation: object, leaf: Leaf, building: _Building) -> Parser | No
     parse = _compile_type(inner, leaf, building)
     if parse is None or len(metadata) == 0:
         return parse
-    said = constraints_of(metadata)
-    if len(said) == 0:
+    if len(constraints_of(metadata)) == 0 and len(patterns_of(metadata)) == 0:
         return parse
-    _constrainable(inner, said)
-    unit = "character" if shape_of(inner) == "str" else "element"
-    return constrained(parse, describe(inner), said, unit)
+    said, pattern = _limits(inner, metadata)
+    if len(said) != 0:
+        unit = "character" if shape_of(inner) == "str" else "element"
+        parse = constrained(parse, describe(inner), said, unit)
+    # A string outside its length bounds is reported once, by the bounds.
+    if pattern is not None:
+        parse = matching(parse, describe(inner), pattern)
+    return parse
 
 
 def _compile_type(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
@@ -1894,12 +2038,22 @@ def parser(annotation: object, leaf: Leaf) -> Parser:
         If the annotation, or a part of it, has no parser. For a TypedDict, the message
         names the part.
     """
-    found = parser_for(annotation, leaf)
+    try:
+        found = parser_for(annotation, leaf)
+    except TypeError as error:
+        inner = strip_annotation(annotation)[0]
+        if isinstance(inner, type) and is_typeddict(inner):
+            unread = unread_in(inner, leaf)
+            if unread is not None:
+                if unread.constraint:
+                    raise UnreadConstraintError(unread.message) from error
+                raise TypeError(unread.message) from error
+        raise
     if found is None:
         inner = strip_annotation(annotation)[0]
         unread = unread_in(inner, leaf) if isinstance(inner, type) and is_typeddict(inner) else None
         if unread is None:
-            msg = f"{annotation!r} is not a shape JSON takes"
+            msg = f"{_safe_repr(annotation)} is not a shape JSON takes"
             raise TypeError(msg)
         if unread.constraint:
             raise UnreadConstraintError(unread.message)
@@ -2042,7 +2196,7 @@ def _metadata_problem(inner: object, metadata: tuple[object, ...]) -> TypeError 
     does not limit. None when the checker supports the metadata, such as a note.
     """
     try:
-        _constrainable(inner, constraints_of(metadata))
+        _limits(inner, metadata)
     except TypeError as error:
         return error
     return None
@@ -2173,7 +2327,7 @@ class Schemas:
         The schema is that of the type, with the constraints and notes from `Annotated`.
         Each constraint becomes the matching JSON Schema keyword. `Ge(0)` becomes
         `minimum`. `MinLen(1)` becomes `minItems` on an array and `minLength` on a
-        string. A `Doc` becomes the `description`.
+        string. A `Pattern` becomes `pattern`. A `Doc` becomes the `description`.
 
         The schema keeps both the type's bounds and the bounds of its `NewType`, or of
         the fixed length of its tuple, because the checker applies both. When both set
@@ -2206,8 +2360,7 @@ class Schemas:
         ]
         if len(notes) != 0:
             schema = {**schema, "description": "\n\n".join(notes)}
-        said = constraints_of(metadata)
-        _constrainable(inner, said)
+        said, pattern = _limits(inner, metadata)
         shape = shape_of(inner)
         for name, bound in said.items():
             constraint = _CONSTRAINTS[name]
@@ -2215,6 +2368,8 @@ class Schemas:
             held = cast("int | float | None", schema.get(keyword))
             kept = bound if held is None else _STRICTER[constraint.slot](held, bound)
             schema = {**schema, keyword: kept}
+        if pattern is not None:
+            schema = {**schema, "pattern": pattern.pattern}
         return schema
 
     def object_of(self, typeddict: type) -> JSONSchema:
@@ -2342,10 +2497,14 @@ class Schemas:
             return {}
         origin = get_origin(inner)
         if origin is Literal:
+            raw_values: tuple[object, ...] = get_args(inner)
+            if not all(_literal_value(entry) for entry in raw_values):
+                msg = f"{_safe_repr(inner)} is not a shape JSON takes"
+                raise TypeError(msg)
             # Sort the values, as `_literal` does: `get_args` reports a
             # `Literal`'s values in the order of the first equal `Literal`
             # built in the process.
-            values: list[JSONValue] = sorted(get_args(inner), key=repr)
+            values: list[JSONValue] = sorted(cast("tuple[JSONValue, ...]", raw_values), key=repr)
             return {"const": values[0]} if len(values) == 1 else {"enum": values}
         if is_union(inner):
             return {"anyOf": [self.of(branch) for branch in get_args(inner)]}
@@ -2399,7 +2558,8 @@ def json_schema(shape: type) -> JSONSchema:
     - A TypedDict becomes an object with its keys, its required keys, and what any other
       key may hold (nothing, for a closed TypedDict).
     - A constraint becomes the matching JSON Schema keyword. `Ge(0)` becomes `minimum`.
-      `MinLen(1)` becomes `minItems` on an array and `minLength` on a string.
+      `MinLen(1)` becomes `minItems` on an array and `minLength` on a string. A
+      `Pattern` becomes `pattern`.
     - A `Doc` becomes the `description`. Only a `Doc` produces a description. Docstrings
       are for Python readers and are not used.
     - A `Literal` becomes its values.
@@ -2445,6 +2605,7 @@ __all__ = [
     "Loc",
     "Parsed",
     "Parser",
+    "Pattern",
     "Qualifier",
     "SchemaLeaf",
     "Schemas",
@@ -2465,12 +2626,14 @@ __all__ = [
     "is_union",
     "json_schema",
     "mapping_of",
+    "matching",
     "no_leaf",
     "no_schema_leaf",
     "object_of",
     "one_of",
     "parser",
     "parser_for",
+    "patterns_of",
     "problem",
     "qualifiers",
     "sequence_of",

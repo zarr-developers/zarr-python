@@ -25,7 +25,7 @@ This module holds what both formats share:
   context read.
 - `fill_value_problems`, `canonical_fill_value`, `default_fill_value` and
   `named_fill_value`, which take a data type declaration a context read.
-- `ScopeConflictError`, `Conflict` and `ClaimKey`, which describe a name filed with
+- `ContextConflictError`, `Conflict` and `ClaimKey`, which describe a name filed with
   two different definitions.
 
 **Reading JSON.** There are three steps. Each feeds the next, and each can be used
@@ -113,6 +113,8 @@ The TypedDict follows these rules:
 - An integer's type may carry one step, `MultipleOf`.
 - An array's or a string's type may bound its length with `MinLen`, `MaxLen` and
   `Len`. `Annotated[tuple[int, ...], MinLen(1)]` is never empty.
+- A string's type may carry a regular expression that the string must match, written
+  with `Pattern` from `zarr_metadata.typed_json`.
 - `Annotated` may also carry a note, as a string or a `Doc`. Any other metadata,
   such as a `Predicate`, is rejected when the definition is built. The checker would
   not enforce it.
@@ -208,7 +210,7 @@ contexts have equal hashes.
 
 - `context.union(*others)` returns the smallest context that contains each of them.
   It adds definitions to a context and keeps the ones it has. It raises a
-  `ScopeConflictError` that names each name filed with two different definitions.
+  `ContextConflictError` that names each name filed with two different definitions.
 - `context.copy(update={...})` replaces whole each slot it is given and keeps the
   others. It takes a slot as definitions or as a mapping by name. For example,
   `context.copy(update={"codecs": {**context.codecs, "gzip": MY_GZIP}})` replaces
@@ -302,6 +304,11 @@ CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(codecs=[ACME_LZ4]))
 """
 
 from zarr_metadata._common import EmptyConfiguration
+from zarr_metadata.definition._claims import (
+    ClaimKey,
+    Conflict,
+    ContextConflictError,
+)
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
     ConstantFillValue,
@@ -321,11 +328,6 @@ from zarr_metadata.definition._definition import (
     resolve,
     with_problems,
 )
-from zarr_metadata.definition._scope import (
-    ClaimKey,
-    Conflict,
-    ScopeConflictError,
-)
 
 __all__ = [
     "AcceptedDeclaration",
@@ -333,12 +335,12 @@ __all__ = [
     "Conflict",
     "ConstantFillValue",
     "Context",
+    "ContextConflictError",
     "Definition",
     "EmptyConfiguration",
     "Nested",
     "RefusedDeclaration",
     "ResolvedDeclaration",
-    "ScopeConflictError",
     "UnclaimedDeclaration",
     "WithFillValue",
     "canonical_fill_value",

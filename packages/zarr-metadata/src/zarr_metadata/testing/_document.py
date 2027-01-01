@@ -19,16 +19,16 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from hypothesis import reject
 from hypothesis import strategies as st
 
-from zarr_metadata.definition._definition import canonicalize
+from zarr_metadata.definition._definition import canonicalize, resolve
 from zarr_metadata.model import read_array_metadata_v3, read_consolidated_metadata_v3
 from zarr_metadata.testing._draw import (
     any_spelling,
+    context_of,
     data_type_declarations,
     data_type_names,
     fill_values_of,
     pipelines_for,
     read,
-    scope_of,
     strategy_for,
 )
 from zarr_metadata.testing._strategy import CHARACTERS, NOTHING_KNOWN
@@ -44,6 +44,7 @@ from zarr_metadata.v3._definition import (
     chunk_grid_lengths,
 )
 from zarr_metadata.v3._hierarchy import name_faults
+from zarr_metadata.v3._pipeline import codec_for_chunk, read_pipeline
 from zarr_metadata.v3.consolidated import (
     ZARR_V3_CONSOLIDATED_METADATA_KEY,
     ZarrV3ConsolidatedMetadataJSON,
@@ -121,11 +122,14 @@ def _spelled(
     """Return `declaration`, canonicalized when `spellings` is `"canonical"`."""
     if spellings == "all":
         return declaration
-    return cast("ZarrV3DeclarationJSON", canonicalize(declaration, kind, scope_of(strategies))[0])
+    return cast("ZarrV3DeclarationJSON", canonicalize(declaration, kind, context_of(strategies))[0])
 
 
 def spelled_pipeline(
-    pipeline: tuple[ZarrV3DeclarationJSON, ...], spellings: Spellings, strategies: Strategies
+    pipeline: tuple[ZarrV3DeclarationJSON, ...],
+    spellings: Spellings,
+    strategies: Strategies,
+    chunk: Chunk | None = None,
 ) -> tuple[ZarrV3DeclarationJSON, ...]:
     """Return each codec of `pipeline`, spelled as `spellings` says.
 
@@ -135,16 +139,33 @@ def spelled_pipeline(
         The codec declarations of a pipeline, as drawn.
     spellings : Spellings
         `"all"` returns each codec as it is. `"canonical"` returns its canonical
-        spelling.
+        spelling (including chunk-dependent `chunk_canonical` hooks when `chunk` is
+        given).
     strategies : Strategies
         The strategies whose context the codecs are read in.
+    chunk : Chunk or None, optional
+        The chunk the first codec receives. When provided and `spellings` is
+        `"canonical"`, each stage is simplified with `codec_for_chunk`.
 
     Returns
     -------
     tuple of ZarrV3DeclarationJSON
         The codecs, in the same order.
     """
-    return tuple(_spelled(codec, CodecDefinition, spellings, strategies) for codec in pipeline)
+    if spellings == "all":
+        return pipeline
+    if chunk is None:
+        return tuple(_spelled(codec, CodecDefinition, spellings, strategies) for codec in pipeline)
+    context = context_of(strategies)
+    resolved = tuple(resolve(codec, CodecDefinition, context)[0] for codec in pipeline)
+    stages, _ = read_pipeline(resolved, chunk)
+    return tuple(
+        cast(
+            "ZarrV3DeclarationJSON",
+            codec_for_chunk(stage) or _spelled(codec, CodecDefinition, spellings, strategies),
+        )
+        for codec, stage in zip(pipeline, stages, strict=True)
+    )
 
 
 def _extra_fields(kind: type[ExtraFieldDefinition[Any]]) -> SearchStrategy[dict[str, JSONValue]]:
@@ -179,8 +200,8 @@ def _chunk_grid(
     ValueError
         If the drawn grid does not fit `shape`.
     """
-    scope = scope_of(strategies)
-    definition = scope.chunk_grids[draw(st.sampled_from(sorted(scope.chunk_grids)))]
+    context = context_of(strategies)
+    definition = context.chunk_grids[draw(st.sampled_from(sorted(context.chunk_grids)))]
     found = cast("ChunkGridStrategy", strategy_for(definition, strategies))
     declaration = draw(any_spelling(definition, found.configurations(shape, strategies)))
     lengths, problems = chunk_grid_lengths(
@@ -196,8 +217,10 @@ def _chunk_grid(
 def _chunk_key_encoding(
     draw: st.DrawFn, spellings: Spellings, strategies: Strategies
 ) -> ZarrV3DeclarationJSON:
-    scope = scope_of(strategies)
-    definition = scope.chunk_key_encodings[draw(st.sampled_from(sorted(scope.chunk_key_encodings)))]
+    context = context_of(strategies)
+    definition = context.chunk_key_encodings[
+        draw(st.sampled_from(sorted(context.chunk_key_encodings)))
+    ]
     found = cast("ChunkKeyEncodingStrategy", strategy_for(definition, strategies))
     declaration = draw(any_spelling(definition, found.configurations(strategies)))
     return _spelled(declaration, ChunkKeyEncodingDefinition, spellings, strategies)
@@ -242,7 +265,8 @@ def array_document(
     read_data_type = read(data_type, DataTypeDefinition, strategies)
     shape = draw(shapes)
     chunk_grid, lengths = draw(_chunk_grid(shape, spellings, strategies))
-    pipeline = pipelines_for(Chunk(lengths, read_data_type), strategies)
+    chunk = Chunk(lengths, read_data_type)
+    pipeline = pipelines_for(chunk, strategies)
     if pipeline is None:
         reject()  # no array -> bytes codec the strategies hold takes this data type
     document: dict[str, Any] = {
@@ -253,7 +277,7 @@ def array_document(
         "chunk_grid": chunk_grid,
         "chunk_key_encoding": draw(_chunk_key_encoding(spellings, strategies)),
         "fill_value": draw(fill_values_of(read_data_type, strategies)),
-        "codecs": spelled_pipeline(draw(pipeline), spellings, strategies),
+        "codecs": spelled_pipeline(draw(pipeline), spellings, strategies, chunk),
     }
     if draw(st.booleans()):
         document["attributes"] = draw(_ATTRIBUTES)
@@ -262,7 +286,7 @@ def array_document(
     if draw(st.booleans()):
         document["dimension_names"] = draw(st.tuples(*(st.none() | _TEXT for _ in shape)))
     document.update(draw(_extra_fields(ArrayExtraFieldDefinition)))
-    problems = read_array_metadata_v3(document, context=scope_of(strategies)).problems
+    problems = read_array_metadata_v3(document, context=context_of(strategies)).problems
     if len(problems) != 0:
         msg = f"{document!r}, drawn as an array document, is refused: {problems!r}"
         raise ValueError(msg)
@@ -283,13 +307,13 @@ def check_arrays_can_be_drawn(strategies: Strategies) -> None:
         If `strategies` hold no data type, no chunk grid or no chunk key encoding, or
         no array -> bytes codec that takes a chunk with nothing known about it.
     """
-    scope = scope_of(strategies)
+    context = context_of(strategies)
     missing = [
         what
         for what, held in (
-            ("data type", scope.data_types),
-            ("chunk grid", scope.chunk_grids),
-            ("chunk key encoding", scope.chunk_key_encodings),
+            ("data type", context.data_types),
+            ("chunk grid", context.chunk_grids),
+            ("chunk key encoding", context.chunk_key_encodings),
         )
         if len(held) == 0
     ]
@@ -405,7 +429,7 @@ def consolidated_group_document(
         "must_understand": False,
         "metadata": cast("Any", metadata),
     }
-    problems = read_consolidated_metadata_v3(listing, context=scope_of(strategies)).problems
+    problems = read_consolidated_metadata_v3(listing, context=context_of(strategies)).problems
     if len(problems) != 0:
         msg = f"{listing!r}, drawn as consolidated metadata, is refused: {problems!r}"
         raise ValueError(msg)

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from zarr_metadata._common import JSONValue
-    from zarr_metadata.definition._scope import Claims
+    from zarr_metadata.definition._claims import Claims
 
 K = TypeVar("K", bound="Keyed")
 

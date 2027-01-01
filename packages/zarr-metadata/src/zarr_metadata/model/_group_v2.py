@@ -29,9 +29,9 @@ from zarr_metadata._json import (
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata.definition._claims import Conflict, ContextConflictError, claims_of
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import typed_document
-from zarr_metadata.definition._scope import Conflict, ScopeConflictError, claims_of
 from zarr_metadata.model._array_v2 import (
     ARRAY_FILE_ATTRIBUTES,
     ZarrV2ArrayMetadata,
@@ -69,8 +69,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from zarr_metadata._typed_json import Loc
+    from zarr_metadata.definition._claims import Claims
     from zarr_metadata.definition._definition import ResolvedDeclaration, UnclaimedDeclaration
-    from zarr_metadata.definition._scope import Claims
     from zarr_metadata.v2.attributes import ZarrV2AttributesStoreKey
     from zarr_metadata.v2.consolidated import ZarrV2ConsolidatedMetadataStoreKey
     from zarr_metadata.v2.group import ZarrV2GroupMetadataStoreKey
@@ -643,7 +643,7 @@ class ZarrV2GroupMetadata(Keyed):
     def refined_in(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2GroupMetadata:
         """Return this group holding `context`, refusing a context that conflicts.
 
-        On the other models, `refined_in` raises `ScopeConflictError` when `context`
+        On the other models, `refined_in` raises `ContextConflictError` when `context`
         contradicts a claim the model holds. A group has no declarations, so no context
         conflicts with it. For a group this is the same as `with_context`.
 
@@ -1170,7 +1170,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
 
         Raises
         ------
-        ScopeConflictError
+        ContextConflictError
             If `context` contradicts a claim. The error names each conflict, located
             under the node's `.zarray` entry.
         MetadataValidationError
@@ -1193,7 +1193,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
                 for conflict in located_conflicts(node.reading.declarations(), found.conflicts)
             )
         if len(conflicts) != 0:
-            raise ScopeConflictError(conflicts)
+            raise ContextConflictError(conflicts)
         return self.with_context(context)
 
     def refines(self, other: ZarrV2ConsolidatedMetadata) -> bool:
@@ -1436,9 +1436,16 @@ def _hierarchy_problems_v2(by_path: Mapping[str, Mapping[str, str]]) -> list[Val
     # does not have to list its own `.zgroup`.
     nodes: dict[str, NodeType] = {"/": "group"}
     for path, names in by_path.items():
-        if ZARR_V2_ARRAY_METADATA_STORE_KEY in names:
+        has_array = ZARR_V2_ARRAY_METADATA_STORE_KEY in names
+        has_group = ZARR_V2_GROUP_METADATA_STORE_KEY in names
+        if has_array and has_group:
+            # Dual .zarray + .zgroup is reported by `_read_node_v2`; do not
+            # classify as an array, which would trigger spurious "below an
+            # array" errors on children.
+            nodes[f"/{path}"] = "group"
+        elif has_array:
             nodes[f"/{path}"] = "array"
-        elif ZARR_V2_GROUP_METADATA_STORE_KEY in names:
+        elif has_group:
             nodes[f"/{path}"] = "group"
     problems: list[ValidationProblem] = []
     for found in tree_problems(nodes):
@@ -1484,6 +1491,14 @@ def _read_node_v2(
         ]
     key = zarray if zarray is not None else zgroup
     if key is None:
+        if zattrs is not None and not is_json_object(entries[zattrs]):
+            return None, [
+                ValidationProblem(
+                    ("metadata", zattrs),
+                    f"expected an object, got {shown(entries[zattrs])}",
+                    "invalid_type",
+                )
+            ]
         return None, []
     document = entries[key]
     if not is_json_object(document):

@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
-from typing_extensions import TypeAliasType
+from typing_extensions import TypeAliasType, is_typeddict
 
 from zarr_metadata._json import (
     ValidationProblem,
@@ -34,6 +34,7 @@ from zarr_metadata._json import (
     shown,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata._typed_json import typeddict_keys
 from zarr_metadata.definition._definition import (
     C,
     Definition,
@@ -260,7 +261,7 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
         return family, carried
 
     def _carrying_name(self, configuration: Mapping[str, JSONValue]) -> str | None:
-        if self.name == STRUCT_NAME:
+        if self.name == STRUCT_NAME or "byteorder" not in configuration:
             return None
         code = next(code for code, family in FAMILIES.items() if family == self.name)
         name = f"{configuration['byteorder']}{code}{configuration.get('itemsize', '')}"
@@ -353,6 +354,16 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
     `filters` are annotated with it.
     """
 
+    def _refusal(self) -> str | None:
+        if is_typeddict(self.configuration):
+            keys = typeddict_keys(self.configuration)
+            if "id" in keys.members:
+                return (
+                    f"{self.name!r}: 'id' names the v2 codec in the envelope and cannot be "
+                    f"declared in {self.configuration.__name__}"
+                )
+        return super(ZarrV2CodecDefinition, self)._refusal()
+
     @classmethod
     def _name_problem(cls, name: str, at: Loc) -> ValidationProblem | None:
         if len(name) != 0:
@@ -406,7 +417,7 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
 
     @classmethod
     def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
-        return {"id": name, **configuration}
+        return {"id": name, **{key: value for key, value in configuration.items() if key != "id"}}
 
     @classmethod
     def _in_configuration(cls, loc: Loc, place: Loc) -> Loc:

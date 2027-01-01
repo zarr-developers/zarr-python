@@ -4,7 +4,7 @@ import warnings
 from collections.abc import Mapping
 
 
-def renamed_scope(module: str, name: str, renames: Mapping[str, tuple[str, object]]) -> object:
+def renamed_context(module: str, name: str, renames: Mapping[str, tuple[str, object]]) -> object:
     """Return the context an old name refers to and emit a `DeprecationWarning`.
 
     A module that exported the old names calls this from its `__getattr__`. An import of
@@ -31,13 +31,13 @@ def renamed_scope(module: str, name: str, renames: Mapping[str, tuple[str, objec
     """
     if name not in renames:
         raise AttributeError(f"module {module!r} has no attribute {name!r}")
-    new, scope = renames[name]
+    new, context = renames[name]
     warnings.warn(
         f"`{name}` is deprecated and will be removed; use `{new}`, the same context",
         DeprecationWarning,
         stacklevel=3,
     )
-    return scope
+    return context
 
 
-__all__ = ["renamed_scope"]
+__all__ = ["renamed_context"]

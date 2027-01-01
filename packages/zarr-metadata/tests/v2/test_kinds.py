@@ -84,7 +84,7 @@ def test_error_a_string_that_is_no_typestr_parses_to_none(name: str) -> None:
 def test_a_v2_dtype_name_is_filed_under_its_family(
     name: str, filed: str | None, carried: dict[str, Any] | None
 ) -> None:
-    """A typestr is filed under its family and carries its byte order, size and unit. `struct` is filed under itself. A typestr whose type code the spec does not list is filed under itself, so a scope leaves it unclaimed. A family name is not filed under anything, because no document writes it."""
+    """A typestr is filed under its family and carries its byte order, size and unit. `struct` is filed under itself. A typestr whose type code the spec does not list is filed under itself, so a context leaves it unclaimed. A family name is not filed under anything, because no document writes it."""
     assert ZarrV2DataTypeDefinition._filed_under(name) == (filed, carried)
 
 

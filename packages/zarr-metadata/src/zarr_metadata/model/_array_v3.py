@@ -22,6 +22,7 @@ from zarr_metadata._json import (
     within,
 )
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata.definition._claims import ContextConflictError, claims_of
 from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
@@ -36,7 +37,6 @@ from zarr_metadata.definition._definition import (
     spelled_canonically,
     typed_document,
 )
-from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
@@ -56,7 +56,11 @@ from zarr_metadata.model._shared import (
     unclaimed_declarations_of,
     whole_document,
 )
-from zarr_metadata.v3._common import ZarrV3DeclarationJSON, ZarrV3ExtensionField
+from zarr_metadata.v3._common import (
+    ZarrV3DeclarationJSON,
+    ZarrV3ExtensionField,
+    ZarrV3MandatoryDeclarationJSON,
+)
 from zarr_metadata.v3._context import ZarrV3Context
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 from zarr_metadata.v3._definition import (
@@ -80,7 +84,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._scope import Claims
+    from zarr_metadata.definition._claims import Claims
     from zarr_metadata.v3._definition import ExtraFieldDefinition
     from zarr_metadata.v3.array import ZarrV3ArrayMetadataStoreKey
 
@@ -518,11 +522,11 @@ class ZarrV3ArrayMetadataUpdate(TypedDict, total=False, closed=True):
 
     shape: tuple[int, ...]
     """The length of each dimension."""
-    data_type: ZarrV3DeclarationJSON
+    data_type: ZarrV3MandatoryDeclarationJSON
     """The declaration of the data type of the array's elements."""
-    chunk_grid: ZarrV3DeclarationJSON
+    chunk_grid: ZarrV3MandatoryDeclarationJSON
     """The declaration of the chunk grid, the division of the array into chunks."""
-    chunk_key_encoding: ZarrV3DeclarationJSON
+    chunk_key_encoding: ZarrV3MandatoryDeclarationJSON
     """The declaration of how a chunk's grid coordinates become its store key."""
     fill_value: JSONValue
     """The value of an element in a chunk that was never written."""
@@ -1002,7 +1006,7 @@ class ZarrV3ArrayMetadata(Keyed):
 
         Raises
         ------
-        ScopeConflictError
+        ContextConflictError
             If `context` claims a name with a different definition, or with no
             definition, where this model's context claims it with one. The error names
             each such name and its location in the document.
@@ -1015,7 +1019,7 @@ class ZarrV3ArrayMetadata(Keyed):
         require_context(context, ZarrV3Context)
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
-            raise ScopeConflictError(
+            raise ContextConflictError(
                 located_conflicts(self._reading.declarations(), found.conflicts)
             )
         return self.with_context(context)

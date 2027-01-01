@@ -116,12 +116,12 @@ test = [
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "numpydoc==1.11.0",
-    "hypothesis==6.177.0",
+    "hypothesis==6.178.0",
     "pytest-reportlog==1.0.0",
     "pytest-xdist==3.9.0",
     "pytest-benchmark==5.3.1",
     "pytest-codspeed==5.1.0",
-    "uv==0.13.17",
+    "uv==0.14.0",
 ]
 # tests/test_zarr_metadata_conformance.py draws array documents from zarr-metadata's
 # strategies. Its own group, because zarr-metadata needs a newer typing-extensions than
@@ -143,21 +143,21 @@ release = [
 ]
 docs = [
     # Doc building
-    "mkdocs-material==9.8.2",
+    "mkdocs-material==9.8.3",
     "mkdocs==1.6.1",
     "mkdocstrings==1.0.8",
-    "mkdocstrings-python==2.0.11",
+    "mkdocstrings-python==2.0.12",
     "mike==2.2.0",
     "mkdocs-redirects==1.2.3",
-    "markdown-exec[ansi]==1.14.1",
+    "markdown-exec[ansi]==1.15.0",
     "griffe-inherited-docstrings==1.1.4",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
     # Changelog generation
     {include-group = "release"},
     # Optional dependencies to run examples
     "numcodecs[msgpack]",
     "s3fs>=2023.10.0",
-    "astroid==4.4.1",
+    "astroid==4.4.2",
     "pytest==9.2.0",
 ]
 dev = [

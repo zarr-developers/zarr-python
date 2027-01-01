@@ -1,4 +1,4 @@
-"""Members of a v3 document that the spec does not define: extra fields, read by the definitions a scope holds for them."""
+"""Members of a v3 document that the spec does not define: extra fields, read by the definitions a context holds for them."""
 
 from __future__ import annotations
 
@@ -99,13 +99,13 @@ NAN_LISTING = {**INLINE, "metadata": {"a": {**ARRAY, "attributes": {"x": math.na
         "non-finite-unclaimed",
     ],
 )
-def test_a_scope_reads_the_extra_fields_it_claims(
+def test_a_context_reads_the_extra_fields_it_claims(
     document: dict[str, Any],
     context: ZarrV3Context,
     claimed: set[str],
     must_understand: dict[str, object],
 ) -> None:
-    """Each member the spec does not define is an extra field. A member whose key a definition in scope claims is an `AcceptedDeclaration`, and a reader understands it. Any other member is an `UnclaimedDeclaration`, kept as written, and `must_understand_fields` lists it unless it says `"must_understand": false`. Nothing reads an unclaimed member, so like attributes it may hold any number, finite or not. A definition of a group's extra field does not read a member of an array, and `CORE_CONTEXT` reads a group's `consolidated_metadata`. The document is written back as it was read."""
+    """Each member the spec does not define is an extra field. A member whose key a definition in the context claims is an `AcceptedDeclaration`, and a reader understands it. Any other member is an `UnclaimedDeclaration`, kept as written, and `must_understand_fields` lists it unless it says `"must_understand": false`. Nothing reads an unclaimed member, so like attributes it may hold any number, finite or not. A definition of a group's extra field does not read a member of an array, and `CORE_CONTEXT` reads a group's `consolidated_metadata`. The document is written back as it was read."""
     model: ZarrV3ArrayMetadata | ZarrV3GroupMetadata
     if document["node_type"] == "array":
         model = ZarrV3ArrayMetadata(document, context=context)
@@ -354,7 +354,21 @@ def test_error_an_extra_field_configuration_that_refuses_the_waiver(configuratio
 
 
 def test_error_an_extra_field_of_a_group_is_not_an_extra_field_of_an_array() -> None:
-    """The slots of a scope hold extra fields by node type, so a group's extra field given in the array slot is refused, as any definition of another kind is."""
+    """The slots of a context hold extra fields by node type, so a group's extra field given in the array slot is refused, as any definition of another kind is."""
     tiling = GroupExtraFieldDefinition(name="acme.tiling", configuration=AcmeTilingConfiguration)
     with pytest.raises(TypeError, match="array extra field definitions"):
         ZarrV3Context(array_extra_fields=[tiling])  # pyright: ignore[reportArgumentType]
+
+
+def test_resolve_extra_field_populates_problem_input_from_member_value() -> None:
+    """`resolve` on an `ExtraFieldDefinition` populates `problem.input` from the member's value rather than returning `UNSET` or the synthetic wrapper dict."""
+    _, nested_problems = resolve(
+        {"consolidated_metadata": {"kind": "wrong"}}, GroupExtraFieldDefinition, CORE_CONTEXT
+    )
+    by_loc = {p.loc: p for p in nested_problems}
+    assert by_loc[("kind",)].input == "wrong"
+
+    _, non_object_problems = resolve(
+        {"consolidated_metadata": "bad"}, GroupExtraFieldDefinition, CORE_CONTEXT
+    )
+    assert [(p.loc, p.kind, p.input) for p in non_object_problems] == [((), "invalid_type", "bad")]

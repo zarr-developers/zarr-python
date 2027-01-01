@@ -78,7 +78,7 @@ V2_CONSOLIDATED = ZarrV2ConsolidatedMetadata.from_json(
 
 
 def _rebuilt(model: object, changes: dict[str, object]) -> Any:  # noqa: ANN401 - the tests give the model as object
-    """Rebuild the v2 model `model` from its document, with `changes` replacing members, in the model's own scope. This is what `replace` does, and it also works for the consolidated model."""
+    """Rebuild the v2 model `model` from its document, with `changes` replacing members, in the model's own context. This is what `replace` does, and it also works for the consolidated model."""
     held = cast("Any", model)
     return type(held)({**held.to_json(), **changes}, context=held.context)
 
@@ -91,8 +91,8 @@ _INLINE: dict[str, Any] = {"kind": "inline", "must_understand": False}
     [ARRAY, GROUP, CONSOLIDATED],
     ids=["array", "group", "consolidated"],
 )
-def test_a_v3_model_is_built_of_its_document_in_its_scope(model: object) -> None:
-    """A v3 model is its document read in its scope. Rebuilding it from its document and scope gives the same model."""
+def test_a_v3_model_is_built_of_its_document_in_its_context(model: object) -> None:
+    """A v3 model is its document read in its context. Rebuilding it from its document and context gives the same model."""
     held = cast("Any", model)
     assert type(held)(held.to_json(), context=held.context) == model
 
@@ -107,7 +107,7 @@ def test_a_v3_model_is_built_of_its_document_in_its_scope(model: object) -> None
     ids=["v2-array", "v2-group", "v2-consolidated"],
 )
 def test_a_v2_model_is_built_as_a_read_builds_it(model: object) -> None:
-    """A v2 model is built from its document in its scope, the same way a read builds it. The constructor, given the model's own document and scope, builds an equal model."""
+    """A v2 model is built from its document in its context, the same way a read builds it. The constructor, given the model's own document and context, builds an equal model."""
     held = cast("Any", model)
     assert type(held)(held.to_json(), context=held.context) == model
 
@@ -201,7 +201,7 @@ def test_a_v2_model_shares_no_container_with_what_it_was_built_of(
     ids=["v2-array-attributes", "v2-array-fill-value", "v2-group-attributes"],
 )
 def test_a_v2_model_shows_no_container_of_what_it_was_built_of(model: object, member: str) -> None:
-    """A member that a v2 model shows is a copy of the container the model was built from: changing that container afterwards changes nothing in the member, in the model moved to another scope, or in its canonical form."""
+    """A member that a v2 model shows is a copy of the container the model was built from: changing that container afterwards changes nothing in the member, in the model moved to another context, or in its canonical form."""
     held: dict[str, object] = {"acme.x": {"must_understand": False}}
     built = _rebuilt(model, {member: held})
     held["acme.y"] = math.nan

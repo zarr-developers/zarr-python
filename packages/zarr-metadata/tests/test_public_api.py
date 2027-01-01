@@ -41,7 +41,10 @@ EXPECTED = [
     "ZarrV3ConsolidatedMetadataJSON",
     "ZarrV3ConsolidatedMetadataEnvelopeJSON",
     "ZarrV3NamedConfigJSON",
+    "ZarrV3ExtensionName",
     "ZarrV3DeclarationJSON",
+    "ZarrV3MandatoryNamedConfigJSON",
+    "ZarrV3MandatoryDeclarationJSON",
     "JSONValue",
     # Category A' — metadata models (in-memory dataclasses over the documents)
     "ZarrV2ArrayMetadata",
@@ -294,7 +297,7 @@ _EXTENSION_ROLES = (
     # and rules.
     "Definition",
     # A configuration member that holds a metadata declaration of that kind: for
-    # example, `ZarrV3CodecDeclaration`, read in the same scope as the declaration that
+    # example, `ZarrV3CodecDeclaration`, read in the same context as the declaration that
     # contains it.
     "Declaration",
     # How to draw one kind of definition's configurations, in
@@ -313,14 +316,14 @@ _STANDALONE_VOCAB = frozenset(
         "BloscCName",
         "BloscShuffle",
         "Chunk",
-        # The algebra of scopes: the key of a claim, and a conflict between
+        # The algebra of contexts: the key of a claim, and a conflict between
         # two definitions of one name.
         "ClaimKey",
         "Conflict",
         # What one definition's configurations are drawn from, in
         # `zarr_metadata.testing.strategies`.
         "Configurations",
-        "ScopeConflictError",
+        "ContextConflictError",
         # A reader's problems, as the signatures of every reader name them.
         "Problems",
         "CodecKind",
@@ -334,7 +337,9 @@ _STANDALONE_VOCAB = frozenset(
         # What kind of numbers a data type's values are, as `StorageClass` says how they are stored.
         "NumberClass",
         "NodePath",
-        # The result of reading a declaration in a scope: `AcceptedDeclaration` (read by the
+        # The constraint on a string that `check` reads beside the annotated-types ones.
+        "Pattern",
+        # The result of reading a declaration in a context: `AcceptedDeclaration` (read by the
         # definition that claims its name), `UnclaimedDeclaration`, or `RefusedDeclaration`.
         # `ResolvedDeclaration` is the union of the three.
         "AcceptedDeclaration",
@@ -355,8 +360,8 @@ _STANDALONE_VOCAB = frozenset(
         "JSONWriter",
         "JSONWriterSchema",
         "JSONWriterLike",
-        # A pydantic field's scope, fixed: `Annotated[Model, InScope(CONTEXT)]`.
-        "InScope",
+        # The context a pydantic field is read in, fixed: `Annotated[Model, InContext(CONTEXT)]`.
+        "InContext",
         "MetadataValidationError",
         "FixedLengthUtf32",
         "NullTerminatedBytes",
@@ -509,7 +514,7 @@ def _literal_backed_constants() -> list[tuple[str, str, str]]:
             elif isinstance(value, str):
                 members = frozenset({value})
             else:
-                # A value that is not a name -- a definition, a scope --
+                # A value that is not a name -- a definition, a context --
                 # backs no Literal type and carries no signal here.
                 continue
             if not all(isinstance(m, str) for m in members):
@@ -548,7 +553,7 @@ def _value_tied_constants() -> set[str]:
             elif isinstance(value, str):
                 members = frozenset({value})
             else:
-                # A value that is not a name -- a definition, a scope --
+                # A value that is not a name -- a definition, a context --
                 # backs no Literal type and carries no signal here.
                 continue
             if not all(isinstance(m, str) for m in members):
@@ -598,22 +603,22 @@ def test_value_tied_constants_are_a_known_set() -> None:
 
 
 _FRONT_DOORS = ("zarr_metadata.v2", "zarr_metadata.v3")
-"""The module of each format that also exports every definition and scope of that format, and the format's scope class."""
+"""The module of each format that also exports every definition and context of that format, and the format's context class."""
 
 
-_SCOPE_CLASSES = (ZarrV2Context, ZarrV3Context)
-"""The class of the scope of each format."""
+_CONTEXT_CLASSES = (ZarrV2Context, ZarrV3Context)
+"""The class of the context of each format."""
 
 
-def _builds_scopes(value: object) -> bool:
-    """Whether a front door may alias `value`: a definition, a scope, or a scope class."""
-    return isinstance(value, (Definition, *_SCOPE_CLASSES)) or any(
-        value is scope for scope in _SCOPE_CLASSES
+def _builds_contexts(value: object) -> bool:
+    """Whether a front door may alias `value`: a definition, a context, or a context class."""
+    return isinstance(value, (Definition, *_CONTEXT_CLASSES)) or any(
+        value is cls for cls in _CONTEXT_CLASSES
     )
 
 
 def _homes() -> dict[str, list[str]]:
-    """Each public name, and every public submodule that exports it, with a format's front door left out for a definition or scope it aliases."""
+    """Each public name, and every public submodule that exports it, with a format's front door left out for a definition or context it aliases."""
     homes: dict[str, list[str]] = {}
     for module_name in sorted(_home_module_names() - {"zarr_metadata"}):
         for name in getattr(importlib.import_module(module_name), "__all__", ()):
@@ -626,7 +631,7 @@ def _homes() -> dict[str, list[str]]:
 
 
 def test_every_name_has_one_public_home() -> None:
-    """Each public name is exported by exactly one public submodule, its home. The top-level `zarr_metadata` namespace may also export it, as a convenience alias of the same object, and so may the front door of its format (`zarr_metadata.v2` or `zarr_metadata.v3`) when the name is a definition, a scope or the scope class of that format. An alias package also exports the names of its submodules; `test_an_alias_package_exports_its_submodules_names` pins those."""
+    """Each public name is exported by exactly one public submodule, its home. The top-level `zarr_metadata` namespace may also export it, as a convenience alias of the same object, and so may the front door of its format (`zarr_metadata.v2` or `zarr_metadata.v3`) when the name is a definition, a context or the context class of that format. An alias package also exports the names of its submodules; `test_an_alias_package_exports_its_submodules_names` pins those."""
     homes = _homes()
     duplicated = {name: modules for name, modules in homes.items() if len(modules) > 1}
     assert duplicated == {}
@@ -647,7 +652,7 @@ def test_every_name_has_one_public_home() -> None:
                 continue
             value = getattr(importlib.import_module(home), name)
             assert home.startswith(f"{door}."), f"{door} aliases {name} of another format"
-            assert _builds_scopes(value), f"{door} aliases {name}"
+            assert _builds_contexts(value), f"{door} aliases {name}"
             assert getattr(module, name) is value, f"{door}.{name} is another object"
 
 
@@ -670,15 +675,15 @@ def test_an_alias_package_exports_its_submodules_names(package: str) -> None:
 
 
 @pytest.mark.parametrize("door", _FRONT_DOORS)
-def test_a_front_door_exports_every_definition_and_scope_of_its_format(door: str) -> None:
-    """`zarr_metadata.v2` and `zarr_metadata.v3` each export every definition, scope and scope class that a submodule of theirs exports, so one import builds or extends a scope of that format."""
+def test_a_front_door_exports_every_definition_and_context_of_its_format(door: str) -> None:
+    """`zarr_metadata.v2` and `zarr_metadata.v3` each export every definition, context and context class that a submodule of theirs exports, so one import builds or extends a context of that format."""
     exported = set(importlib.import_module(door).__all__)
     missing = sorted(
         name
         for module_name in _home_module_names()
         if module_name.startswith(f"{door}.")
         for name in getattr(importlib.import_module(module_name), "__all__", ())
-        if _builds_scopes(getattr(importlib.import_module(module_name), name))
+        if _builds_contexts(getattr(importlib.import_module(module_name), name))
         and name not in exported
     )
     assert missing == []

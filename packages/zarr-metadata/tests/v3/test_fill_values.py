@@ -2,7 +2,7 @@
 
 Each data type's definition declares the JSON shape of its fill value and
 the rules for a value of that shape. `fill_value_problems` checks a fill
-value against a data type declaration that a scope read. The v3 array
+value against a data type declaration that a context read. The v3 array
 validators check a document's `fill_value` against its `data_type`.
 """
 
@@ -126,7 +126,7 @@ def _problems(data_type: JSONValue, value: object) -> list[tuple[tuple[str | int
         (DATETIME, -(2**63)),
         (TIMEDELTA, 2**63 - 1),
         (STRUCT, {"a": 1, "b": "NaN"}),
-        # If nothing in scope claims a field's type, its fill value is not checked.
+        # If nothing in the context claims a field's type, its fill value is not checked.
         (
             {
                 "name": "struct",
@@ -134,7 +134,7 @@ def _problems(data_type: JSONValue, value: object) -> list[tuple[tuple[str | int
             },
             {"a": "anything"},
         ),
-        # The same holds for a data type that nothing in scope claims, or one that is not read.
+        # The same holds for a data type that nothing in the context claims, or one that is not read.
         ("acme.decimal", "anything"),
         (
             {"name": "numpy.datetime64", "configuration": {"unit": "s", "scale_factor": 0}},
@@ -289,7 +289,7 @@ def test_error_a_struct_fill_value_for_no_field() -> None:
 
 
 def test_error_a_struct_field_s_fill_value_its_own_type_refuses() -> None:
-    # Each value is checked against the field's type, as the scope read it,
+    # Each value is checked against the field's type, as the context read it,
     # and the problem is located at the field's name.
     assert _problems(STRUCT, {"a": 300, "b": "x"}) == [
         (("a",), "invalid_value"),
@@ -409,7 +409,7 @@ def _read(data_type: JSONValue) -> AcceptedDeclaration[DataTypeDefinition[Any]]:
         (TIMEDELTA, ["NaT", -(2**63)], "NaT"),
         (TIMEDELTA, [5], 5),
         (STRUCT, [{"a": 1, "b": "0x7fc00000"}, {"b": "NaN", "a": 1}], {"a": 1, "b": "NaN"}),
-        # If nothing in scope claims a field's type, its fill value is kept as written.
+        # If nothing in the context claims a field's type, its fill value is kept as written.
         (
             {
                 "name": "struct",
@@ -437,7 +437,7 @@ def test_a_fill_value_s_canonical_spelling_is_its_value_s(
     assert _alike(canonical_fill_value(read, canonical), canonical)
 
 
-def test_a_data_type_nothing_in_scope_claims_spells_a_fill_value_as_written() -> None:
+def test_a_data_type_nothing_in_the_context_claims_spells_a_fill_value_as_written() -> None:
     unclaimed, _ = resolve("acme.decimal", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
     values: list[JSONValue] = [-0.0, True, 1, [1.0], None]
     for value in values:
@@ -471,7 +471,7 @@ def test_a_float_s_canonical_spelling_spells_its_bits(data: st.DataObject) -> No
 
 def test_error_a_fill_value_with_a_problem_has_no_canonical_spelling() -> None:
     # The result is `UNSET`, because `None` is the JSON null, which is a valid
-    # fill value for a data type the scope did not read.
+    # fill value for a data type the context did not read.
     assert canonical_fill_value(_read("float32"), "0x7fc0") is UNSET
     assert canonical_fill_value(_read("int8"), 1.0) is UNSET
     assert canonical_fill_value(_read("int8"), math.nan) is UNSET
@@ -519,7 +519,7 @@ def test_error_a_canonical_spelling_that_is_not_json_is_refused() -> None:
         ("complex64", [1.0, "Infinity"], UNSET),
         (STRUCT, {"a": 1, "b": math.nan}, {"a": 1, "b": "NaN"}),
         (STRUCT, {"a": 1, "b": 1.5}, UNSET),
-        # A type that writes no number by name, and one nothing in scope reads.
+        # A type that writes no number by name, and one nothing in the context reads.
         ("int8", 1, UNSET),
         ("acme.decimal", math.nan, UNSET),
         # A fill value that is not JSON, or not of the type's shape.

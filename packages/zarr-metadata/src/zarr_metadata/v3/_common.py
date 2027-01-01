@@ -5,8 +5,9 @@ A declaration alias is the type of a member that holds a declaration of one kind
 This module is private. Both code paths that read a declaration import it: the model,
 which checks the members of a document, and the definitions, which read a declaration's
 configuration. Public consumers import `ZarrV3NodeType`, `ZARR_V3_NODE_TYPE`,
-`is_zarr_v3_node_type` and `ZarrV3DeclarationJSON` from `zarr_metadata.v3`, and the
-aliases from `zarr_metadata.v3.definition`. One declaration is read with
+`is_zarr_v3_node_type`, `ZarrV3DeclarationJSON` and `ZarrV3MandatoryDeclarationJSON` from
+`zarr_metadata.v3`, and the aliases from `zarr_metadata.v3.definition`. The two JSON
+types are defined in `zarr_metadata._common`. One declaration is read with
 `zarr_metadata.definition.resolve`.
 """
 
@@ -14,7 +15,11 @@ from typing import Final, TypeAlias
 
 from typing_extensions import TypeAliasType, TypeIs
 
-from zarr_metadata._common import JSONValue, ZarrV3NamedConfigJSON
+from zarr_metadata._common import (
+    JSONValue,
+    ZarrV3DeclarationJSON,
+    ZarrV3MandatoryDeclarationJSON,
+)
 from zarr_metadata._hierarchy import NodeType
 
 ZarrV3NodeType = NodeType
@@ -59,40 +64,36 @@ A reader may ignore an extra field that is an object with the member
 not this type.
 """
 
-ZarrV3DeclarationJSON: TypeAlias = str | ZarrV3NamedConfigJSON
-"""The JSON of any v3 declaration: a bare name or a `ZarrV3NamedConfigJSON` object.
-
-The object has the members `name`, `configuration` and `must_understand`. In a v3 array
-document, `data_type`, `chunk_grid`, `chunk_key_encoding`, each element of `codecs` and
-each element of `storage_transformers` have this shape. So does each element of the
-`codecs` and `index_codecs` of the `sharding_indexed` codec.
-"""
-
-
 # A member that holds a declaration is annotated with the alias for its
-# kind. A scope uses that alias to decide which kind to read the declaration as.
-# Each alias is defined as the declaration's JSON type, so a type checker and
-# `check` both see it as `ZarrV3DeclarationJSON`.
+# kind. A context uses that alias to decide which kind to read the declaration as.
+# Each alias is defined as the JSON type of a declaration of its kind. A reader
+# checks the envelope of a declaration against that type. A codec and a storage
+# transformer may say `"must_understand": false`, so their aliases are
+# `ZarrV3DeclarationJSON`. The other three are `ZarrV3MandatoryDeclarationJSON`.
 
-ZarrV3DataTypeDeclaration = TypeAliasType("ZarrV3DataTypeDeclaration", ZarrV3DeclarationJSON)
+ZarrV3DataTypeDeclaration = TypeAliasType(
+    "ZarrV3DataTypeDeclaration", ZarrV3MandatoryDeclarationJSON
+)
 """The type of a member that holds a data type declaration.
 
-A type checker reads it as `ZarrV3DeclarationJSON`. A context reads a member annotated
+A type checker reads it as `ZarrV3MandatoryDeclarationJSON`. A context reads a member annotated
 with it as a data type. It is read in the same context as the object that contains it. A
 document's `data_type` and a struct field's data type use it.
 """
-ZarrV3ChunkGridDeclaration = TypeAliasType("ZarrV3ChunkGridDeclaration", ZarrV3DeclarationJSON)
+ZarrV3ChunkGridDeclaration = TypeAliasType(
+    "ZarrV3ChunkGridDeclaration", ZarrV3MandatoryDeclarationJSON
+)
 """The type of a member that holds a chunk grid declaration.
 
-A type checker reads it as `ZarrV3DeclarationJSON`. A context reads a member annotated
+A type checker reads it as `ZarrV3MandatoryDeclarationJSON`. A context reads a member annotated
 with it as a chunk grid. A document's `chunk_grid` uses it.
 """
 ZarrV3ChunkKeyEncodingDeclaration = TypeAliasType(
-    "ZarrV3ChunkKeyEncodingDeclaration", ZarrV3DeclarationJSON
+    "ZarrV3ChunkKeyEncodingDeclaration", ZarrV3MandatoryDeclarationJSON
 )
 """The type of a member that holds a chunk key encoding declaration.
 
-A type checker reads it as `ZarrV3DeclarationJSON`. A context reads a member annotated
+A type checker reads it as `ZarrV3MandatoryDeclarationJSON`. A context reads a member annotated
 with it as a chunk key encoding. A document's `chunk_key_encoding` uses it.
 """
 ZarrV3CodecDeclaration = TypeAliasType("ZarrV3CodecDeclaration", ZarrV3DeclarationJSON)
@@ -130,6 +131,7 @@ __all__ = [
     "ZarrV3DataTypeDeclaration",
     "ZarrV3DeclarationJSON",
     "ZarrV3ExtensionField",
+    "ZarrV3MandatoryDeclarationJSON",
     "ZarrV3NodeType",
     "ZarrV3StaticCodecDeclaration",
     "ZarrV3StorageTransformerDeclaration",

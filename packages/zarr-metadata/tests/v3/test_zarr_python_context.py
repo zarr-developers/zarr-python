@@ -1,4 +1,4 @@
-"""The `ZARR_PYTHON_CONTEXT` scope, and the definitions it adds for what zarr-python writes.
+"""`ZARR_PYTHON_CONTEXT`, and the definitions it adds for what zarr-python writes.
 
 `fixed_length_utf32`, `vlen-utf8` and `vlen-bytes` are registered in
 zarr-extensions, so they are in `CORE_AND_EXTENSIONS_CONTEXT`.
@@ -245,7 +245,7 @@ _NOT_NUMBERS = [
     ("variable_length_bytes", ""),
     (_RAW, ""),
 ]
-"""The data types this scope adds, each beside a fill value it takes; none of them holds numbers."""
+"""The data types this context adds, each beside a fill value it takes; none of them holds numbers."""
 
 
 @pytest.mark.parametrize("data_type", [data_type for data_type, _ in _NOT_NUMBERS])
@@ -278,7 +278,7 @@ def test_error_a_scale_offset_of_a_data_type_that_holds_no_numbers(
     assert [(p.loc, p.kind) for p in reading.problems] == [(("codecs", 0), "invalid_value")]
 
 
-def test_an_empty_scope_reads_none_of_them() -> None:
+def test_an_empty_context_reads_none_of_them() -> None:
     for name in (
         "fixed_length_utf32",
         "null_terminated_bytes",

@@ -647,7 +647,7 @@ ACME_X = BytesBytesCodecDefinition(name="acme.x", configuration=EmptyConfigurati
 
 
 def test_group_replace_keeps_the_documents_it_holds() -> None:
-    """`replace` does not read the consolidated documents again: a child read in an extended scope keeps each declaration as it was read, and the group keeps its scope."""
+    """`replace` does not read the consolidated documents again: a child read in an extended context keeps each declaration as it was read, and the group keeps its context."""
     context = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(codecs=[ACME_X]))
     child = ZarrV3ArrayMetadata.create_default(
         context=context, shape=(4,), codecs=(LITTLE, {"name": "acme.x"})
@@ -663,7 +663,7 @@ def test_group_replace_keeps_the_documents_it_holds() -> None:
 
 
 def test_group_replace_writes_the_consolidated_metadata_it_is_given() -> None:
-    """`replace` takes consolidated metadata as a document writes it, or as a `ZarrV3ConsolidatedMetadata`, whose document it writes; the group holds the same member either way. `UNSET` removes it. `zstd` is an extension, so `CORE_CONTEXT` leaves it unclaimed, and the member read in the group's scope holds it as unclaimed."""
+    """`replace` takes consolidated metadata as a document writes it, or as a `ZarrV3ConsolidatedMetadata`, whose document it writes; the group holds the same member either way. `UNSET` removes it. `zstd` is an extension, so `CORE_CONTEXT` leaves it unclaimed, and the member read in the group's context holds it as unclaimed."""
     zstd = {"name": "zstd", "configuration": {"level": 3, "checksum": False}}
     member = cast("Any", _inline(a=_array(codecs=[LITTLE, zstd])))
     held = ZarrV3ConsolidatedMetadata(member, context=CORE_CONTEXT)
@@ -1491,3 +1491,69 @@ def test_a_consolidated_model_given_as_the_member_keeps_the_order_its_document_w
     assert group == ZarrV3GroupMetadata(
         {"zarr_format": 3, "node_type": "group", "consolidated_metadata": member.to_json()}
     )
+
+
+def test_v3_consolidated_canonicalize_succeeds_with_canonicalizable_extra_field() -> None:
+    """`ZarrV3ConsolidatedMetadata.canonicalize()` succeeds when a nested listing holds a group with a canonicalizable extra field, and `_read_alike` compares group extra fields canonically."""
+    from typing import NotRequired
+
+    from typing_extensions import TypedDict as ExtTypedDict
+
+    from zarr_metadata.v3.definition import CORE_CONTEXT, GroupExtraFieldDefinition, ZarrV3Context
+
+    class _ExtraCfg(ExtTypedDict, closed=True):
+        must_understand: NotRequired[bool]
+        flag: NotRequired[bool]
+
+    def _canon(cfg: _ExtraCfg) -> _ExtraCfg:
+        return cast("_ExtraCfg", {k: v for k, v in cfg.items() if not (k == "flag" and v is False)})
+
+    extra = GroupExtraFieldDefinition(name="acme.extra", configuration=_ExtraCfg, canonical=_canon)
+    ctx = CORE_CONTEXT.union(ZarrV3Context(group_extra_fields=(extra,)))
+    doc = _inline(
+        sub=_group(
+            **{
+                "acme.extra": {"flag": False},
+                "consolidated_metadata": _inline(leaf=_group(**{"acme.extra": {"flag": False}})),
+            }
+        ),
+        **{"sub/leaf": _group(**{"acme.extra": {}})},
+    )
+    cm = ZarrV3ConsolidatedMetadata.from_json(doc, context=ctx)
+    canonical = cm.canonicalize()
+    assert canonical == cm
+
+
+def test_v2_consolidated_rejects_non_object_orphan_zattrs_and_handles_dual_node_without_spurious_child_errors() -> (
+    None
+):
+    """Orphan `.zattrs` entries must be JSON objects, and a path holding both `.zarray` and `.zgroup` does not emit spurious below-an-array errors for its children."""
+    with pytest.raises(MetadataValidationError) as raised:
+        ZarrV2ConsolidatedMetadata.from_json(
+            {
+                "zarr_consolidated_format": 1,
+                "metadata": {".zgroup": {"zarr_format": 2}, "orphan/.zattrs": 123},
+            }
+        )
+    assert [(p.loc, p.kind) for p in raised.value.problems] == [
+        (("metadata", "orphan/.zattrs"), "invalid_type")
+    ]
+
+    from zarr_metadata.model import ZarrV2ArrayMetadata
+
+    zarray = ZarrV2ArrayMetadata.create_default(shape=(2,), chunks=(2,)).to_json()
+    with pytest.raises(MetadataValidationError) as dual_raised:
+        ZarrV2ConsolidatedMetadata.from_json(
+            {
+                "zarr_consolidated_format": 1,
+                "metadata": {
+                    ".zgroup": {"zarr_format": 2},
+                    "both/.zarray": zarray,
+                    "both/.zgroup": {"zarr_format": 2},
+                    "both/child/.zgroup": {"zarr_format": 2},
+                },
+            }
+        )
+    assert [(p.loc, p.kind) for p in dual_raised.value.problems] == [
+        (("metadata", "both/.zgroup"), "invalid_value")
+    ]

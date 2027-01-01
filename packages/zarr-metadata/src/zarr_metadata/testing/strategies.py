@@ -61,7 +61,7 @@ from __future__ import annotations
 
 from functools import partial
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, TypeVar, cast, overload
 
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import Definition, as_kind, canonicalize, kind_of
@@ -80,8 +80,8 @@ from zarr_metadata.testing._document import (
 from zarr_metadata.testing._draw import (
     any_spelling,
     briefly,
+    context_with,
     pipelines_for,
-    scope_with,
     strategy_for,
 )
 from zarr_metadata.testing._strategy import (
@@ -102,7 +102,7 @@ if TYPE_CHECKING:
     from hypothesis.strategies import SearchStrategy
 
     from zarr_metadata._common import JSONValue
-    from zarr_metadata.v3 import ZarrV3DeclarationJSON
+    from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
     from zarr_metadata.v3._context import ZarrV3Context
     from zarr_metadata.v3._definition import (
         Chunk,
@@ -355,7 +355,9 @@ def pipelines(
     drawn = pipelines_for(chunk, strategies)
     if drawn is None:
         return None
-    return drawn.map(partial(spelled_pipeline, spellings=spellings, strategies=strategies))
+    return drawn.map(
+        partial(spelled_pipeline, spellings=spellings, strategies=strategies, chunk=chunk)
+    )
 
 
 def array_documents(
@@ -471,7 +473,7 @@ def _checked(
     *,
     definition: Definition[Any],
     kind: type[Definition[Any]],
-    scope: ZarrV3Context,
+    context: ZarrV3Context,
     spellings: Spellings,
 ) -> ZarrV3DeclarationJSON:
     """Return `declaration`, canonicalized when `spellings` is `"canonical"`.
@@ -479,9 +481,9 @@ def _checked(
     Raises
     ------
     ValueError
-        If reading `declaration` as `kind` in `scope` finds a problem.
+        If reading `declaration` as `kind` in `context` finds a problem.
     """
-    canonical, problems = canonicalize(declaration, kind, scope)
+    canonical, problems = canonicalize(declaration, kind, context)
     if len(problems) != 0:
         msg = f"{declaration!r}, drawn for {definition.name!r}, which is refused: {problems!r}"
         raise ValueError(msg)
@@ -490,6 +492,22 @@ def _checked(
     return declaration
 
 
+@overload
+def declarations(
+    definition: DataTypeDefinition[C] | ChunkGridDefinition[C] | ChunkKeyEncodingDefinition[C],
+    configurations: SearchStrategy[C] | UNSET = UNSET,
+    *,
+    spellings: Spellings = "all",
+    strategies: Strategies = DEFAULT_STRATEGIES,
+) -> SearchStrategy[ZarrV3MandatoryDeclarationJSON]: ...
+@overload
+def declarations(
+    definition: Definition[C],
+    configurations: SearchStrategy[C] | UNSET = UNSET,
+    *,
+    spellings: Spellings = "all",
+    strategies: Strategies = DEFAULT_STRATEGIES,
+) -> SearchStrategy[ZarrV3DeclarationJSON]: ...
 def declarations(
     definition: Definition[C],
     configurations: SearchStrategy[C] | UNSET = UNSET,
@@ -520,7 +538,9 @@ def declarations(
     Returns
     -------
     SearchStrategy of ZarrV3DeclarationJSON
-        A Hypothesis strategy for the declarations.
+        A Hypothesis strategy for the declarations. For a data type, a chunk grid or a
+        chunk key encoding, a type checker reads each as
+        `ZarrV3MandatoryDeclarationJSON`.
 
     Raises
     ------
@@ -553,7 +573,7 @@ def declarations(
         _checked,
         definition=definition,
         kind=as_kind(kind_of(definition)),
-        scope=scope_with(definition, strategies),
+        context=context_with(definition, strategies),
         spellings=spellings,
     )
     return any_spelling(definition, drawn).map(checked)

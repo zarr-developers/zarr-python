@@ -76,6 +76,7 @@ from zarr_metadata.model import (
 from zarr_metadata.typed_json import (
     JSONValue,
     Loc,
+    Pattern,
     check,
 )
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON
@@ -1353,6 +1354,169 @@ def test_error_a_bound_on_the_values_an_open_typeddict_takes() -> None:
         parser(Loose, no_leaf)
 
 
+LowerCase = Annotated[str, Pattern("^[a-z]+$")]
+Word = NewType("Word", LowerCase)  # pyright: ignore[reportGeneralTypeIssues]
+Lower = TypeAliasType("Lower", LowerCase)
+OuterWord = NewType("OuterWord", Word)  # pyright: ignore[reportGeneralTypeIssues]
+
+
+@pytest.mark.parametrize(
+    ("annotation", "value", "found"),
+    [
+        (LowerCase, "abc", []),
+        (
+            LowerCase,
+            "Abc",
+            [
+                (
+                    (),
+                    'expected a string that matches the pattern ^[a-z]+$, got "Abc"',
+                    {"pattern": "^[a-z]+$"},
+                )
+            ],
+        ),
+        (
+            Annotated[str, Pattern("^[a-z]+$", "lower-case letters")],
+            "Abc",
+            [((), 'expected lower-case letters, got "Abc"', {"pattern": "^[a-z]+$"})],
+        ),
+        (Annotated[str, Pattern("b")], "abc", []),
+        (Annotated[str, Pattern("^b")], "abc", [((), "", {"pattern": "^b"})]),
+        (Annotated[str, Pattern("^[a-z]+$")], "abc\n", []),
+        (
+            Annotated[str, Pattern(r"^[a-z]+(?![\s\S])")],
+            "abc\n",
+            [((), "", {"pattern": r"^[a-z]+(?![\s\S])"})],
+        ),
+        (LowerCase, 5, [((), "expected a string, got 5", {})]),
+        (tuple[LowerCase, ...], ["a", "B"], [((1,), "", {"pattern": "^[a-z]+$"})]),
+        (LowerCase | int, 5, []),
+        (LowerCase | int, "B", [((), "", {"pattern": "^[a-z]+$"})]),
+        (
+            Annotated[str, MinLen(2), Pattern("^[a-z]+$")],
+            "A",
+            [((), 'expected a string with at least 2 characters, got "A"', {"min_length": 2})],
+        ),
+        (
+            Annotated[str, MinLen(2), Pattern("^[a-z]+$")],
+            "AB",
+            [((), "", {"pattern": "^[a-z]+$"})],
+        ),
+        (Annotated[Literal["a", "B"], Pattern("^[a-z]$")], "B", [((), "", {"pattern": "^[a-z]$"})]),
+        (Annotated[str, Pattern("^red$")], Color.RED, []),
+        (Annotated[str, "a note", Pattern("^a"), Doc("a word")], "a", []),
+    ],
+    ids=[
+        "a-match",
+        "no-match",
+        "no-match-with-what-the-pattern-expects",
+        "a-match-anywhere-in-the-string",
+        "anchored-at-the-start",
+        "a-dollar-matches-before-a-final-newline",
+        "a-look-ahead-matches-the-end-only",
+        "a-value-of-another-type-is-that-problem-alone",
+        "each-element-at-its-index",
+        "a-branch-it-does-not-limit",
+        "the-branch-it-limits",
+        "a-length-bound-is-reported-first",
+        "a-pattern-on-a-string-within-its-length-bounds",
+        "on-a-literal-of-strings",
+        "an-enum-member-is-matched-as-its-string",
+        "beside-notes",
+    ],
+)
+def test_a_string_is_held_to_the_pattern_its_type_carries(
+    annotation: object, value: object, found: list[tuple[Loc, str, dict[str, JSONValue]]]
+) -> None:
+    # `Pattern` means what `pattern` means in JSON Schema and in pydantic:
+    # the expression is searched for anywhere in the string. A string it
+    # does not match gives one `invalid_value` problem, with the expression
+    # in the problem's `ctx`, named as pydantic names it. The message says
+    # what the pattern expects when the pattern says it, and gives the
+    # expression otherwise. An expected message of "" stands for any
+    # message. The pattern is checked only for a string, within its length
+    # bounds.
+    _, problems = _read(annotation, value)
+    assert [(problem.loc, dict(problem.ctx)) for problem in problems] == [
+        (loc, ctx) for loc, _, ctx in found
+    ]
+    for problem, (_, message, _) in zip(problems, found, strict=True):
+        assert message in ("", problem.message)
+        assert problem.kind == ("invalid_value" if problem.ctx else "invalid_type")
+
+
+@pytest.mark.parametrize(
+    ("annotation", "named"),
+    [
+        (Annotated[int, Pattern("^a")], "a pattern is on a string, and an integer is not one"),
+        (
+            Annotated[tuple[str, ...], Pattern("^a")],
+            "a pattern is on a string, and an array of strings is not one",
+        ),
+        (
+            Annotated[str | None, Pattern("^a")],
+            "a pattern is on a string, and a string or null is not one",
+        ),
+    ],
+    ids=["on-an-integer", "on-an-array", "on-a-union"],
+)
+def test_error_a_pattern_on_what_is_not_a_string(annotation: object, named: str) -> None:
+    with pytest.raises(TypeError, match=re.escape(named)):
+        parser(annotation, no_leaf)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        Annotated[str, Pattern("^a"), Pattern("b$")],
+        Annotated[str, Pattern("^a"), Pattern("^a")],
+        Annotated[LowerCase, Pattern("^a")],
+        Annotated[Word, Pattern("^a")],
+        Annotated[Word, Pattern("^[a-z]+$")],
+        Annotated[Lower, Pattern("^a")],
+        Annotated[OuterWord, Pattern("^a")],
+    ],
+    ids=[
+        "on-one-type",
+        "the-same-twice-on-one-type",
+        "on-a-patterned-annotated-type",
+        "on-a-patterned-newtype",
+        "the-same-on-a-patterned-newtype",
+        "on-a-patterned-alias",
+        "on-a-newtype-of-a-patterned-newtype",
+    ],
+)
+def test_error_a_second_pattern_on_a_string_type(annotation: object) -> None:
+    with pytest.raises(TypeError, match="a string type carries one pattern"):
+        parser(annotation, no_leaf)
+
+
+def test_error_a_pattern_on_the_values_an_open_typeddict_takes() -> None:
+    class Loose(TypedDict, extra_items=Annotated[object, Pattern("^a")]):
+        level: int
+
+    with pytest.raises(TypeError, match="a pattern is on a string, and a value is not one"):
+        parser(Loose, no_leaf)
+
+
+def test_error_a_pattern_that_is_not_a_string() -> None:
+    with pytest.raises(TypeError, match="a pattern is a regular expression as a string"):
+        Pattern(re.compile("^a"))  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("expression", ["(", "a{4294967296}"], ids=["unbalanced", "too-many"])
+def test_error_a_pattern_that_is_not_a_regular_expression(expression: str) -> None:
+    # `re` refuses the second with an `OverflowError`, not its own error.
+    message = f"a pattern is a regular expression, and {expression!r} is not one"
+    with pytest.raises(TypeError, match=re.escape(message)):
+        Pattern(expression)
+
+
+def test_error_a_pattern_whose_expected_is_not_a_string() -> None:
+    with pytest.raises(TypeError, match="what a pattern's message expected is a string, got 5"):
+        Pattern("^a", 5)  # pyright: ignore[reportArgumentType]
+
+
 @dataclasses.dataclass(frozen=True)
 class Later(BaseMetadata):
     """A constraint that a later release of annotated-types might add."""
@@ -1550,7 +1714,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _ConstrainedMember,
             Unread(
                 "_ConstrainedMember.a: Later() is not a constraint the checker "
-                "reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1558,7 +1722,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _HoldsAConstrainedMember,
             Unread(
                 "_HoldsAConstrainedMember.inner: _ConstrainedMember.a: Later() is "
-                "not a constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "not a constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1591,7 +1755,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _ConstraintOnAReadableMember,
             Unread(
                 "_ConstraintOnAReadableMember.inner: Later() is not a "
-                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1600,7 +1764,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             Unread(
                 "_ConstraintOnAConstrainedMember.inner: _ConstrainedMember.a: "
                 "Later() is not a constraint the checker reads, which are Gt, "
-                "Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1608,7 +1772,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _SelfReferentialWithAConstraint,
             Unread(
                 "_SelfReferentialWithAConstraint.a: Later() is not a constraint "
-                "the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1624,7 +1788,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _SelfReferentialConstraintOnItself,
             Unread(
                 "_SelfReferentialConstraintOnItself.parent: Later() is not a "
-                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1640,7 +1804,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _OuterWithAConstraintAfterACycle,
             Unread(
                 "_OuterWithAConstraintAfterACycle.a: Later() is not a "
-                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1656,7 +1820,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _OuterWithAConstraintOnTheCycle,
             Unread(
                 "_OuterWithAConstraintOnTheCycle.inner: Later() is not a "
-                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1665,7 +1829,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             Unread(
                 "_SelfReferentialTwiceWithAConstraintOnTheSecond.constrained: "
                 "Later() is not a constraint the checker reads, which are Gt, "
-                "Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1673,7 +1837,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _DocumentedThenConstrainedBackReferences,
             Unread(
                 "_DocumentedThenConstrainedBackReferences.constrained: Later() "
-                "is not a constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "is not a constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1681,7 +1845,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             _OuterWithAConstraintAfterAnOptionalCycle,
             Unread(
                 "_OuterWithAConstraintAfterAnOptionalCycle.a: Later() is not a "
-                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "constraint the checker reads, which are Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1699,7 +1863,7 @@ class _SelfReferentialReadable(TypedDict, closed=True):
             Unread(
                 "_HoldsATupleOfAConstrainedMember.inner: _ConstrainedMember.a: "
                 "Later() is not a constraint the checker reads, which are Gt, "
-                "Ge, Lt, Le, MultipleOf, MinLen and MaxLen",
+                "Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern",
                 constraint=True,
             ),
         ),
@@ -1960,7 +2124,7 @@ def test_error_check_refuses_an_array_document_without_codecs() -> None:
 
 
 _NOT_DOCUMENTS: Final = frozenset({"ZarrV3ContextSlots", "ZarrV2ContextSlots"})
-"""TypedDicts that describe no document: the keyword arguments of a scope class, which hold definitions, not JSON."""
+"""TypedDicts that describe no document: the keyword arguments of a context class, which hold definitions, not JSON."""
 
 
 def _declared_typeddicts() -> list[type]:
@@ -2092,3 +2256,115 @@ class _Three(TypedDict, closed=True):
 
 def test_metadata_of_three_annotated_layers_is_kept_in_order() -> None:
     assert typeddict_keys(_Three).members["x"] == (Annotated[int, "inner", "middle", "outer"], True)
+
+
+class _Color(StrEnum):
+    RED = "red"
+
+
+class _Flag(IntEnum):
+    ONE = 1
+
+
+class _ForwardItem(TypedDict, closed=True):
+    x: int
+
+
+class _CompoundForwardExtra(TypedDict, extra_items=tuple["_ForwardItem", ...]):
+    pass
+
+
+class _ReadOnlyForwardExtra(TypedDict, extra_items=ReadOnly["_ForwardItem"]):
+    pass
+
+
+_SelfLoop = TypeAliasType("_SelfLoop", "_SelfLoop")  # pyright: ignore[reportGeneralTypeIssues]
+_MutualA = TypeAliasType("_MutualA", "_MutualB")  # pyright: ignore[reportGeneralTypeIssues]
+_MutualB = TypeAliasType("_MutualB", "_MutualA")
+
+
+class _TaggedA(TypedDict, closed=True):
+    kind: Literal["a"]
+    a: int
+
+
+class _TaggedB(TypedDict, closed=True):
+    kind: Literal["b"]
+    b: str
+
+
+_AliasTaggedA = TypeAliasType("_AliasTaggedA", _TaggedA)
+_AliasTaggedB = TypeAliasType("_AliasTaggedB", _TaggedB)
+
+
+class _WithBadConstraint(TypedDict, closed=True):
+    x: Annotated[str, Ge(0)]
+
+
+class _WithUnsupportedConstraint(TypedDict, closed=True):
+    x: Annotated[int, Predicate(lambda v: v > 0)]
+
+
+@pytest.mark.parametrize("annotation", [Literal[_Color.RED], Literal[_Flag.ONE]])
+def test_error_literal_enum_subclasses_are_rejected(annotation: object) -> None:
+    """`StrEnum` and `IntEnum` members are rejected in `Literal` at compile time and in schema generation."""
+    from zarr_metadata._typed_json import Schemas
+
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        parser(annotation, no_leaf)
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        Schemas().of(annotation)
+
+
+def test_error_unwritable_int_literal_is_rejected() -> None:
+    """A huge integer literal exceeding Python's string conversion limit raises `TypeError`, not `ValueError`."""
+    from zarr_metadata._typed_json import Schemas
+
+    huge = 10**5000
+    annotation = Literal[huge]
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        parser(annotation, no_leaf)
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        Schemas().of(annotation)
+
+
+def test_compound_forward_references_in_extra_items_resolve() -> None:
+    """Compound annotations containing forward references in `extra_items` resolve cleanly."""
+    parsed, problems = check({"k": [{"x": 1}]}, _CompoundForwardExtra)
+    assert problems == ()
+    assert parsed == {"k": ({"x": 1},)}
+    parsed_ro, problems_ro = check({"k": {"x": 2}}, _ReadOnlyForwardExtra)
+    assert problems_ro == ()
+    assert parsed_ro == {"k": {"x": 2}}
+
+
+@pytest.mark.parametrize("alias", [_SelfLoop, _MutualA])
+def test_error_unguarded_recursive_type_alias_is_refused(alias: object) -> None:
+    """Direct or mutually recursive `TypeAliasType` cycles fail compilation with `TypeError`."""
+    with pytest.raises(TypeError, match="is not a shape JSON takes"):
+        parser(alias, no_leaf)
+
+
+def test_error_parser_names_typeddict_member_on_constraint_errors() -> None:
+    """`parser` formats TypedDict constraint errors through `unread_in`, naming the TypedDict and member."""
+    with pytest.raises(TypeError, match=r"_WithBadConstraint\.x:"):
+        parser(_WithBadConstraint, no_leaf)
+    with pytest.raises(UnreadConstraintError, match=r"_WithUnsupportedConstraint\.x:"):
+        parser(_WithUnsupportedConstraint, no_leaf)
+
+
+def test_tagged_union_unwraps_type_alias_branches() -> None:
+    """A discriminated union whose TypedDict branches are wrapped in `TypeAliasType` still dispatches by tag."""
+    _, problems = parser(_AliasTaggedA | _AliasTaggedB, no_leaf)({"kind": "a"}, ())
+    assert [(p.loc, p.kind) for p in problems] == [(("a",), "missing_key")]
+
+
+def test_by_tag_enforces_depth_and_reports_non_json_tag() -> None:
+    """A discriminated union checks container depth and reports non-JSON tag values as JSON errors."""
+    union_parser = parser(_TaggedA | _TaggedB, no_leaf)
+    _, deep = union_parser({"kind": "a", "a": 1}, ("x",) * JSON_DEPTH)
+    assert len(deep) == 1
+    assert "levels" in deep[0].message
+    _, non_json = union_parser({"kind": object(), "a": 1}, ())
+    assert [(p.loc, p.kind) for p in non_json] == [(("kind",), "invalid_type")]
+    assert "not a JSON-serializable value" in non_json[0].message

@@ -1,7 +1,9 @@
 """The JSON types of Zarr v3 metadata, and every v3 definition and context.
 
 The types defined for this module are the JSON of a declaration
-(`ZarrV3DeclarationJSON`: a bare name or a `ZarrV3NamedConfigJSON` object), the JSON of
+(`ZarrV3DeclarationJSON`: a `ZarrV3ExtensionName` or a `ZarrV3NamedConfigJSON` object),
+the JSON of a declaration that a reader must understand
+(`ZarrV3MandatoryDeclarationJSON`, with `ZarrV3MandatoryNamedConfigJSON`), the JSON of
 an extra field (`ZarrV3ExtensionField`), the node type (`ZarrV3NodeType`), and the node
 name and path (`NodeName`, `NodePath`).
 
@@ -26,16 +28,21 @@ The deprecated names `CORE` and `CORE_AND_EXTENSIONS` resolve to `CORE_CONTEXT` 
 
 from typing import TYPE_CHECKING
 
-from zarr_metadata._common import ZarrV3NamedConfigJSON
-from zarr_metadata._renamed import renamed_scope
+from zarr_metadata._common import (
+    ZarrV3ExtensionName,
+    ZarrV3MandatoryNamedConfigJSON,
+    ZarrV3NamedConfigJSON,
+)
+from zarr_metadata._renamed import renamed_context
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
     ZarrV3DeclarationJSON,
     ZarrV3ExtensionField,
+    ZarrV3MandatoryDeclarationJSON,
     ZarrV3NodeType,
     is_zarr_v3_node_type,
 )
-from zarr_metadata.v3._core import RENAMED_SCOPES
+from zarr_metadata.v3._core import RENAMED_CONTEXTS
 from zarr_metadata.v3._hierarchy import NodeName, NodePath
 from zarr_metadata.v3.chunk_grid.rectilinear import RECTILINEAR_CHUNK_GRID
 from zarr_metadata.v3.chunk_grid.regular import REGULAR_CHUNK_GRID
@@ -134,6 +141,9 @@ __all__ = [
     "ZarrV3Context",
     "ZarrV3DeclarationJSON",
     "ZarrV3ExtensionField",
+    "ZarrV3ExtensionName",
+    "ZarrV3MandatoryDeclarationJSON",
+    "ZarrV3MandatoryNamedConfigJSON",
     "ZarrV3NamedConfigJSON",
     "ZarrV3NodeType",
     "is_zarr_v3_node_type",
@@ -142,7 +152,7 @@ __all__ = [
 
 if not TYPE_CHECKING:
     # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a scope.
+    # name of this module as a context.
     def __getattr__(name: str) -> object:
         """Return the context that a deprecated name refers to.
 
@@ -154,4 +164,4 @@ if not TYPE_CHECKING:
         AttributeError
             If `name` is not a deprecated name.
         """
-        return renamed_scope(__name__, name, RENAMED_SCOPES)
+        return renamed_context(__name__, name, RENAMED_CONTEXTS)

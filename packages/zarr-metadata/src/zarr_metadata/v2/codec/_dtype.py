@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
 from zarr_metadata._json import ValidationProblem
-from zarr_metadata.definition._definition import canonicalize, resolve
+from zarr_metadata.definition._definition import AcceptedDeclaration, canonicalize, resolve
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2._definition import ZarrV2DataTypeDefinition, parse_typestr
 from zarr_metadata.v2.data_type import DATA_TYPES_V2
@@ -57,9 +57,16 @@ class _DtypeParameter:
             if not isinstance(written, str):
                 # Omitted, or null for an `astype` that numcodecs takes from `dtype`.
                 continue
-            _, problems = resolve(written, ZarrV2DataTypeDefinition, _DTYPE_CONTEXT, (key,))
+            resolved, problems = resolve(written, ZarrV2DataTypeDefinition, _DTYPE_CONTEXT, (key,))
             if len(problems) != 0:
                 yield from problems
+                continue
+            if not isinstance(resolved, AcceptedDeclaration):
+                yield ValidationProblem(
+                    (key,),
+                    f"expected a known NumPy dtype typestr, got {written!r}",
+                    "invalid_value",
+                )
                 continue
             parsed = parse_typestr(written)
             if self.float_only and (parsed is None or parsed[0] != "f"):

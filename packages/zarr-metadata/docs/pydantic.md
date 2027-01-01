@@ -53,8 +53,8 @@ validation context:
 - If no context is given for a format, its field types read in that
   format's default: `CORE_AND_EXTENSIONS_CONTEXT` or `CORE_V2_CONTEXT`.
 
-To pin a field to one context, annotate it with `InScope`. A field
-annotated `Annotated[ZarrV3ArrayMetadata, zmp.InScope(CONTEXT)]` is read in
+To pin a field to one context, annotate it with `InContext`. A field
+annotated `Annotated[ZarrV3ArrayMetadata, zmp.InContext(CONTEXT)]` is read in
 `CONTEXT`, regardless of the validation context. A model instance given to
 it is moved to `CONTEXT` with `refined_in`. The instance is refused, with a
 `ValidationError`, when `CONTEXT` has no definition, or a different one,

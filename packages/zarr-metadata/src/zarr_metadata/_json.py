@@ -167,6 +167,8 @@ class ValidationProblem:
       `{"min_length": 1}` for an array document's `codecs`.
     - `expected`: the values of a closed set, in the order the message lists them. For
       example the values of a `Literal`, of `node_type`, or of `zarr_format`.
+    - `pattern`: the regular expression that a string does not match. For example the
+      pattern of an extension name, for a declaration whose name is not one.
     - `optional_at`: the locations of optional declarations, outermost first, that the
       caller could omit to resolve an `unclaimed_declaration` problem.
     """
@@ -200,7 +202,10 @@ class ValidationProblem:
             or not all(isinstance(key, str) for key in cast("Mapping[object, object]", ctx))
             or not is_json(dict(cast("Mapping[str, object]", ctx)))
         ):
-            msg = f"a ValidationProblem's ctx is an object of JSON values, got {ctx!r}"
+            msg = (
+                "a ValidationProblem's ctx is an object of JSON values, got "
+                f"{shown_by_python(cast('object', ctx))}"
+            )
             raise TypeError(msg)
         # Store a view of a private deep copy, with arrays as tuples. Then
         # neither this view nor the caller's original mapping can modify a
@@ -1076,8 +1081,10 @@ def is_canonical_json(value: object) -> TypeGuard[JSONValue]:
 
 def _is_canonical(value: object, depth: int) -> bool:
     """Return `is_canonical_json` of `value`, which is `depth` levels deep."""
-    if isinstance(value, (str, int, float, bool)) or value is None:
+    if isinstance(value, (str, float, bool)) or value is None:
         return True
+    if isinstance(value, int):
+        return _writable(value)
     if depth >= JSON_DEPTH:
         return False
     if is_list_or_tuple(value):
@@ -1085,8 +1092,8 @@ def _is_canonical(value: object, depth: int) -> bool:
             if not _is_canonical(item, depth + 1):
                 return False
         return True
-    if is_object(value):
-        for key, item in value.items():
+    if isinstance(value, dict):
+        for key, item in cast("dict[object, object]", value).items():
             if not isinstance(key, str) or not _is_canonical(item, depth + 1):
                 return False
         return True
@@ -1159,20 +1166,19 @@ def frozen(value: JSONValue) -> JSONValue:
         return value
     if cls is dict or isinstance(value, Mapping):
         members = cast("Mapping[str, JSONValue]", value)
-        return cast(
-            "JSONValue",
-            MappingProxyType(
-                {
-                    key: item if type(item) in _SCALARS else frozen(item)
-                    for key, item in members.items()
-                }
-            ),
-        )
+        # Loops, not comprehensions or generator expressions, keep this to one
+        # stack frame per level of nesting, matching `copied` and `JSON_DEPTH`.
+        held: dict[str, JSONValue] = {}
+        for key, item in members.items():
+            held[key] = item if type(item) in _SCALARS else frozen(item)
+        return cast("JSONValue", MappingProxyType(held))
     if cls is tuple or cls is list or isinstance(value, (tuple, list)):
-        return tuple(
-            item if type(item) in _SCALARS else frozen(item)
-            for item in cast("Sequence[JSONValue]", value)
-        )
+        items: list[JSONValue] = []
+        for item in cast("Sequence[JSONValue]", value):
+            items.append(  # noqa: PERF401 - a loop, not a comprehension/genexpr, is one frame per level
+                item if type(item) in _SCALARS else frozen(item)
+            )
+        return tuple(items)
     return value
 
 

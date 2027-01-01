@@ -1,4 +1,4 @@
-"""Tests that a v3 model is a document plus the scope it was read in, and for the behavior that follows from that."""
+"""Tests that a v3 model is a document plus the context it was read in, and for the behavior that follows from that."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ import pytest
 from zarr_metadata._json import refine_json
 from zarr_metadata.definition import (
     AcceptedDeclaration,
+    ContextConflictError,
     EmptyConfiguration,
     Nested,
-    ScopeConflictError,
     UnclaimedDeclaration,
 )
 from zarr_metadata.model import (
@@ -72,12 +72,12 @@ SPELLED_OUT: dict[str, Any] = {
         (ARRAY, CORE_CONTEXT),
         (SPELLED_OUT, ZarrV3Context()),
     ],
-    ids=["default-scope", "core", "empty-scope"],
+    ids=["default-context", "core", "empty-context"],
 )
-def test_a_model_is_its_document_read_in_its_scope(
+def test_a_model_is_its_document_read_in_its_context(
     document: dict[str, Any], context: ZarrV3Context
 ) -> None:
-    """A model built from a document holds that document, as written and refined, and the scope it was read in."""
+    """A model built from a document holds that document, as written and refined, and the context it was read in."""
     model = ZarrV3ArrayMetadata(document, context=context)
     assert model.context == context
     assert model.to_json() == refine_json(document)[0]
@@ -101,7 +101,7 @@ def test_to_json_keeps_the_spelling_the_document_was_written_in(
 
 
 def test_properties_are_what_the_reading_holds() -> None:
-    """The typed attributes (declarations as the scope read them, shape, fill value, attributes) are read-only views of the reading."""
+    """The typed attributes (declarations as the context read them, shape, fill value, attributes) are read-only views of the reading."""
     model = ZarrV3ArrayMetadata({**ARRAY, "attributes": {"a": [1]}, "acme": 1})
     assert isinstance(model.data_type, AcceptedDeclaration)
     assert isinstance(model.codecs[0], AcceptedDeclaration)
@@ -163,10 +163,10 @@ def test_models_are_equal_by_what_their_documents_mean(
     [CORE_AND_EXTENSIONS_CONTEXT, CORE_CONTEXT, PRIVATE, ZarrV3Context()],
     ids=["default", "core", "private", "empty"],
 )
-def test_a_model_round_trips_through_its_document_in_its_scope(
+def test_a_model_round_trips_through_its_document_in_its_context(
     context: ZarrV3Context,
 ) -> None:
-    """`from_json(m.to_json(), context=m.context) == m`. The document and the scope determine the model, and pickle preserves both."""
+    """`from_json(m.to_json(), context=m.context) == m`. The document and the context determine the model, and pickle preserves both."""
     model = ZarrV3ArrayMetadata(ARRAY, context=context)
     assert ZarrV3ArrayMetadata(model.to_json(), context=model.context) == model
     loaded = pickle.loads(pickle.dumps(model))
@@ -175,8 +175,8 @@ def test_a_model_round_trips_through_its_document_in_its_scope(
     assert loaded.to_json() == model.to_json()
 
 
-def test_error_a_model_whose_scope_does_not_pickle_says_so() -> None:
-    """A scope that holds a definition with a local function cannot be pickled. Pickling the model raises the same error as pickling the `Context`."""
+def test_error_a_model_whose_context_does_not_pickle_says_so() -> None:
+    """A context that holds a definition with a local function cannot be pickled. Pickling the model raises the same error as pickling the `Context`."""
     local = BytesBytesCodecDefinition(
         name="acme.c",
         configuration=EmptyConfiguration,
@@ -248,12 +248,12 @@ SHARDED: dict[str, Any] = {
             ),
         ),
     ],
-    ids=["set", "unset", "replace-keeps-scope", "members-together"],
+    ids=["set", "unset", "replace-keeps-context", "members-together"],
 )
-def test_replace_reads_new_members_in_the_models_own_scope(
+def test_replace_reads_new_members_in_the_models_own_context(
     model: ZarrV3ArrayMetadata, members: dict[str, Any], expected: ZarrV3ArrayMetadata
 ) -> None:
-    """`replace` replaces the document's members with the given JSON members, removes a member given as `UNSET`, and reads the result in the model's own scope. So a model read in a private scope stays in that scope."""
+    """`replace` replaces the document's members with the given JSON members, removes a member given as `UNSET`, and reads the result in the model's own context. So a model read in a private context stays in that context."""
     updated = model.replace(**members)
     assert updated == expected
     assert updated.context == model.context
@@ -279,7 +279,7 @@ def _core_without_data_types(*names: str) -> ZarrV3Context:
 
 LITTLE: dict[str, Any] = {"name": "bytes", "configuration": {"endian": "little"}}
 ENDIAN: dict[str, Any] = {**ARRAY, "codecs": [LITTLE]}
-"""A `uint8` array whose `bytes` codec writes an `endian`, which means nothing for values of one byte. A scope that reads both the codec and the data type compares the codec without it."""
+"""A `uint8` array whose `bytes` codec writes an `endian`, which means nothing for values of one byte. A context that reads both the codec and the data type compares the codec without it."""
 TRANSPOSED: dict[str, Any] = {
     **ARRAY,
     "codecs": [{"name": "transpose", "configuration": {"order": [0]}}, LITTLE],
@@ -306,7 +306,7 @@ SHARDED_ENDIAN: dict[str, Any] = {
         (ZarrV3ArrayMetadata(ARRAY, context=CORE_CONTEXT), CORE_AND_EXTENSIONS_CONTEXT, False),
         (ZarrV3ArrayMetadata(FLOAT, context=ZarrV3Context()), CORE_CONTEXT, True),
         (ZarrV3ArrayMetadata(SHARDED, context=ZarrV3Context()), CORE_CONTEXT, True),
-        # What the new scope claims tells it more of the chunk a codec
+        # What the new context claims tells it more of the chunk a codec
         # receives, so it compares that codec in a simpler spelling than
         # the one the document writes.
         (ZarrV3ArrayMetadata(ENDIAN, context=ZarrV3Context()), CORE_CONTEXT, True),
@@ -352,7 +352,7 @@ SHARDED_ENDIAN: dict[str, Any] = {
 def test_refined_in_moves_a_model_up_the_order(
     model: ZarrV3ArrayMetadata, context: ZarrV3Context, gained: bool
 ) -> None:
-    """`refined_in` reads the document in a scope that claims what the current scope left unclaimed and contradicts nothing. The result refines the model and keeps its document. When the new scope reads nothing differently, the result equals the original model."""
+    """`refined_in` reads the document in a context that claims what the current context left unclaimed and contradicts nothing. The result refines the model and keeps its document. When the new context reads nothing differently, the result equals the original model."""
     refined = model.refined_in(context)
     assert refined.context == context
     assert refined.to_json() == model.to_json()
@@ -374,14 +374,14 @@ def test_refined_in_moves_a_model_up_the_order(
 def test_error_refined_in_refuses_a_conflict_or_a_loss(
     model: ZarrV3ArrayMetadata, context: ZarrV3Context
 ) -> None:
-    """`refined_in` raises `ScopeConflictError` that names each name the new scope reads with another definition, or with no definition."""
-    with pytest.raises(ScopeConflictError) as raised:
+    """`refined_in` raises `ContextConflictError` that names each name the new context reads with another definition, or with no definition."""
+    with pytest.raises(ContextConflictError) as raised:
         model.refined_in(context)
     assert "bytes" in [conflict.key[1] for conflict in raised.value.conflicts]
 
 
-def test_with_context_reads_the_document_in_any_scope() -> None:
-    """`with_context` reads the same document in another scope, whatever that changes. A private `bytes` is read with the private definition, and a scope that claims nothing leaves every name unclaimed."""
+def test_with_context_reads_the_document_in_any_context() -> None:
+    """`with_context` reads the same document in another context, whatever that changes. A private `bytes` is read with the private definition, and a context that claims nothing leaves every name unclaimed."""
     model = ZarrV3ArrayMetadata(ARRAY)
     private = model.with_context(PRIVATE)
     assert private.context == PRIVATE
@@ -390,8 +390,8 @@ def test_with_context_reads_the_document_in_any_scope() -> None:
     assert private.with_context().context == CORE_AND_EXTENSIONS_CONTEXT
 
 
-def test_error_with_context_refuses_a_document_the_scope_reads_with_a_problem() -> None:
-    """`with_context` raises `MetadataValidationError` when the document has a problem in the new scope. Here the problem is a gzip `level` that the core definition refuses."""
+def test_error_with_context_refuses_a_document_the_context_reads_with_a_problem() -> None:
+    """`with_context` raises `MetadataValidationError` when the document has a problem in the new context. Here the problem is a gzip `level` that the core definition refuses."""
     loose = ZarrV3ArrayMetadata(
         {**ARRAY, "codecs": ["bytes", {"name": "gzip", "configuration": {"level": 12}}]},
         context=ZarrV3Context(),
@@ -468,7 +468,7 @@ MEMBER: dict[str, Any] = CONSOLIDATED["consolidated_metadata"]
 
 
 def test_a_group_holds_its_consolidated_metadata_as_written() -> None:
-    """A group model holds its `consolidated_metadata` member as written, refined and read-only, and does not read the documents it lists. `ZarrV3ConsolidatedMetadata` reads them: each becomes a model in its scope, and writes its document as written."""
+    """A group model holds its `consolidated_metadata` member as written, refined and read-only, and does not read the documents it lists. `ZarrV3ConsolidatedMetadata` reads them: each becomes a model in its context, and writes its document as written."""
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=CORE_CONTEXT)
     member = group.consolidated_metadata
     assert member == refine_json(MEMBER)[0]
@@ -560,22 +560,22 @@ def test_groups_and_consolidated_metadata_are_equal_by_what_they_read(
     right: ZarrV3GroupMetadata | ZarrV3ConsolidatedMetadata,
     equal: bool,
 ) -> None:
-    """A group is compared by its attributes, consolidated metadata and extra fields as JSON text, because it reads no declaration: no scope changes it, and a document listed in another spelling makes another group. Consolidated metadata is compared by what each document it lists means in its scope. Equal models have equal hashes."""
+    """A group is compared by its attributes, consolidated metadata and extra fields as JSON text, because it reads no declaration: no context changes it, and a document listed in another spelling makes another group. Consolidated metadata is compared by what each document it lists means in its context. Equal models have equal hashes."""
     assert (left == right) is equal
     if equal:
         assert hash(left) == hash(right)
 
 
 @pytest.mark.parametrize("document", [GROUP, CONSOLIDATED], ids=["group", "consolidated"])
-def test_a_group_round_trips_through_its_document_in_its_scope(document: dict[str, Any]) -> None:
-    """`from_json(g.to_json(), context=g.context) == g`, and pickle preserves both the document and the scope."""
+def test_a_group_round_trips_through_its_document_in_its_context(document: dict[str, Any]) -> None:
+    """`from_json(g.to_json(), context=g.context) == g`, and pickle preserves both the document and the context."""
     group = ZarrV3GroupMetadata(document, context=CORE_CONTEXT)
     assert ZarrV3GroupMetadata(group.to_json(), context=group.context) == group
     assert pickle.loads(pickle.dumps(group)) == group
 
 
 def test_group_replace_with_context_and_refined_in_behave_as_the_arrays_do() -> None:
-    """`replace` reads in the group's scope and keeps the consolidated metadata unless a new one is given. A group's declarations are its extra fields: in a scope that claims nothing, `consolidated_metadata` is unclaimed, and `refined_in` and `with_context` move the group to a scope that reads it as the envelope, which is a gain."""
+    """`replace` reads in the group's context and keeps the consolidated metadata unless a new one is given. A group's declarations are its extra fields: in a context that claims nothing, `consolidated_metadata` is unclaimed, and `refined_in` and `with_context` move the group to a context that reads it as the envelope, which is a gain."""
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=ZarrV3Context())
     assert group.replace(attributes={"g": 2}).consolidated_metadata == group.consolidated_metadata
     assert isinstance(group.extra_fields["consolidated_metadata"], UnclaimedDeclaration)
@@ -588,16 +588,16 @@ def test_group_replace_with_context_and_refined_in_behave_as_the_arrays_do() -> 
     assert group.refined_in(CORE_CONTEXT).context == CORE_CONTEXT
 
 
-def test_error_group_refined_in_refuses_a_scope_that_loses_an_extra_field() -> None:
-    """A group read in `CORE_CONTEXT` reads its `consolidated_metadata` as the envelope. A scope that leaves the member unclaimed would lose that reading, so `refined_in` raises `ScopeConflictError`, located at the member."""
+def test_error_group_refined_in_refuses_a_context_that_loses_an_extra_field() -> None:
+    """A group read in `CORE_CONTEXT` reads its `consolidated_metadata` as the envelope. A context that leaves the member unclaimed would lose that reading, so `refined_in` raises `ContextConflictError`, located at the member."""
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=CORE_CONTEXT)
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         group.refined_in(ZarrV3Context())
     assert [conflict.loc for conflict in raised.value.conflicts] == [("consolidated_metadata",)]
 
 
 def test_consolidated_metadata_with_context_and_refined_in_behave_as_the_arrays_do() -> None:
-    """`refined_in` moves every document up the order. `with_context` reads every document in another scope."""
+    """`refined_in` moves every document up the order. `with_context` reads every document in another context."""
     held = ZarrV3ConsolidatedMetadata(MEMBER, context=ZarrV3Context())
     refined = held.refined_in(CORE_CONTEXT)
     assert refined.refines(held)
@@ -611,9 +611,9 @@ def test_consolidated_metadata_with_context_and_refined_in_behave_as_the_arrays_
 
 
 def test_error_consolidated_metadata_refined_in_refuses_a_conflict() -> None:
-    """`refined_in` raises `ScopeConflictError` for a scope that reads a name of a listed document by another definition, and locates each conflict under that document's path."""
+    """`refined_in` raises `ContextConflictError` for a context that reads a name of a listed document by another definition, and locates each conflict under that document's path."""
     held = ZarrV3ConsolidatedMetadata(MEMBER, context=CORE_CONTEXT)
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         held.refined_in(PRIVATE)
     assert {conflict.loc for conflict in raised.value.conflicts} == {
         ("metadata", "a", "codecs", 0),
@@ -622,7 +622,7 @@ def test_error_consolidated_metadata_refined_in_refuses_a_conflict() -> None:
 
 
 def test_consolidated_metadata_reads_on_its_own() -> None:
-    """`ZarrV3ConsolidatedMetadata(member, context)` reads a member as written, or as a group holds it, with each document as a model in that scope. `read_consolidated_metadata_v3` returns the reading of the same model."""
+    """`ZarrV3ConsolidatedMetadata(member, context)` reads a member as written, or as a group holds it, with each document as a model in that context. `read_consolidated_metadata_v3` returns the reading of the same model."""
     held = ZarrV3ConsolidatedMetadata(MEMBER, context=CORE_CONTEXT)
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=CORE_CONTEXT)
     assert held == ZarrV3ConsolidatedMetadata(group.consolidated_metadata, context=CORE_CONTEXT)
@@ -646,7 +646,7 @@ def test_error_consolidated_metadata_with_a_problem_is_refused_at_the_documents_
 
 
 def test_the_held_declaration_machinery_is_gone() -> None:
-    """A v3 model is built only by reading its document. So nothing in the package accepts declarations that were already read, or re-reads a model in an empty scope. `NO_SCOPE`, `overlapping` and `held` are removed."""
+    """A v3 model is built only by reading its document. So nothing in the package accepts declarations that were already read, or re-reads a model in an empty context. `NO_SCOPE`, `overlapping` and `held` are removed."""
     import inspect
 
     import zarr_metadata.model._array_v3 as validation
@@ -657,17 +657,17 @@ def test_the_held_declaration_machinery_is_gone() -> None:
 
 
 def test_error_refined_in_refuses_a_gain_that_surfaces_a_problem() -> None:
-    """A scope that claims a name the current scope left unclaimed may refuse what was written under that name. Then `refined_in` raises `MetadataValidationError`, because the document has a problem in that scope."""
+    """A context that claims a name the current context left unclaimed may refuse what was written under that name. Then `refined_in` raises `MetadataValidationError`, because the document has a problem in that context."""
     loose = ZarrV3ArrayMetadata({**ARRAY, "fill_value": "banana"}, context=ZarrV3Context())
     with pytest.raises(MetadataValidationError) as raised:
         loose.refined_in(CORE_CONTEXT)
     assert [problem.loc for problem in raised.value.problems] == [("fill_value",)]
 
 
-def test_a_scope_conflict_says_where_each_conflict_sits() -> None:
+def test_a_context_conflict_says_where_each_conflict_sits() -> None:
     """`refined_in` reports each conflict with the declaration's location in the document, the same way a problem is located. For example, a loss of `bytes` is reported at `codecs.0`, including inside the shard."""
     model = ZarrV3ArrayMetadata(SHARDED, context=CORE_CONTEXT)
-    with pytest.raises(ScopeConflictError) as raised:
+    with pytest.raises(ContextConflictError) as raised:
         model.refined_in(ZarrV3Context())
     assert sorted((conflict.key[1], conflict.loc) for conflict in raised.value.conflicts) == [
         ("bytes", ("codecs", 0, "configuration", "codecs", 0)),
@@ -691,7 +691,7 @@ def test_a_scope_conflict_says_where_each_conflict_sits() -> None:
 def test_with_context_moves_every_listed_model_without_reading_again(
     build: Callable[[], ZarrV3ConsolidatedMetadata | None],
 ) -> None:
-    """However consolidated metadata was built, its reading holds it, and each listed model's reading holds that model. `with_context` into a scope that reads every claim identically moves every listed model to the new scope without reading again."""
+    """However consolidated metadata was built, its reading holds it, and each listed model's reading holds that model. `with_context` into a context that reads every claim identically moves every listed model to the new context without reading again."""
     held = build()
     assert held is not None
     assert held.reading.metadata is held
@@ -709,7 +709,7 @@ def test_with_context_moves_every_listed_model_without_reading_again(
         assert node.context is context
         assert node.reading.metadata is node
     # What the model and each listed model computed moves with it, and is
-    # what a read in the new scope computes.
+    # what a read in the new context computes.
     hash(held)
     for node in held.metadata.values():
         hash(node)

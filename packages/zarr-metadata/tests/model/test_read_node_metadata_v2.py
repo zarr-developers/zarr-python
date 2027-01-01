@@ -46,7 +46,7 @@ def _store(**files: object) -> dict[str, bytes]:
 
 
 def test_read_group_metadata_v2_reads_a_group() -> None:
-    """`read_group_metadata_v2` returns a reading with no problems, whose model equals the group read from the same document, and the model's `reading` is that reading. A group has no declarations for a scope to read."""
+    """`read_group_metadata_v2` returns a reading with no problems, whose model equals the group read from the same document, and the model's `reading` is that reading. A group has no declarations for a context to read."""
     document = {"zarr_format": 2, "attributes": {"a": 1}}
     reading = read_group_metadata_v2(document)
     assert reading.problems == ()

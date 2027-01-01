@@ -397,7 +397,7 @@ STRUCT_FLOAT: dict[str, Any] = {
         (STRUCT_FLOAT, {"a": 1, "b": -math.inf}, {"a": 1, "b": "-Infinity"}, [("b",)]),
         # A field whose own type accepts a bare `NaN` keeps it.
         (STRUCT_LAX, {"h": math.nan, "x": math.nan}, {"h": math.nan, "x": "NaN"}, [("x",)]),
-        # Nothing is written by name for a type nothing in scope reads.
+        # Nothing is written by name for a type nothing in the context reads.
         ("acme.unread", math.nan, math.nan, []),
     ],
     ids=[
@@ -409,10 +409,10 @@ STRUCT_FLOAT: dict[str, Any] = {
         "unread",
     ],
 )
-def test_repair_writes_what_the_data_type_in_its_scope_names(
+def test_repair_writes_what_the_data_type_in_its_context_names(
     data_type: JSONValue, fill_value: object, written: object, at: list[tuple[str, ...]]
 ) -> None:
-    """The `non_finite_fill_value` repair asks the data type, read in the repair's scope, how to write each non-finite number, so an extension data type and a struct's fields take part."""
+    """The `non_finite_fill_value` repair asks the data type, read in the repair's context, how to write each non-finite number, so an extension data type and a struct's fields take part."""
     acme = CORE_AND_EXTENSIONS_CONTEXT.union(
         ZarrV3Context(data_types=[ACME_HALF, ACME_PAIR, ACME_LAX])
     )
@@ -516,8 +516,8 @@ def test_error_repair_passes_on_what_a_named_spelling_raises() -> None:
         repair_node_metadata_v3(named, context=acme)
 
 
-def test_repair_reads_the_dtype_in_the_scope_it_is_given() -> None:
-    """Each v2 repair entry point, and each repaired reader, reads the dtype in its scope: one that reads no float dtype leaves a bare NaN for the strict read."""
+def test_repair_reads_the_dtype_in_the_context_it_is_given() -> None:
+    """Each v2 repair entry point, and each repaired reader, reads the dtype in its context: one that reads no float dtype leaves a bare NaN for the strict read."""
     no_floats = ZarrV2Context(data_types=[])
     files = {".zarray": NAN_ZARRAY}
     zmetadata = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": NAN_ZARRAY}}
@@ -695,4 +695,60 @@ def test_read_repaired_consolidated_v2_writes_a_bare_non_finite_fill_value_by_na
     assert repaired.reading.metadata.metadata["b/a"] == ZarrV2ArrayMetadata(NAMED_ZARRAY)
     assert [(r.loc, r.kind) for r in repaired.repairs] == [
         (("metadata", "b/a/.zarray", "fill_value"), "non_finite_fill_value")
+    ]
+
+
+def test_repair_v3_zero_chunk_length_respects_sharding_inner_chunk_shape() -> None:
+    """Repairing a zero chunk length on a sharded v3 array uses the sharding codec's inner chunk size so shard divisibility holds."""
+    sharded = {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [0, 8],
+        "data_type": "int32",
+        "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": [0, 8]}},
+        "chunk_key_encoding": {"name": "default", "configuration": {"separator": "/"}},
+        "fill_value": 0,
+        "codecs": [
+            {
+                "name": "sharding_indexed",
+                "configuration": {
+                    "chunk_shape": [4, 2],
+                    "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+                    "index_codecs": [
+                        {"name": "bytes", "configuration": {"endian": "little"}},
+                        {"name": "crc32c"},
+                    ],
+                    "index_location": "end",
+                },
+            }
+        ],
+    }
+    repaired = read_repaired_node_metadata_v3(sharded)
+    assert repaired.reading.problems == ()
+    assert isinstance(repaired.reading.metadata, ZarrV3ArrayMetadata)
+    assert repaired.reading.metadata.to_json()["chunk_grid"] == {
+        "name": "regular",
+        "configuration": {"chunk_shape": (4, 8)},
+    }
+    assert [(r.loc, r.kind) for r in repaired.repairs] == [
+        (("chunk_grid", "configuration", "chunk_shape", 0), "zero_chunk_length")
+    ]
+
+
+def test_repair_consolidated_v2_removes_null_consolidated_metadata() -> None:
+    """`repair_consolidated_metadata_v2` also removes `"consolidated_metadata": null` from non-root `.zgroup` entries."""
+    with_null = {
+        "zarr_consolidated_format": 1,
+        "metadata": {
+            ".zgroup": {"zarr_format": 2},
+            "b/.zgroup": {"zarr_format": 2, "consolidated_metadata": None},
+        },
+    }
+    repaired = read_repaired_consolidated_metadata_v2(with_null)
+    assert repaired.reading.problems == ()
+    assert [(r.loc, r.kind) for r in repaired.repairs] == [
+        (
+            ("metadata", "b/.zgroup", "consolidated_metadata"),
+            "consolidated_metadata_in_zgroup_entry",
+        )
     ]

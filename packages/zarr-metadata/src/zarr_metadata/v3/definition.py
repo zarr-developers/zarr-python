@@ -48,8 +48,9 @@ declaration is still read.
   locates the index from a size it knows before reading it. A codec of dynamic size in
   such a member is a problem at its location. The size of an unclaimed codec is unknown
   and is not checked.
-- `ZarrV3DeclarationJSON` describes the same JSON but is checked only as JSON. A
-  definition refuses a configuration with a member typed with it.
+- `ZarrV3DeclarationJSON` and `ZarrV3MandatoryDeclarationJSON` describe the same JSON
+  but are checked only as JSON. A definition refuses a configuration with a member typed
+  with either.
 - An extension with nothing to configure uses `EmptyConfiguration` and is written with
   its name only.
 
@@ -131,7 +132,7 @@ nothing in any context.
 
 from typing import TYPE_CHECKING
 
-from zarr_metadata._renamed import renamed_scope
+from zarr_metadata._renamed import renamed_context
 from zarr_metadata.v3._common import (
     ZarrV3ChunkGridDeclaration,
     ZarrV3ChunkKeyEncodingDeclaration,
@@ -144,7 +145,7 @@ from zarr_metadata.v3._context import ZarrV3Context, ZarrV3ContextSlots, ZarrV3K
 from zarr_metadata.v3._core import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
-    RENAMED_SCOPES,
+    RENAMED_CONTEXTS,
     ZARR_PYTHON_CONTEXT,
 )
 from zarr_metadata.v3._definition import (
@@ -211,7 +212,7 @@ __all__ = [
 
 if not TYPE_CHECKING:
     # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a scope.
+    # name of this module as a context.
     def __getattr__(name: str) -> object:
         """Return the context of a deprecated name and emit a `DeprecationWarning`.
 
@@ -233,4 +234,4 @@ if not TYPE_CHECKING:
         AttributeError
             If `name` is not a deprecated name.
         """
-        return renamed_scope(__name__, name, RENAMED_SCOPES)
+        return renamed_context(__name__, name, RENAMED_CONTEXTS)

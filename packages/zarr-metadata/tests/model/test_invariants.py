@@ -1,4 +1,4 @@
-"""What holds for every v3 document the strategies generate: how a model compares with the same document read in another scope, or written in another order."""
+"""What holds for every v3 document the strategies generate: how a model compares with the same document read in another context, or written in another order."""
 
 from __future__ import annotations
 
@@ -28,10 +28,10 @@ from zarr_metadata.v3.definition import CORE_CONTEXT, ZARR_PYTHON_CONTEXT, ZarrV
     ids=["empty", "core", "no-data-types", "no-codecs"],
 )
 @given(document=array_documents())
-def test_every_array_read_in_a_richer_scope_refines_the_one_a_poorer_scope_read(
+def test_every_array_read_in_a_richer_context_refines_the_one_a_poorer_context_read(
     poorer: ZarrV3Context, document: Mapping[str, Any]
 ) -> None:
-    """`refined_in` returns the model that the richer scope reads, and that model refines the one it came from, whatever the richer scope learns of the chunk each codec receives."""
+    """`refined_in` returns the model that the richer context reads, and that model refines the one it came from, whatever the richer context learns of the chunk each codec receives."""
     low = ZarrV3ArrayMetadata.from_json(document, context=poorer)
     high = low.refined_in(ZARR_PYTHON_CONTEXT)
     assert high == ZarrV3ArrayMetadata.from_json(document, context=ZARR_PYTHON_CONTEXT)

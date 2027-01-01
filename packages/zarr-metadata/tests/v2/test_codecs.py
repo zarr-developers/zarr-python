@@ -270,7 +270,7 @@ def test_codecs_numcodecs_encodes_differently_are_different_codecs(
     [{"id": "categorize", "labels": ["a"]}, {"id": "pickle"}, {"id": "n5_wrapper", "inner": 1}],
 )
 def test_an_id_the_package_does_not_model_is_unclaimed(declaration: dict[str, Any]) -> None:
-    """A codec id that no definition in scope claims is read as `UnclaimedDeclaration`. Its parameters are kept and not checked, as for an unclaimed v3 extension."""
+    """A codec id that no definition in the context claims is read as `UnclaimedDeclaration`. Its parameters are kept and not checked, as for an unclaimed v3 extension."""
     resolved, problems = resolve(declaration, ZarrV2CodecDefinition, CONTEXT)
     assert isinstance(resolved, UnclaimedDeclaration)
     assert problems == ()
@@ -298,6 +298,23 @@ def test_an_id_the_package_does_not_model_is_unclaimed(declaration: dict[str, An
         ({"id": "shuffle", "elementsize": 1.5}, ("c", "elementsize"), "invalid_type"),
         ({"id": "delta"}, ("c", "dtype"), "missing_key"),
         ({"id": "delta", "dtype": "float32"}, ("c", "dtype"), "invalid_value"),
+        ({"id": "delta", "dtype": "<X4"}, ("c", "dtype"), "invalid_value"),
+        (
+            {"id": "fixedscaleoffset", "offset": 0, "scale": 1, "dtype": "|Q1"},
+            ("c", "dtype"),
+            "invalid_value",
+        ),
+        ({"id": "vlen-array", "dtype": "<k8"}, ("c", "dtype"), "invalid_value"),
+        (
+            {"id": "astype", "encode_dtype": "<X4", "decode_dtype": "<f8"},
+            ("c", "encode_dtype"),
+            "invalid_value",
+        ),
+        ({"id": "lzma", "check": 99}, ("c", "check"), "invalid_value"),
+        ({"id": "lzma", "format": 2, "check": 4}, ("c", "check"), "invalid_value"),
+        ({"id": "lzma", "format": 3}, ("c", "filters"), "invalid_value"),
+        ({"id": "lzma", "preset": 10}, ("c", "preset"), "invalid_value"),
+        ({"id": "lzma", "preset": 6, "filters": [{"id": 33}]}, ("c", "preset"), "invalid_value"),
         ({"id": "delta", "dtype": "<f3"}, ("c", "dtype"), "invalid_value"),
         ({"id": "delta", "dtype": "<f4", "astype": "|f4"}, ("c", "astype"), "invalid_value"),
         ({"id": "vlen-array", "dtype": "<i16"}, ("c", "dtype"), "invalid_value"),

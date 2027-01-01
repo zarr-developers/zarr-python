@@ -1,15 +1,16 @@
-"""JSON Schemas for what the package reads: a TypedDict, a declaration in a scope, and a `zarr.json`.
+"""JSON Schemas for what the package reads: a TypedDict, a declaration in a context, and a `zarr.json`.
 
 Each schema is tested against the reader it is generated from. The schema
 accepts every value the reader finds no problem with. The schema also
 expresses what the type declares: a bound, a key that a closed TypedDict
-does not declare, a name that a scope claims. The schema does not express
+does not declare, a name that a context claims. The schema does not express
 constraints that only a rule checks.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import types
 from collections.abc import Callable, Mapping
 from typing import Annotated, Any, Literal, NewType, NotRequired, cast
@@ -19,6 +20,7 @@ from annotated_types import Ge, Gt, Interval, Le, Len, Lt, MaxLen, MinLen, Multi
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 from jsonschema import Draft202012Validator
+from pydantic import TypeAdapter, ValidationError
 from typing_extensions import Doc, TypeAliasType, TypedDict
 
 from tests.v3.test_every_definition import CASES, KINDS
@@ -33,9 +35,10 @@ from zarr_metadata.json_schema import (
     node_metadata_json_schema_v3,
 )
 from zarr_metadata.model import read_node_metadata_v3
-from zarr_metadata.typed_json import JSONValue, check
+from zarr_metadata.typed_json import JSONValue, Pattern, check
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
+from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
 from zarr_metadata.v3.codec.gzip import GzipCodecConfiguration
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
@@ -205,6 +208,16 @@ SHAPES: list[tuple[str, type, dict[str, Any]]] = [
                 "maxItems": 3,
             }
         ),
+    ),
+    (
+        "a-pattern",
+        _holding(Annotated[str, Pattern("^[a-z]+$", "lower-case letters")]),
+        _held({"type": "string", "pattern": "^[a-z]+$"}),
+    ),
+    (
+        "a-pattern-and-a-length",
+        _holding(Annotated[str, MinLen(1), Pattern("^a")]),
+        _held({"type": "string", "minLength": 1, "pattern": "^a"}),
     ),
     # Metadata that is not a `Doc` adds nothing to the schema.
     ("note", _holding(Annotated[str, "a note"]), _held({"type": "string"})),
@@ -527,12 +540,12 @@ def _declaration_validator(kind: type[ZarrV3Kind], context: int) -> Draft202012V
     return _DECLARATION_SCHEMAS[(kind, context)]
 
 
-# --- a declaration in a scope -----------------------------------------------
+# --- a declaration in a context ---------------------------------------------
 
 _INDEXED = {"chunk_shape": [2], "codecs": ["bytes"]}
 
-# Each declaration, the kind and scope it is read in, whether the schema accepts
-# it, and whether the scope reads it without a problem. Where the two
+# Each declaration, the kind and context it is read in, whether the schema accepts
+# it, and whether the context reads it without a problem. Where the two
 # differ, a rule found a problem that the schema cannot express.
 DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, bool]] = [
     (
@@ -650,9 +663,9 @@ DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, boo
         True,
         True,
     ),
-    # Nothing in an empty scope claims gzip, so nothing checks it.
+    # Nothing in an empty context claims gzip, so nothing checks it.
     (
-        "out-of-scope",
+        "empty-context",
         {"name": "gzip", "configuration": {"level": 12}},
         CodecDefinition,
         ZarrV3Context(),
@@ -800,7 +813,7 @@ DECLARATIONS: list[tuple[str, object, type[ZarrV3Kind], ZarrV3Context, bool, boo
     [case[1:] for case in DECLARATIONS],
     ids=[case[0] for case in DECLARATIONS],
 )
-def test_declaration_json_schema_says_what_the_scope_reads(
+def test_declaration_json_schema_says_what_the_context_reads(
     declaration: object, kind: type[ZarrV3Kind], context: ZarrV3Context, accepted: bool, clean: bool
 ) -> None:
     schema = declaration_json_schema_v3(kind, context=context)
@@ -822,8 +835,8 @@ def test_every_example_declaration_is_one_its_schema_accepts(key: str, declarati
 def test_a_declaration_read_without_a_problem_is_one_its_schema_accepts(
     data: st.DataObject,
 ) -> None:
-    # Each example is changed in one place and read in one of four scopes.
-    # If the scope still reads it without a problem, the schema accepts it.
+    # Each example is changed in one place and read in one of four contexts.
+    # If the context still reads it without a problem, the schema accepts it.
     key, example = data.draw(st.sampled_from(_DECLARATION_BASES), label="example")
     kind = KINDS[key.split(":")[0]]
     context = data.draw(st.sampled_from(range(len(_CONTEXTS))), label="context")
@@ -834,8 +847,8 @@ def test_a_declaration_read_without_a_problem_is_one_its_schema_accepts(
         assert _declaration_validator(kind, context).is_valid(cast("Any", declaration))
 
 
-def test_error_declaration_json_schema_v3_refuses_a_scope_of_another_format() -> None:
-    """A v2 scope cannot read a v3 declaration, so `declaration_json_schema_v3` raises `TypeError` for one, as every v3 reader does."""
+def test_error_declaration_json_schema_v3_refuses_a_context_of_another_format() -> None:
+    """A v2 context cannot read a v3 declaration, so `declaration_json_schema_v3` raises `TypeError` for one, as every v3 reader does."""
     with pytest.raises(TypeError, match="context: expected a ZarrV3Context, got a ZarrV2Context"):
         declaration_json_schema_v3(CodecDefinition, context=CORE_V2_CONTEXT)  # pyright: ignore[reportArgumentType]
 
@@ -1002,7 +1015,7 @@ def _node_validator(context: int) -> Draft202012Validator:
 @_PROPERTY
 @given(st.data())
 def test_a_document_read_without_a_problem_is_one_its_schema_accepts(data: st.DataObject) -> None:
-    # Each document is changed in one place and read in one of four scopes.
+    # Each document is changed in one place and read in one of four contexts.
     # If `read_node_metadata_v3` finds no problem, the schema accepts it.
     base = data.draw(st.sampled_from(_BASES), label="base")
     context = data.draw(st.sampled_from(range(len(_CONTEXTS))), label="context")
@@ -1152,3 +1165,150 @@ def test_the_schema_of_a_v2_array_document_names_each_declaration_by_its_alias(s
         "$ref": "#/$defs/ZarrV2DataTypeMetadata"
     }
     assert schema["$defs"]["ZarrV2CodecDeclaration"] == {"$ref": "#/$defs/ZarrV2CodecMetadata"}
+
+
+_PATTERNS = ["^[a-z]+$", "b", r"^[a-z][a-z0-9_.-]+(?![\s\S])", "^a|b$", "[0-9]{2}", "^$"]
+
+
+@given(
+    pattern=st.sampled_from(_PATTERNS),
+    text=st.text(alphabet="abAB09_.-\n ", max_size=5),
+)
+def test_the_checker_its_schema_and_pydantic_agree_on_a_pattern(pattern: str, text: str) -> None:
+    """A string matches a `Pattern` when Python's `re` finds the expression in it. `check`, the JSON Schema written for the type and a pydantic `TypeAdapter` over the type give the same answer for each string."""
+    holder = _holding(Annotated[str, Pattern(pattern)])
+    expected = re.search(pattern, text) is not None
+    value = {"value": text}
+    assert (len(check(value, holder)[1]) == 0) is expected
+    assert Draft202012Validator(json_schema(holder)).is_valid(value) is expected
+    adapter = TypeAdapter(holder)
+    assert Draft202012Validator(adapter.json_schema()).is_valid(value) is expected
+    if expected:
+        assert adapter.validate_python(value) == value
+    else:
+        with pytest.raises(ValidationError) as raised:
+            adapter.validate_python(value)
+        assert [each["type"] for each in raised.value.errors()] == ["string_pattern_mismatch"]
+
+
+def test_pydantic_writes_a_pattern_into_its_json_schema() -> None:
+    """pydantic's JSON Schema of a string type holds the `Pattern` of the type as `pattern`."""
+    schema = TypeAdapter(Annotated[str, Pattern("^a")]).json_schema()
+    assert schema == {"type": "string", "pattern": "^a"}
+
+
+def test_error_the_schema_of_a_type_with_two_patterns() -> None:
+    """A JSON Schema of a string takes one pattern. `json_schema` raises for a type that carries two. The checker refuses the type too."""
+    with pytest.raises(TypeError, match="a string type carries one pattern"):
+        json_schema(_holding(Annotated[str, Pattern("^a"), Pattern("b$")]))
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [Annotated[str, Pattern("^a"), Pattern("b$")], Annotated[str, Pattern("^a"), Pattern("^a")]],
+    ids=["two-patterns", "the-same-twice"],
+)
+def test_error_pydantic_writes_the_schema_of_a_type_with_two_patterns(annotation: object) -> None:
+    """A JSON Schema of a string takes one pattern. pydantic raises when it writes the schema of a type that carries two. The checker refuses the same types."""
+    adapter: TypeAdapter[str] = TypeAdapter(annotation)
+    with pytest.raises(TypeError, match="a string type carries one pattern"):
+        adapter.json_schema()
+
+
+def test_error_pydantic_reads_a_pattern_on_what_is_not_a_string() -> None:
+    """pydantic raises when it builds the schema of a type with a `Pattern` on something that is not a string. No value of the type reaches the regular expression."""
+    with pytest.raises(TypeError, match="a pattern is on a string, and a string or null is not"):
+        TypeAdapter(_annotated[str | None, Pattern("^a")])
+
+
+class _HoldsADeclaration(TypedDict, closed=True):
+    value: ZarrV3DeclarationJSON
+
+
+class _HoldsAMandatoryDeclaration(TypedDict, closed=True):
+    value: ZarrV3MandatoryDeclarationJSON
+
+
+@pytest.mark.parametrize(
+    ("kind", "holder", "takes_false"),
+    [
+        (CodecDefinition, _HoldsADeclaration, True),
+        (StorageTransformerDefinition, _HoldsADeclaration, True),
+        (DataTypeDefinition, _HoldsAMandatoryDeclaration, False),
+        (ChunkGridDefinition, _HoldsAMandatoryDeclaration, False),
+        (ChunkKeyEncodingDefinition, _HoldsAMandatoryDeclaration, False),
+    ],
+    ids=["codec", "storage-transformer", "data-type", "chunk-grid", "chunk-key-encoding"],
+)
+@pytest.mark.parametrize(
+    ("declaration", "accepted"),
+    [
+        ("acme", True),
+        ({"name": "acme"}, True),
+        ({"name": "acme", "configuration": {}}, True),
+        ({"name": "acme", "configuration": {"level": [1, None]}}, True),
+        ({"name": "acme", "must_understand": True}, True),
+        ({"name": "https://example.com/acme"}, True),
+        # None stands for "only a kind that a reader may ignore accepts this".
+        ({"name": "acme", "must_understand": False}, None),
+        ("Acme", False),
+        ("acme\n", False),
+        ("", False),
+        ({"name": "Acme"}, False),
+        ({"name": 5}, False),
+        ({}, False),
+        ({"name": "acme", "must_understand": 1}, False),
+        ({"name": "acme", "must_understand": 0}, False),
+        ({"name": "acme", "must_understand": "true"}, False),
+        ({"name": "acme", "must_understand": None}, False),
+        ({"name": "acme", "configuration": None}, False),
+        ({"name": "acme", "configuration": []}, False),
+        ({"name": "acme", "extra": 1}, False),
+        (5, False),
+        (None, False),
+        (["acme"], False),
+    ],
+)
+def test_the_type_of_a_declaration_says_what_the_reader_accepts(
+    kind: type[ZarrV3Kind],
+    holder: type,
+    takes_false: bool,
+    declaration: JSONValue,
+    accepted: bool | None,
+) -> None:
+    """The JSON type of a declaration says everything a reader checks of a declaration that no definition claims.
+
+    A codec and a storage transformer have the type `ZarrV3DeclarationJSON`. A data
+    type, a chunk grid and a chunk key encoding have `ZarrV3MandatoryDeclarationJSON`,
+    which does not take a `must_understand` of `false`. The reader, `check` over the
+    type, the JSON Schema of the type, the JSON Schema of the declaration and pydantic's
+    JSON Schema of the type all accept the same declarations.
+    """
+    expected = takes_false if accepted is None else accepted
+    empty = ZarrV3Context()
+    value = {"value": declaration}
+    assert (len(resolve(declaration, kind, empty)[1]) == 0) is expected
+    assert (len(check(value, holder)[1]) == 0) is expected
+    assert Draft202012Validator(json_schema(holder)).is_valid(value) is expected
+    written = declaration_json_schema_v3(kind, context=empty)
+    assert Draft202012Validator(written).is_valid(declaration) is expected
+    assert Draft202012Validator(TypeAdapter(holder).json_schema()).is_valid(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (CodecDefinition, ZarrV3DeclarationJSON),
+        (StorageTransformerDefinition, ZarrV3DeclarationJSON),
+        (DataTypeDefinition, ZarrV3MandatoryDeclarationJSON),
+        (ChunkGridDefinition, ZarrV3MandatoryDeclarationJSON),
+        (ChunkKeyEncodingDefinition, ZarrV3MandatoryDeclarationJSON),
+    ],
+    ids=["codec", "storage-transformer", "data-type", "chunk-grid", "chunk-key-encoding"],
+)
+def test_every_alias_of_a_kind_names_the_type_of_its_declaration(
+    kind: type[ZarrV3Kind], expected: object
+) -> None:
+    """A kind with two aliases, such as a codec, names one JSON type with both. The reader checks an envelope against the type of the first alias."""
+    assert len(kind.declaration_aliases) != 0
+    assert all(alias.__value__ == expected for alias in kind.declaration_aliases)

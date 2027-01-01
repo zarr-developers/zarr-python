@@ -58,6 +58,9 @@ from typing_extensions import TypeAliasType, TypeVar, is_typeddict
 from zarr_metadata._common import (
     EmptyConfiguration,
     JSONValue,
+    ZarrV3DeclarationJSON,
+    ZarrV3MandatoryDeclarationJSON,
+    ZarrV3MandatoryNamedConfigJSON,
     ZarrV3NamedConfigJSON,
 )
 from zarr_metadata._json import (
@@ -79,6 +82,7 @@ from zarr_metadata._typed_json import (
     Loc,
     Parsed,
     Parser,
+    alias_value,
     is_alias,
     parser,
     problem,
@@ -472,15 +476,6 @@ class Definition(Generic[C]):
 
     For a codec, these are `ZarrV3CodecDeclaration` and `ZarrV3StaticCodecDeclaration`.
     """
-    _may_be_ignored: ClassVar[bool] = False
-    """Whether the envelope of this kind may say `"must_understand": false`.
-
-    A reader that does not understand such a declaration may ignore it. True for a v3
-    codec and a v3 storage transformer. An extra field has no envelope, and its value
-    holds the member. The spec does not support `false` for a data type, a chunk grid or
-    a chunk key encoding
-    (https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst?plain=1#L1551-L1564).
-    """
 
     name: str
     """The name a document uses for the declaration.
@@ -604,7 +599,7 @@ class Definition(Generic[C]):
         Problems
             The problems, located in the declaration.
         """
-        return envelope_problems(value, loc, allow_must_understand_false=cls._may_be_ignored)
+        return envelope_problems(value, loc, declaration=declaration_type(cls))
 
     @classmethod
     def _must_understand(cls, json: JSONValue | UNSET) -> bool:
@@ -624,7 +619,7 @@ class Definition(Generic[C]):
             member.
         """
         return not (
-            cls._may_be_ignored and is_object(json) and json.get("must_understand") is False
+            _may_be_ignored(cls) and is_object(json) and json.get("must_understand") is False
         )
 
     @classmethod
@@ -690,6 +685,15 @@ class Definition(Generic[C]):
         """
         refined, found = refine_json(data, loc)
         return (UNSET if len(found) != 0 else refined), ()
+
+    @classmethod
+    def _input_value(cls, data: object) -> object:
+        """Return the value that `loc` points to in `data`, for `with_input`.
+
+        For most kinds, `data` is the declaration at `loc`. `ExtraFieldDefinition` wraps
+        a document member as `{name: value}` while `loc` points to the member's value.
+        """
+        return data
 
     @classmethod
     def _not_json(cls, data: object, loc: Loc) -> Problems:
@@ -1295,22 +1299,23 @@ def _declaration(annotation: object) -> Parser | None:
 def _vetting(annotation: object) -> Parser | None:
     """Return `_declaration(annotation)` after rejecting an unreadable annotation.
 
-    A member typed with the envelope's own TypedDict (`ZarrV3NamedConfigJSON`) is
-    checked as plain JSON. Its name would never be mapped to a definition and its
-    configuration would never be checked. A TypedDict that does not declare what it
-    allows for members it does not declare is open, and such a member would never be
-    reported.
+    A member typed with one of the envelope's own TypedDicts (`ZarrV3NamedConfigJSON` or
+    `ZarrV3MandatoryNamedConfigJSON`) is checked as plain JSON. Its name would never be
+    mapped to a definition and its configuration would never be checked. A TypedDict
+    that does not declare what it allows for members it does not declare is open, and
+    such a member would never be reported.
 
     Raises
     ------
     TypeError
-        If `annotation` is the envelope's TypedDict, or a TypedDict that does not
+        If `annotation` is one of the envelope's TypedDicts, or a TypedDict that does not
         declare what it allows for members it does not declare.
     """
-    if annotation is ZarrV3NamedConfigJSON:
+    if annotation is ZarrV3NamedConfigJSON or annotation is ZarrV3MandatoryNamedConfigJSON:
         msg = (
-            "a member typed ZarrV3DeclarationJSON checks as plain JSON, and is never read as "
-            "a declaration; annotate it with the declaration alias of its kind: "
+            "a member typed ZarrV3DeclarationJSON or ZarrV3MandatoryDeclarationJSON checks as "
+            "plain JSON, and is never read as a declaration; annotate it with the "
+            "declaration alias of its kind: "
             + ", ".join(alias.__name__ for alias in _DECLARATION_KINDS)
         )
         raise TypeError(msg)
@@ -2444,16 +2449,14 @@ def declaration_key(declaration: ResolvedDeclaration[Any]) -> tuple[object, ...]
     """
     if isinstance(declaration, AcceptedDeclaration):
         definition = cast("Definition[Any]", declaration.definition)
-        configuration: JSONValue = dict(declaration.configuration)
-        # Each nested declaration is compared by its own key, so its location is
-        # cleared before the definition's `canonical` sees the rest, in the
-        # same order as `canonical_declaration`. `canonical` simplifies only the
-        # definition's own members.
-        for loc in declaration.nested:
-            configuration = _replaced(configuration, loc, None)
-        view = read_only(cast("Mapping[str, JSONValue]", configuration))
+        view = read_only(declaration.configuration)
         _, own = _spelled(definition, view)
-        spelled = asked(definition, "canonical", lambda: json_text(cast("JSONValue", own)))
+        # Each nested declaration is compared by its own key, so its location is
+        # cleared after `canonical` runs on the well-typed configuration.
+        cleared: JSONValue = own
+        for loc in declaration.nested:
+            cleared = _replaced(cleared, loc, None)
+        spelled = asked(definition, "canonical", lambda: json_text(cleared))
         return (
             "read",
             definition,
@@ -2553,6 +2556,25 @@ def written_json(declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration) -
     return _with_must_understand(written, declaration)
 
 
+@functools.cache
+def declaration_type(kind: type[Definition[Any]]) -> object:
+    """Return the JSON type of a declaration of `kind`.
+
+    Every alias of a kind names this type. For a kind with no alias the type is
+    `ZarrV3MandatoryDeclarationJSON`. An extra field has no envelope. Its kind overrides
+    `_envelope_problems` and does not use this type.
+    """
+    aliases = kind.declaration_aliases
+    if len(aliases) == 0:
+        return ZarrV3MandatoryDeclarationJSON
+    return alias_value(aliases[0])
+
+
+def _may_be_ignored(kind: type[Definition[Any]]) -> bool:
+    """Return whether a declaration of `kind` may say `"must_understand": false`."""
+    return declaration_type(kind) == ZarrV3DeclarationJSON
+
+
 def _with_must_understand(
     written: JSONValue, declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration
 ) -> JSONValue:
@@ -2563,7 +2585,7 @@ def _with_must_understand(
     spelling keeps it. A `must_understand` of `true` is left out, because an absent
     member means `true`.
     """
-    if not declaration.read_as._may_be_ignored or declaration.must_understand:
+    if not _may_be_ignored(declaration.read_as) or declaration.must_understand:
         return written
     envelope: Mapping[str, JSONValue] = (
         written if isinstance(written, Mapping) else {"name": written}
@@ -3038,7 +3060,7 @@ def resolve(
         If `context` is not a context, `kind` is not a kind, or `context` is of another
         Zarr format than `kind`.
     """
-    if not _is_scope(context):
+    if not _implements_context(context):
         msg = f"a declaration is read in a context, such as CORE_AND_EXTENSIONS_CONTEXT, got {described(context)}"
         raise TypeError(msg)
     asked = as_kind(kind)
@@ -3059,16 +3081,16 @@ def _check_format(kind: type[Definition[Any]], context: Context) -> None:
     TypeError
         If the formats differ.
     """
-    scope_format = context.zarr_format
-    if scope_format != format_of(kind):
+    context_format = context.zarr_format
+    if context_format != format_of(kind):
         msg = (
             f"a {kind.label} is a declaration of a Zarr v{format_of(kind)} document, read in a context "
-            f"of that format, got a v{scope_format} context"
+            f"of that format, got a v{context_format} context"
         )
         raise TypeError(msg)
 
 
-def _is_scope(value: object) -> bool:
+def _implements_context(value: object) -> bool:
     """Return whether `value` has what `resolve` needs of a `Context`.
 
     That is a `zarr_format` of 2 or 3 and a callable `claimant`. A class does not have
@@ -3168,9 +3190,13 @@ def resolve_refined(
         claimant = None if name is None or bad is not None else context.claimant(asked, name)
         refused = RefusedDeclaration(json=UNSET, name=name, read_as=asked, definition=claimant)
         found = problems if bad is None else (bad, *problems)
-        return cast("ResolvedDeclaration[D]", refused), with_input(found, data, loc)
+        return cast("ResolvedDeclaration[D]", refused), with_input(
+            found, asked._input_value(data), loc
+        )
     resolved, found = _resolve_declaration(data, refined, asked, context, loc)
-    return cast("ResolvedDeclaration[D]", resolved), with_input(found, data, loc)
+    return cast("ResolvedDeclaration[D]", resolved), with_input(
+        found, asked._input_value(data), loc
+    )
 
 
 def _resolve_declaration(
@@ -3245,7 +3271,7 @@ def _read(
         ), missing
     typed, found, nested = _given(definition.configuration, given, at)
     # Read the nested declarations first, each one stack frame deeper, so the
-    # rules see them as the scope read them. Each is put back as a document
+    # rules see them as the context read them. Each is put back as a document
     # writes it, so the configuration shows what was read, however each was
     # spelled. Their problems are reported after the problems from the
     # rules.
@@ -3661,11 +3687,14 @@ def canonical_declaration(
         if simplest is None:
             return None
         configuration = _replaced(configuration, loc, simplest)
-    simplified = _spelled_and_checked(definition, cast("Mapping[str, JSONValue]", configuration))
+    nested_locs = frozenset(resolved.nested)
+    simplified = _spelled_and_checked(
+        definition, cast("Mapping[str, JSONValue]", configuration), nested_locs
+    )
     if further is not None:
         given = further.ask(read_only(simplified))
         if given is not None:
-            simplified = _spelled_and_checked(definition, given)
+            simplified = _spelled_and_checked(definition, given, nested_locs)
             left = further.ask(read_only(simplified))
             if left is not None:
                 # The simplest spelling has nothing left to simplify. Otherwise
@@ -3681,8 +3710,16 @@ def canonical_declaration(
     return _with_must_understand(resolved.read_as._envelope_json(name, simplified), resolved)
 
 
+def _item_text(configuration: JSONValue, loc: Loc) -> str | None:
+    """Return the JSON text of the item at `loc` in `configuration`, or None if absent."""
+    item = item_at(configuration, loc)
+    return None if item is UNSET else json_text(item)
+
+
 def _spelled_and_checked(
-    definition: Definition[Any], configuration: Mapping[str, JSONValue]
+    definition: Definition[Any],
+    configuration: Mapping[str, JSONValue],
+    nested_locs: frozenset[Loc] = frozenset(),
 ) -> dict[str, JSONValue]:
     """Return `configuration` as `definition`'s `canonical` spells it, checked.
 
@@ -3691,20 +3728,49 @@ def _spelled_and_checked(
     Raises
     ------
     ValueError
-        If the definition does not allow the result. This indicates a bug in the
-        definition.
+        If the definition does not allow the result, if `canonical` alters or adds a
+        nested declaration, or if `canonical` is not idempotent on its own result.
     """
     kept, simplified = _spelled(definition, read_only(configuration))
     # A `canonical` that returns what it received simplified nothing, so
     # there is nothing of its own to check.
-    refused = () if kept else definition.read_configuration(simplified)[1]
-    if len(refused) != 0:
+    if kept:
+        return simplified
+    refined, refused = definition.read_configuration(simplified)
+    found: list[ValidationProblem] = list(refused)
+    if refined is not None:
+        held_at = frozenset(declaration_locations(definition, refined))
+        before: JSONValue = dict(configuration)
+        found.extend(
+            ValidationProblem(
+                loc, "expected the nested declaration to stay as it is", "invalid_value"
+            )
+            for loc in sorted(nested_locs, key=_location_order)
+            if _item_text(refined, loc) != _item_text(before, loc)
+        )
+        found.extend(
+            ValidationProblem(
+                loc, "expected no declaration that the definition did not hold", "invalid_value"
+            )
+            for loc in sorted(held_at.difference(nested_locs), key=_location_order)
+        )
+    if len(found) != 0 or refined is None:
         msg = (
             f"{definition.name!r}: its canonical gave {simplified!r}, which does not hold: "
-            f"{list(refused)!r}"
+            f"{found!r}"
         )
         raise ValueError(msg)
-    return simplified
+    result = dict(refined)
+    kept_again, again = _spelled(definition, read_only(result))
+    if not kept_again and json_text(cast("JSONValue", again)) != json_text(
+        cast("JSONValue", result)
+    ):
+        msg = (
+            f"{definition.name!r}: its canonical gave {simplified!r}, which is not the "
+            f"simplest spelling: asked again, it gave {again!r}"
+        )
+        raise ValueError(msg)
+    return result
 
 
 def _spelled(
@@ -3743,8 +3809,9 @@ def _replaced(value: JSONValue, path: Loc, new: JSONValue) -> JSONValue:
     step, rest = path[0], path[1:]
     if isinstance(step, str) and isinstance(value, Mapping):
         return {**value, step: _replaced(value[step], rest, new)}
-    if isinstance(step, int) and isinstance(value, tuple):
-        return (*value[:step], _replaced(value[step], rest, new), *value[step + 1 :])
+    if isinstance(step, int) and isinstance(value, (tuple, list)):
+        items = tuple(value)
+        return (*items[:step], _replaced(items[step], rest, new), *items[step + 1 :])
     msg = f"{path!r} does not lead into {value!r}"
     raise TypeError(msg)
 
@@ -3772,6 +3839,7 @@ __all__ = [
     "declaration_key",
     "declaration_kind",
     "declaration_locations",
+    "declaration_type",
     "declarations_of",
     "declaring_members",
     "document_json",

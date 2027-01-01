@@ -1,4 +1,4 @@
-"""Tests that a v2 model is its document plus the scope it was read in, as the v3 models are."""
+"""Tests that a v2 model is its document plus the context it was read in, as the v3 models are."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import pytest
 
 from zarr_metadata.definition import (
     AcceptedDeclaration,
+    ContextConflictError,
     EmptyConfiguration,
-    ScopeConflictError,
     UnclaimedDeclaration,
 )
 from zarr_metadata.model import (
@@ -57,8 +57,8 @@ def _document(changes: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in {**ARRAY, **changes}.items() if value is not UNSET}
 
 
-def test_a_model_is_its_document_read_in_its_scope() -> None:
-    """The constructor reads the document in the given scope (`CORE_V2_CONTEXT` by default). `to_json` returns the refined document (arrays as tuples), which shares nothing with the model. A missing `dimension_separator` stays missing. `context` is the scope, and the reading holds the model."""
+def test_a_model_is_its_document_read_in_its_context() -> None:
+    """The constructor reads the document in the given context (`CORE_V2_CONTEXT` by default). `to_json` returns the refined document (arrays as tuples), which shares nothing with the model. A missing `dimension_separator` stays missing. `context` is the `Context` the document was read in, and the reading holds the model."""
     model = ZarrV2ArrayMetadata(ARRAY)
     assert model.context is CORE_V2_CONTEXT
     document = model.to_json()
@@ -72,7 +72,7 @@ def test_a_model_is_its_document_read_in_its_scope() -> None:
 
 
 def test_properties_are_what_the_reading_holds() -> None:
-    """`dtype`, `compressor` and `filters` are the declarations as the scope read them, or None where the document has `null`. `shape`, `chunks`, `fill_value`, `order`, `dimension_separator`, `attributes` and `extra_fields` are the members as the read refined them, and they are read-only. `zarr_format` and `node_type` are 2 and `"array"`, as a v3 array model has 3 and `"array"`."""
+    """`dtype`, `compressor` and `filters` are the declarations as the context read them, or None where the document has `null`. `shape`, `chunks`, `fill_value`, `order`, `dimension_separator`, `attributes` and `extra_fields` are the members as the read refined them, and they are read-only. `zarr_format` and `node_type` are 2 and `"array"`, as a v3 array model has 3 and `"array"`."""
     model = ZarrV2ArrayMetadata({**ARRAY, "filters": [{"id": "x"}], "extra": [1]})
     assert isinstance(model.dtype, AcceptedDeclaration)
     assert model.dtype.definition is FLOAT_DATA_TYPE_V2
@@ -170,7 +170,7 @@ def test_properties_are_what_the_reading_holds() -> None:
 def test_models_are_equal_by_what_their_documents_mean(
     left: dict[str, Any], right: dict[str, Any], same: bool
 ) -> None:
-    """Two models are equal when their documents mean the same in their scopes. A typestr with two spellings, a fill value written as an integer or a float, two numbers that read as one float of the dtype's width, two base64 spellings of the same bytes, a string or byte string with or without its padding, a string and the part of it that fits the item, or a codec parameter written or left to its numcodecs default, gives equal models. No `.zattrs` and an empty one give equal models, since both mean no attributes, as in v3. A different byte order or a codec parameter away from its default gives different models. Equal models have equal hashes, and refine each other: read in one scope, `refines` is that equality."""
+    """Two models are equal when their documents mean the same in their contexts. A typestr with two spellings, a fill value written as an integer or a float, two numbers that read as one float of the dtype's width, two base64 spellings of the same bytes, a string or byte string with or without its padding, a string and the part of it that fits the item, or a codec parameter written or left to its numcodecs default, gives equal models. No `.zattrs` and an empty one give equal models, since both mean no attributes, as in v3. A different byte order or a codec parameter away from its default gives different models. Equal models have equal hashes, and refine each other: read in one context, `refines` is that equality."""
     one, other = ZarrV2ArrayMetadata(_document(left)), ZarrV2ArrayMetadata(_document(right))
     assert (one == other) is same
     assert one.refines(other) is same
@@ -179,8 +179,8 @@ def test_models_are_equal_by_what_their_documents_mean(
         assert hash(one) == hash(other)
 
 
-def test_a_model_read_in_two_scopes_that_read_it_alike_is_one_model() -> None:
-    """Equality depends on interpretation. The same document read with a private `zlib` that takes no parameters and with the core `zlib` gives two different models. Read in two scopes that hold the same `zlib`, it gives equal models."""
+def test_a_model_read_in_two_contexts_that_read_it_alike_is_one_model() -> None:
+    """Equality depends on interpretation. The same document read with a private `zlib` that takes no parameters and with the core `zlib` gives two different models. Read in two contexts that hold the same `zlib`, it gives equal models."""
     document = {**ARRAY, "compressor": {"id": "zlib"}}
     assert ZarrV2ArrayMetadata(document) != ZarrV2ArrayMetadata(document, PRIVATE)
     same = ZarrV2Context(
@@ -195,7 +195,7 @@ def test_a_model_read_in_two_scopes_that_read_it_alike_is_one_model() -> None:
 def test_a_model_round_trips_through_its_document_pickle_and_copy(
     context: ZarrV2Context,
 ) -> None:
-    """`from_json(m.to_json(), context=m.context)`, `from_key_value(m.to_key_value())`, `pickle` and `copy.deepcopy` each give an equal model in the same scope. A pickled reading unpickles as its model's own reading."""
+    """`from_json(m.to_json(), context=m.context)`, `from_key_value(m.to_key_value())`, `pickle` and `copy.deepcopy` each give an equal model in the same context. A pickled reading unpickles as its model's own reading."""
     model = ZarrV2ArrayMetadata(ARRAY, context)
     assert ZarrV2ArrayMetadata.from_json(model.to_json(), context=model.context) == model
     restored = ZarrV2ArrayMetadata.from_key_value(model.to_key_value(), context=model.context)
@@ -219,10 +219,10 @@ def test_a_model_round_trips_through_its_document_pickle_and_copy(
     ],
     ids=["shape", "dtype", "unset-attributes", "null-compressor", "extra", "unset-extra"],
 )
-def test_replace_reads_new_members_in_the_models_own_scope(
+def test_replace_reads_new_members_in_the_models_own_context(
     changes: dict[str, Any], expect: dict[str, Any], absent: tuple[str, ...]
 ) -> None:
-    """`replace` replaces the document's members with the given JSON members, takes a member the spec does not define in `extra_fields`, leaves out any member given as `UNSET`, and reads the result in the model's own scope. The original model is unchanged."""
+    """`replace` replaces the document's members with the given JSON members, takes a member the spec does not define in `extra_fields`, leaves out any member given as `UNSET`, and reads the result in the model's own context. The original model is unchanged."""
     model = ZarrV2ArrayMetadata({**ARRAY, "extra": 0}, PRIVATE)
     changed = model.replace(**changes)
     assert changed.context is PRIVATE
@@ -250,8 +250,8 @@ def test_error_replace_refuses_a_document_with_a_problem(changes: dict[str, Any]
     assert raised.value.problems[0].loc == at
 
 
-def test_with_context_and_refined_in_read_the_document_in_another_scope() -> None:
-    """`with_context` reads the document in any scope, and losing information is allowed. `refined_in` only moves up the order. A scope that claims what the current scope left unclaimed is a gain. A scope that reads a name with another definition, or with no definition, raises a `ScopeConflictError` that gives the name's location. A gain that reveals a problem raises a `MetadataValidationError`."""
+def test_with_context_and_refined_in_read_the_document_in_another_context() -> None:
+    """`with_context` reads the document in any context, and losing information is allowed. `refined_in` only moves up the order. A context that claims what the current context left unclaimed is a gain. A context that reads a name with another definition, or with no definition, raises a `ContextConflictError` that gives the name's location. A gain that reveals a problem raises a `MetadataValidationError`."""
     unclaimed = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib"}}, SMALL)
     assert isinstance(unclaimed.compressor, UnclaimedDeclaration)
     gained = unclaimed.refined_in(PRIVATE)
@@ -260,7 +260,7 @@ def test_with_context_and_refined_in_read_the_document_in_another_scope() -> Non
     assert unclaimed.refines(unclaimed)
     assert gained.refines(unclaimed)
     assert not unclaimed.refines(gained)
-    with pytest.raises(ScopeConflictError) as conflict:
+    with pytest.raises(ContextConflictError) as conflict:
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("compressor",)]
     lost = gained.with_context(SMALL)
@@ -274,7 +274,7 @@ def test_with_context_and_refined_in_read_the_document_in_another_scope() -> Non
 
 
 def test_refines_orders_models_by_information() -> None:
-    """`refines` is true when this model's scope reads every name the other's scope read, with the same definition, and the other document, read in this scope, is this model, so the fill value is compared as this dtype spells it. A document this scope reads with a problem, such as a fill value this dtype refuses or a configuration key its codec does not declare, is not refined. A value of another type refines nothing."""
+    """`refines` is true when this model's context reads every name the other's context read, with the same definition, and the other document, read in this context, is this model, so the fill value is compared as this dtype spells it. A document this context reads with a problem, such as a fill value this dtype refuses or a configuration key its codec does not declare, is not refined. A value of another type refines nothing."""
     core = ZarrV2ArrayMetadata(ARRAY)
     assert core.refines(ZarrV2ArrayMetadata({**ARRAY, "fill_value": 0.0}))
     filled = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}})
@@ -317,10 +317,10 @@ GROUP: dict[str, Any] = {"zarr_format": 2, "attributes": {"g": [1]}}
     ],
     ids=["attributes", "no-zattrs", "empty-zattrs"],
 )
-def test_a_group_is_its_document_read_in_its_scope(
+def test_a_group_is_its_document_read_in_its_context(
     document: dict[str, Any], attributes: object
 ) -> None:
-    """A v2 group model is its document plus its scope. `attributes` holds the attributes as the read refined them, and is empty when no `.zattrs` exists, as a v3 model's `attributes` is empty when the document writes none. `attributes` is read-only, and a model moved to another scope shows the same attributes. `zarr_format` and `node_type` are 2 and `"group"`, as a v3 group model has 3 and `"group"`. The model round-trips through its document, its store keys, pickle and copy, in any scope."""
+    """A v2 group model is its document plus its context. `attributes` holds the attributes as the read refined them, and is empty when no `.zattrs` exists, as a v3 model's `attributes` is empty when the document writes none. `attributes` is read-only, and a model moved to another context shows the same attributes. `zarr_format` and `node_type` are 2 and `"group"`, as a v3 group model has 3 and `"group"`. The model round-trips through its document, its store keys, pickle and copy, in any context."""
     model = ZarrV2GroupMetadata(document, SMALL)
     assert model.context is SMALL
     assert (model.zarr_format, model.node_type) == (2, "group")
@@ -335,8 +335,8 @@ def test_a_group_is_its_document_read_in_its_scope(
     assert copy.deepcopy(model) == model
 
 
-def test_a_group_replaces_moves_scope_and_refines_as_the_arrays_do() -> None:
-    """`replace` reads the new attributes in the model's own scope, and `UNSET` removes them. `with_context` and `refined_in` read the document in another scope and never conflict, since a group holds no declaration. Two groups are equal when their attributes are written the same way, and `refines` is that equality. No `.zattrs` counts as empty attributes, so a group with none and a group with an empty one are equal and refine each other."""
+def test_a_group_replaces_moves_context_and_refines_as_the_arrays_do() -> None:
+    """`replace` reads the new attributes in the model's own context, and `UNSET` removes them. `with_context` and `refined_in` read the document in another context and never conflict, since a group holds no declaration. Two groups are equal when their attributes are written the same way, and `refines` is that equality. No `.zattrs` counts as empty attributes, so a group with none and a group with an empty one are equal and refine each other."""
     model = ZarrV2GroupMetadata(GROUP)
     assert model.replace(attributes={"h": 2}).attributes == {"h": 2}
     removed = model.replace(attributes=UNSET)
@@ -385,7 +385,7 @@ def _consolidated(**entries: object) -> dict[str, Any]:
 
 
 def test_consolidated_metadata_maps_each_node_path_to_its_model() -> None:
-    """`metadata` maps the path of each node, without the leading `/` (`""` for the root), to the model of its `.zarray` or `.zgroup` entry merged with its sibling `.zattrs`, read in the consolidated scope, as `ZarrV3ConsolidatedMetadata.metadata` maps each path to its model. It is read-only. The entries stay in `to_json()["metadata"]`, keyed by file, as written and refined. A `.zattrs` with no sibling is kept there but makes no node. The whole model round-trips through its document, store keys, pickle and copy."""
+    """`metadata` maps the path of each node, without the leading `/` (`""` for the root), to the model of its `.zarray` or `.zgroup` entry merged with its sibling `.zattrs`, read in the consolidated context, as `ZarrV3ConsolidatedMetadata.metadata` maps each path to its model. It is read-only. The entries stay in `to_json()["metadata"]`, keyed by file, as written and refined. A `.zattrs` with no sibling is kept there but makes no node. The whole model round-trips through its document, store keys, pickle and copy."""
     model = ZarrV2ConsolidatedMetadata(CONSOLIDATED, PRIVATE)
     assert model.context is PRIVATE
     assert set(model.metadata) == {"", "a", "b"}
@@ -413,7 +413,7 @@ def test_consolidated_metadata_maps_each_node_path_to_its_model() -> None:
 def test_consolidated_metadata_is_written_in_the_order_it_was_read(
     document: dict[str, Any],
 ) -> None:
-    """`to_json` and `to_key_value` write the top-level keys of a `.zmetadata` in the order the document writes them, as the v3 models do. zarr-python 3 writes `metadata` first. A model built by `read_consolidated_metadata_v2`, unpickled, or moved to another scope by `with_context` keeps the order too. The order means nothing, so the models of a document and of its keys in the other order are equal, with equal hashes."""
+    """`to_json` and `to_key_value` write the top-level keys of a `.zmetadata` in the order the document writes them, as the v3 models do. zarr-python 3 writes `metadata` first. A model built by `read_consolidated_metadata_v2`, unpickled, or moved to another context by `with_context` keeps the order too. The order means nothing, so the models of a document and of its keys in the other order are equal, with equal hashes."""
     model = ZarrV2ConsolidatedMetadata(document)
     assert list(model.to_json()) == list(document)
     assert list(json.loads(model.to_key_value()[".zmetadata"])) == list(document)
@@ -428,8 +428,8 @@ def test_consolidated_metadata_is_written_in_the_order_it_was_read(
     assert hash(model) == hash(reordered)
 
 
-def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_scope_with_them() -> None:
-    """Two consolidated documents are equal when each node means the same and the other entries are written the same way. A node with no `.zattrs` means the same as one with an empty `.zattrs`, as a node read on its own does, so the documents are equal, with equal hashes, and refine each other. `with_context` and `refined_in` read every node in the new scope, and a conflict is located at the node's entry. `refines` is true when each node refines its counterpart."""
+def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_context_with_them() -> None:
+    """Two consolidated documents are equal when each node means the same and the other entries are written the same way. A node with no `.zattrs` means the same as one with an empty `.zattrs`, as a node read on its own does, so the documents are equal, with equal hashes, and refine each other. `with_context` and `refined_in` read every node in the new context, and a conflict is located at the node's entry. `refines` is true when each node refines its counterpart."""
     spelled = _consolidated(**{"a/.zarray": {**ZARRAY, "fill_value": 0.0}})
     assert ZarrV2ConsolidatedMetadata(CONSOLIDATED) == ZarrV2ConsolidatedMetadata(spelled)
     other = _consolidated(**{"orphan/.zattrs": {"o": 2}})
@@ -447,14 +447,14 @@ def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_scope_with_them()
     assert isinstance(gained.metadata["a"].compressor, AcceptedDeclaration)
     assert gained.refines(small)
     assert not small.refines(gained)
-    with pytest.raises(ScopeConflictError) as conflict:
+    with pytest.raises(ContextConflictError) as conflict:
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
     assert gained.with_context(SMALL) == small
 
 
 def test_with_context_moves_every_node_without_reading_again() -> None:
-    """`with_context` into a scope that reads every claim identically moves every node to the new scope without reading again. What the model has computed moves with it, and is what a read in the new scope computes."""
+    """`with_context` into a context that reads every claim identically moves every node to the new context without reading again. What the model has computed moves with it, and is what a read in the new context computes."""
     held = ZarrV2ConsolidatedMetadata(CONSOLIDATED)
     hash(held)
     for node in held.metadata.values():
@@ -491,7 +491,7 @@ def test_with_context_moves_every_node_without_reading_again() -> None:
 def test_error_a_node_entry_with_a_problem_is_refused_at_the_entry(
     entries: dict[str, Any], at: Loc
 ) -> None:
-    """A `.zarray` or `.zgroup` entry is read as its document type, in the consolidated scope. Its problems are located under the entry, and a `.zattrs` entry's problems under its own entry. A path that is both an array and a group is a problem at the `.zgroup`."""
+    """A `.zarray` or `.zgroup` entry is read as its document type, in the consolidated context. Its problems are located under the entry, and a `.zattrs` entry's problems under its own entry. A path that is both an array and a group is a problem at the `.zgroup`."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV2ConsolidatedMetadata({"zarr_consolidated_format": 1, "metadata": entries})
     assert raised.value.problems[0].loc == at
@@ -527,7 +527,7 @@ def test_error_a_conflict_is_located_at_the_key_the_document_writes() -> None:
     gained = ZarrV2ConsolidatedMetadata(
         {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": ZARRAY}}, PRIVATE
     )
-    with pytest.raises(ScopeConflictError) as conflict:
+    with pytest.raises(ContextConflictError) as conflict:
         gained.refined_in(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
 
