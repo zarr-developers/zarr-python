@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from pydantic.json_schema import JsonSchemaMode
 
 import zarr_metadata.pydantic as zmp
+from zarr_metadata import _pydantic_schema
 from zarr_metadata.definition import AcceptedDeclaration, UnclaimedDeclaration
 from zarr_metadata.json_schema import json_schema, node_metadata_json_schema_v3
 from zarr_metadata.model import (
@@ -357,6 +358,216 @@ def test_a_field_bound_to_a_context_reads_in_that_context() -> None:
     held = ZarrV3ArrayMetadata(_WITH_ZSTD, context=CORE_CONTEXT)
     assert _Bound(metadata=held).metadata == held
     assert _Bound(metadata=held).model_dump()["metadata"] == held.to_json()
+
+
+_NO_EXTRA_FIELDS = ZarrV3Context()
+"""A v3 context that leaves `consolidated_metadata` unclaimed."""
+
+
+class _BoundGroup(BaseModel):
+    """A model with a group field bound to `_NO_EXTRA_FIELDS`."""
+
+    metadata: Annotated[ZarrV3GroupMetadata, zmp.InContext(_NO_EXTRA_FIELDS)]
+
+
+class _DefaultGroup(BaseModel):
+    """A model with a group field that accepts a context at validation time."""
+
+    metadata: zmp.ZarrV3GroupMetadataField
+
+
+def _read_bound(document: object) -> BaseModel:
+    return _BoundGroup.model_validate({"metadata": document})
+
+
+def _read_with_validation_context(document: object) -> BaseModel:
+    return _DefaultGroup.model_validate({"metadata": document}, context=_NO_EXTRA_FIELDS)
+
+
+def _read_as_an_instance(document: object) -> BaseModel:
+    return _DefaultGroup(metadata=ZarrV3GroupMetadata(document, context=_NO_EXTRA_FIELDS))
+
+
+_ANOTHER_KIND = {"kind": "elsewhere", "url": "s3://bucket", "must_understand": False}
+_GROUP_LISTING_ELSEWHERE = {
+    "zarr_format": 3,
+    "node_type": "group",
+    "consolidated_metadata": _ANOTHER_KIND,
+}
+
+
+@pytest.mark.parametrize(
+    "read",
+    [_read_bound, _read_with_validation_context, _read_as_an_instance],
+    ids=["in-context", "validation-context", "instance"],
+)
+def test_a_field_writes_an_unclaimed_member_however_its_context_was_given(
+    read: Callable[[object], BaseModel],
+) -> None:
+    """Preserve unclaimed `consolidated_metadata` in Python and JSON dumps.
+
+    Exercise a bound context, a validation context, and an existing group instance.
+    """
+    model = read(_GROUP_LISTING_ELSEWHERE)
+    assert model.model_dump() == {"metadata": _GROUP_LISTING_ELSEWHERE}
+    assert json.loads(model.model_dump_json()) == {"metadata": _GROUP_LISTING_ELSEWHERE}
+
+
+_NO_DEFINITIONS_V2 = ZarrV2Context()
+"""A v2 context that leaves data types and codecs unclaimed."""
+
+_UNCLAIMED_CASES = [
+    pytest.param(
+        zmp.ZarrV3GroupMetadataField,
+        _NO_EXTRA_FIELDS,
+        _GROUP_LISTING_ELSEWHERE,
+        id="group-v3-consolidated-of-another-kind",
+    ),
+    pytest.param(
+        zmp.ZarrV3GroupMetadataField,
+        _NO_EXTRA_FIELDS,
+        {
+            **V3_GROUP_DOC,
+            "consolidated_metadata": {
+                "kind": "inline",
+                "must_understand": False,
+                "metadata": {},
+                "written_by": "x",
+            },
+        },
+        id="group-v3-inline-with-another-member",
+    ),
+    pytest.param(
+        zmp.ZarrV3GroupMetadataField,
+        _NO_EXTRA_FIELDS,
+        {**V3_GROUP_DOC, "consolidated_metadata": [1, [2.5, None]]},
+        id="group-v3-consolidated-not-an-object",
+    ),
+    pytest.param(
+        zmp.ZarrV3ConsolidatedMetadataField,
+        _NO_EXTRA_FIELDS,
+        {
+            "kind": "inline",
+            "must_understand": False,
+            "metadata": {"a": _GROUP_LISTING_ELSEWHERE, "a/b": dict(V3_ARRAY_DOC)},
+        },
+        id="consolidated-v3-listing-such-a-group",
+    ),
+    pytest.param(
+        zmp.ZarrV3ArrayMetadataField,
+        _NO_EXTRA_FIELDS,
+        {
+            **V3_ARRAY_DOC,
+            "data_type": {"name": "acme.type", "configuration": {"a": [1, {"b": None}]}},
+            "fill_value": {"x": [1, 2]},
+            "codecs": [{"name": "acme.codec", "configuration": {"levels": [1, 2]}}],
+            "acme.field": {"must_understand": False, "more": [1]},
+        },
+        id="array-v3-declarations",
+    ),
+    pytest.param(
+        zmp.ZarrV2ArrayMetadataField,
+        _NO_DEFINITIONS_V2,
+        {**V2_ARRAY_DOC, "dtype": [["a", "<i4", 3], [["title", "b"], "<f8"], ["c"]]},
+        id="array-v2-records-the-default-context-refuses",
+    ),
+    pytest.param(
+        zmp.ZarrV2ArrayMetadataField,
+        _NO_DEFINITIONS_V2,
+        {
+            **V2_ARRAY_DOC,
+            "dtype": "<Q9",
+            "fill_value": [1, {"a": None}],
+            "compressor": {"id": "acme", "levels": [1, {"a": 2}]},
+            "filters": [{"id": "acme.filter", "k": None}],
+        },
+        id="array-v2-declarations",
+    ),
+    pytest.param(
+        zmp.ZarrV2ConsolidatedMetadataField,
+        _NO_DEFINITIONS_V2,
+        {
+            "zarr_consolidated_format": 1,
+            "metadata": {
+                ".zgroup": {"zarr_format": 2},
+                "a/.zarray": {**V2_ARRAY_DOC, "dtype": [["a", "<i4", 3]]},
+            },
+        },
+        id="consolidated-v2-listing-such-an-array",
+    ),
+]
+"""Metadata examples with members left unclaimed by a context with no definitions."""
+
+
+@pytest.mark.parametrize(("field_type", "context", "document"), _UNCLAIMED_CASES)
+def test_a_field_writes_what_no_definition_claims_as_it_was_written(
+    field_type: object, context: ZarrV3Context | ZarrV2Context, document: dict[str, Any]
+) -> None:
+    """Check that Python and JSON dumps match `to_json` for unclaimed metadata."""
+    adapter: TypeAdapter[Any] = TypeAdapter(field_type)
+    model = adapter.validate_python(document, context=context)
+    written = model.to_json()
+    assert json.loads(json.dumps(written)) == json.loads(json.dumps(document))
+    assert adapter.dump_python(model) == written
+    assert json.loads(adapter.dump_json(model)) == json.loads(json.dumps(written))
+
+
+def test_the_schema_a_field_writes_accepts_what_a_context_with_no_definitions_reads() -> None:
+    """Check the schemas for unclaimed v3 consolidated metadata and v2 dtypes."""
+    group = TypeAdapter(zmp.ZarrV3GroupMetadataField)
+    assert "consolidated_metadata" in group.json_schema(mode="validation")["properties"]
+    written_group = group.json_schema(mode="serialization")
+    assert "consolidated_metadata" not in written_group["properties"]
+    assert Draft202012Validator(written_group).is_valid(_GROUP_LISTING_ELSEWHERE)
+
+    array = TypeAdapter(zmp.ZarrV2ArrayMetadataField)
+    document = json.loads(json.dumps({**V2_ARRAY_DOC, "dtype": [["a", "<i4", 3]]}))
+    assert not Draft202012Validator(array.json_schema(mode="validation")).is_valid(document)
+    assert Draft202012Validator(array.json_schema(mode="serialization")).is_valid(document)
+    written_array = Draft202012Validator(array.json_schema(mode="serialization"))
+    for dtype in (5, {"a": 1}, None):
+        assert not written_array.is_valid({**document, "dtype": dtype})
+
+
+@pytest.mark.parametrize(
+    ("read", "written", "differing"),
+    [
+        (
+            _pydantic_schema.ZarrV3GroupMetadataJSON,
+            _pydantic_schema.ZarrV3WrittenGroupMetadataJSON,
+            {"consolidated_metadata"},
+        ),
+        (
+            _pydantic_schema.ZarrV3ConsolidatedMetadataJSON,
+            _pydantic_schema.ZarrV3WrittenConsolidatedMetadataJSON,
+            {"metadata"},
+        ),
+        (
+            _pydantic_schema.ZarrV2ArrayMetadataJSON,
+            _pydantic_schema.ZarrV2WrittenArrayMetadataJSON,
+            {"dtype"},
+        ),
+    ],
+    ids=["group-v3", "consolidated-v3", "array-v2"],
+)
+def test_the_type_a_field_writes_is_the_type_it_reads_but_for_the_members_named(
+    read: Any,  # noqa: ANN401 - a TypedDict class
+    written: Any,  # noqa: ANN401 - a TypedDict class
+    differing: set[str],
+) -> None:
+    """Compare the validation and serialization TypedDicts.
+
+    Check member types and required keys outside the expected differences, along
+    with the rules for extra fields.
+    """
+    declared = read.__annotations__.keys() | written.__annotations__.keys()
+    assert {
+        name
+        for name in declared
+        if read.__annotations__.get(name) != written.__annotations__.get(name)
+    } == differing
+    assert read.__required_keys__ - differing == written.__required_keys__ - differing
+    assert (read.__closed__, read.__extra_items__) == (written.__closed__, written.__extra_items__)
 
 
 @pytest.mark.parametrize("mode", ["validation", "serialization"])
