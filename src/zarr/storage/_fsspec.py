@@ -287,15 +287,6 @@ class FsspecStore(Store):
             read_only=read_only,
         )
 
-    async def clear(self) -> None:
-        # docstring inherited
-        try:
-            for subpath in await self.fs._find(self.path, withdirs=True):
-                if subpath != self.path:
-                    await self.fs._rm(subpath, recursive=True)
-        except FileNotFoundError:
-            pass
-
     def __repr__(self) -> str:
         return f"<FsspecStore({type(self.fs).__name__}, {self.path})>"
 
@@ -391,7 +382,14 @@ class FsspecStore(Store):
         path_to_delete = _dereference_path(self.path, prefix)
 
         with suppress(*self.allowed_exceptions):
-            await self.fs._rm(path_to_delete, recursive=True)
+            root = self.fs._strip_protocol(self.path)
+            if prefix.strip("/") == "" and root and "/" not in root:
+                # The store is a whole bucket. Removing that path would delete the bucket
+                # itself, so remove the objects in it instead.
+                if objects := await self.fs._find(root):
+                    await self.fs._rm(objects)
+            else:
+                await self.fs._rm(path_to_delete, recursive=True)
 
     async def exists(self, key: str) -> bool:
         # docstring inherited
