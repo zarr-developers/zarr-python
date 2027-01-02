@@ -2941,3 +2941,31 @@ def test_sparse_indexer_projection_reconstructs_coordinates(
         assert_array_equal(reconstructed, coords)
         assert_array_equal(covered, np.ones_like(coords))
         assert len(indexer.chunk_run_ends) == len(expected_chunks)
+
+
+@pytest.mark.parametrize("chunks", [(3,), (2,), (4,)], ids=["whole", "mixed", "partial"])
+@pytest.mark.parametrize(
+    "value_dtype",
+    [
+        [("a", "f4"), ("b", "i4")],
+        [("a", ">f4"), ("b", ">i4")],
+        [("x", "i4"), ("y", "f4")],
+        {"names": ["a", "b"], "formats": ["i4", "f4"], "offsets": [4, 0]},
+    ],
+    ids=["other-types", "other-types-big-endian", "other-names", "other-offsets"],
+)
+def test_set_structured_value_with_other_fields(
+    chunks: tuple[int, ...], value_dtype: Any, zarr_format: ZarrFormat
+) -> None:
+    """
+    Records are converted to the data type of the array field by field, as NumPy does.
+
+    All of these data types are called "void64".
+    """
+    value = np.array([(1, 2), (3, 4), (5, 6)], dtype=value_dtype)
+    expected = np.array([(1, 2), (3, 4), (5, 6)], dtype=[("a", "i4"), ("b", "f4")])
+    array = zarr.create_array(
+        {}, shape=(3,), chunks=chunks, dtype=expected.dtype, zarr_format=zarr_format
+    )
+    array[:] = value
+    assert_array_equal(array[:], expected)

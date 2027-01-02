@@ -5924,7 +5924,12 @@ async def _set_selection(
         # assert (
         #     value.shape == indexer.shape
         # ), f"shape of value doesn't match indexer shape. Expected {indexer.shape}, got {value.shape}"
-        if not hasattr(value, "dtype") or value.dtype.name != value_dtype.name:
+        # the name of a structured dtype gives only its size, not its fields
+        if (
+            not hasattr(value, "dtype")
+            or value.dtype.name != value_dtype.name
+            or (value_dtype.kind == "V" and value.dtype != value_dtype)
+        ):
             if hasattr(value, "astype"):
                 # Handle things that are already NDArrayLike more efficiently
                 value = value.astype(dtype=value_dtype, order="A")
