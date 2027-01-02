@@ -160,6 +160,13 @@ class V2Codec(ArrayBytesCodec):
         # compress
         if self.compressor:
             cdata = self.compressor.encode(chunk)
+        elif type(chunk) is np.ndarray and chunk.dtype.itemsize > 0:  # type: ignore[comparison-overlap]
+            # Hand over the memory of the chunk without copying it, as `BytesCodec` does.
+            # Subclasses are left out because they can convert to bytes in their own way: a
+            # masked array fills in its masked elements.
+            return chunk_spec.prototype.buffer.from_array_like(
+                chunk.reshape((-1,), order="A").view("B")
+            )
         else:
             cdata = chunk
         cdata = ensure_bytes(cdata)
