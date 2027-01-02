@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,12 @@ if TYPE_CHECKING:
     from zarr.core.array_spec import ArraySpec
     from zarr.core.buffer import Buffer, NDBuffer
     from zarr.core.decode_limit import DecodeLimit
+
+
+# The largest chunk to encode on the event loop when there is no compressor or filter to run.
+# Encoding one of these only copies it, which up to about this size is quicker than a round trip
+# to a worker thread.
+_INLINE_ENCODE_MAX_BYTES = 1 << 20  # 1 MiB
 
 
 def _check_pickle_allowed(codecs: tuple[Numcodec | None, ...]) -> None:
@@ -170,6 +177,9 @@ class V2Codec(ArrayBytesCodec):
         chunk_bytes: Buffer,
         chunk_spec: ArraySpec,
     ) -> NDBuffer:
+        if self.compressor is None and not self.filters:
+            # Nothing to run: the stored bytes are only viewed as an array.
+            return self._decode_sync(chunk_bytes, chunk_spec)
         return await asyncio.to_thread(self._decode_sync, chunk_bytes, chunk_spec)
 
     async def _encode_single(
@@ -177,6 +187,9 @@ class V2Codec(ArrayBytesCodec):
         chunk_array: NDBuffer,
         chunk_spec: ArraySpec,
     ) -> Buffer | None:
+        nbytes = math.prod(chunk_array.shape) * chunk_array.dtype.itemsize
+        if self.compressor is None and not self.filters and nbytes <= _INLINE_ENCODE_MAX_BYTES:
+            return self._encode_sync(chunk_array, chunk_spec)
         return await asyncio.to_thread(self._encode_sync, chunk_array, chunk_spec)
 
     def compute_encoded_size(self, _input_byte_length: int, _chunk_spec: ArraySpec) -> int:

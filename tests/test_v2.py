@@ -1,8 +1,10 @@
+import asyncio
 import json
 import pickle
 import re
 from pathlib import Path
 from typing import Any, Literal
+from unittest import mock
 
 import numcodecs
 import numcodecs.errors
@@ -235,6 +237,52 @@ def test_v2_non_contiguous(numpy_order: Literal["C", "F"], zarr_order: Literal["
         assert (sub_arr).flags.f_contiguous
     else:
         assert (sub_arr).flags.c_contiguous
+
+
+@pytest.mark.parametrize(
+    ("filters", "compressor", "limit", "expected_hops"),
+    [
+        (None, None, 64, (0, 0)),
+        ((), None, 64, (0, 0)),
+        (None, None, 63, (1, 0)),
+        ((Delta(dtype="i4"),), None, 64, (1, 1)),
+        (None, Zlib(), 64, (1, 1)),
+    ],
+    ids=["uncompressed", "empty-filters", "uncompressed-large", "filter", "compressor"],
+)
+async def test_uncompressed_chunk_skips_thread(
+    filters: Any,
+    compressor: Any,
+    limit: int,
+    expected_hops: tuple[int, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A chunk with no compressor or filters is only handed to a worker thread to encode one larger
+    than the limit. Any other chunk always is.
+    """
+    to_thread = mock.Mock(wraps=asyncio.to_thread)
+    monkeypatch.setattr(asyncio, "to_thread", to_thread)
+    monkeypatch.setattr("zarr.codecs._v2._INLINE_ENCODE_MAX_BYTES", limit)
+
+    data = np.arange(16, dtype="i4").reshape(4, 4)
+    prototype = default_buffer_prototype()
+    spec = ArraySpec(
+        shape=data.shape,
+        dtype=get_data_type_from_native_dtype(data.dtype),
+        fill_value=0,
+        config=ArrayConfig(order="C", write_empty_chunks=False),
+        prototype=prototype,
+    )
+    codec = V2Codec(filters=filters, compressor=compressor)
+
+    encoded = await codec._encode_single(prototype.nd_buffer.from_numpy_array(data), spec)
+    encode_hops = to_thread.call_count
+    assert encoded is not None
+    decoded = await codec._decode_single(encoded, spec)
+
+    np.testing.assert_array_equal(decoded.as_numpy_array(), data)
+    assert (encode_hops, to_thread.call_count - encode_hops) == expected_hops
 
 
 def test_default_compressor_deprecation_warning() -> None:
