@@ -1551,7 +1551,12 @@ class AsyncGroup:
         Explicitly specifying a root group, e.g. with ``nodes = {'': GroupMetadata()}`` is an error
         because this group instance is the root group.
 
-        After input parsing, this function then creates all the nodes in the hierarchy concurrently.
+        This function returns an asynchronous generator and does not create any nodes when it is
+        called. Creation starts only when the returned iterator is consumed. The first
+        iteration, for example with ``await anext(...)``, parses the input and starts creating
+        the nodes in the hierarchy concurrently, including any implicit groups. To ensure that
+        the whole hierarchy is created and to get the nodes, consume the iterator completely
+        using ``async for``. If the iterator is never consumed, no nodes are created.
 
         Arrays and Groups are yielded in the order they are created. This order is not stable and
         should not be relied on.
@@ -1576,6 +1581,21 @@ class AsyncGroup:
         Yields
         ------
             tuple[str, AsyncArray | AsyncGroup].
+
+        Examples
+        --------
+        >>> async def example():
+        ...     from zarr.api.asynchronous import create_group
+        ...     from zarr.core.group import GroupMetadata
+        ...     from zarr.storage import MemoryStore
+        ...
+        ...     root = await create_group(store=MemoryStore())
+        ...     iterator = root.create_hierarchy({'a/b': GroupMetadata()})
+        ...     return {path: node async for path, node in iterator}
+
+        >>> import asyncio
+        >>> sorted(asyncio.run(example()))
+        ['a', 'a/b']
         """
         # check that all the nodes have the same zarr_format as Self
         prefix = self.path
@@ -2421,7 +2441,12 @@ class Group(SyncMixin):
         Explicitly specifying a root group, e.g. with ``nodes = {'': GroupMetadata()}`` is an error
         because this group instance is the root group.
 
-        After input parsing, this function then creates all the nodes in the hierarchy concurrently.
+        This function returns a generator and does not create any nodes when it is called.
+        Creation starts only when the returned iterator is consumed. The first iteration, for
+        example with ``next()``, parses the input and creates all the nodes in the hierarchy
+        concurrently, including any implicit groups. To create the whole hierarchy and get the
+        nodes, consume the iterator completely, for example with ``dict(...)`` or ``list(...)``.
+        If the iterator is never consumed, no nodes are created.
 
         Arrays and Groups are yielded in the order they are created. This order is not stable and
         should not be relied on.
@@ -2456,6 +2481,18 @@ class Group(SyncMixin):
         [('a', <Group memory://.../a>),
          ('a/b', <Group memory://.../a/b>),
          ('a/b/c', <Group memory://.../a/b/c>)]
+
+        Calling the method only creates an iterator. The nodes are not available until it is consumed:
+
+        >>> root = zarr.create_group(store={})
+        >>> iterator = root.create_hierarchy({'x': GroupMetadata(), 'y': GroupMetadata()})
+        >>> "x" in root
+        False
+        >>> nodes_created = dict(iterator)
+        >>> sorted(nodes_created)
+        ['x', 'y']
+        >>> "x" in root
+        True
         """
         for key, node in self._sync_iter(
             self._async_group.create_hierarchy(nodes, overwrite=overwrite)
@@ -3207,7 +3244,12 @@ async def create_hierarchy(
     ```{'a/b': GroupMetadata}``` will be parsed to
     ```{'': GroupMetadata, 'a': GroupMetadata, 'b': Groupmetadata}```
 
-    After input parsing, this function then creates all the nodes in the hierarchy concurrently.
+    This function returns an asynchronous generator and does not create any nodes when it is
+    called. Creation starts only when the returned iterator is consumed. The first
+    iteration, for example with ``await anext(...)``, parses the input and starts creating
+    the nodes in the hierarchy concurrently, including any implicit groups. To ensure that
+    the whole hierarchy is created and to get the nodes, consume the iterator completely
+    using ``async for``. If the iterator is never consumed, no nodes are created.
 
     Arrays and Groups are yielded in the order they are created. This order is not stable and
     should not be relied on.
