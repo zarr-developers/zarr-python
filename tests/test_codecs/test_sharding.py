@@ -1492,6 +1492,30 @@ def test_nested_sharding_rejects_indivisible_inner_chunk_shape(
     assert store._store_dict == {}
 
 
+@pytest.mark.filterwarnings(
+    "ignore:Combining a `sharding_indexed` codec:zarr.errors.ZarrUserWarning"
+)
+@pytest.mark.parametrize(
+    ("inner_chunk_shape", "valid"), [((16, 5), True), ((5, 16), False)], ids=["transposed", "not"]
+)
+def test_sharding_after_transpose_validates_transposed_chunk(
+    inner_chunk_shape: tuple[int, int], valid: bool
+) -> None:
+    # #2050: the sharding codec sees the transposed chunk, so its inner chunk
+    # shape is checked against the transposed chunk shape (32, 15), not (15, 32).
+    data = np.arange(15 * 32, dtype=np.single).reshape(15, 32)
+    codecs: list[Any] = [
+        TransposeCodec(order=[1, 0]),
+        ShardingCodec(chunk_shape=inner_chunk_shape),
+    ]
+    if valid:
+        arr = zarr.array(data, store=MemoryStore(), chunk_shape=(15, 32), codecs=codecs)
+        np.testing.assert_array_equal(arr[:], data)
+    else:
+        with pytest.raises(ValueError, match="not divisible"):
+            zarr.array(data, store=MemoryStore(), chunk_shape=(15, 32), codecs=codecs)
+
+
 @pytest.mark.parametrize("chunk_shape", [(0, 5), (5, 0), (False, 5), [0], 0])
 def test_sharding_codec_rejects_inner_chunk_size_zero(chunk_shape: Any) -> None:
     """`ShardingCodec` rejects an inner chunk size of 0 (or `False`) when it is
