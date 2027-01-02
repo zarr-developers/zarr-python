@@ -58,9 +58,10 @@ Editing a dictionary or list in place changes the value in memory without
 writing it to the store. A later write to another attribute on the same array
 or group can save that edit along with it.
 
-To control when a nested change is saved, make a deep copy, edit it, and
-assign it back to the top-level key. In this example, reopening the group
-confirms that the first channel name changed from `red` to `blue`.
+To keep a nested edit isolated until you explicitly save it, make a deep
+copy, edit the copy, and assign it back to the top-level key. In this
+example, reopening the group confirms that the first channel name changed
+from `red` to `blue`.
 
 ```python exec="true" session="attributes" source="above" result="ansi"
 from copy import deepcopy
