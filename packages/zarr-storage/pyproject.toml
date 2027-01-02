@@ -1,0 +1,204 @@
+[build-system]
+requires = ["hatchling>=1.29.0", "hatch-vcs", "setuptools-scm>=9"]
+build-backend = "hatchling.build"
+
+[project]
+name = "zarr-storage"
+dynamic = ["version"]
+description = "Storage for Zarr implementations: zarr-python's store API and stores."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE.txt"]
+authors = [
+    { name = "Davis Bennett", email = "davis.v.bennett@gmail.com" },
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+keywords = ["zarr", "storage"]
+# The store code's dependencies, with zarr's floors. Never zarr: it will depend on this package.
+dependencies = [
+    "numpy>=2",
+    "donfig>=0.8",
+    "packaging>=24.0",
+]
+
+[project.optional-dependencies]
+# `FsspecStore` and `ObjectStore`, with zarr's floors.
+remote = ["fsspec>=2023.10.0", "obstore>=0.5.1"]
+# The `zarr_storage.legacy.testing` conformance suite.
+testing = ["pytest>=9", "pytest-asyncio>=1.0", "hypothesis>=6.160"]
+
+[project.entry-points.pytest11]
+zarr-storage = "zarr_storage._pytest_plugin"
+
+[project.urls]
+Homepage = "https://github.com/zarr-developers/zarr-python"
+Documentation = "https://zarr-storage.readthedocs.io/"
+Source = "https://github.com/zarr-developers/zarr-python/tree/main/packages/zarr-storage"
+Issues = "https://github.com/zarr-developers/zarr-python/issues"
+Changelog = "https://github.com/zarr-developers/zarr-python/blob/main/packages/zarr-storage/CHANGELOG.md"
+
+[dependency-groups]
+test = [
+    "pytest>=9",
+    "pytest-asyncio>=1.0",
+    "fsspec>=2023.10.0",
+    "obstore>=0.5.1",
+    "universal-pathlib",
+    "hypothesis>=6.160",
+    # `FsspecStore` against a mock S3 server.
+    "s3fs>=2023.10.0",
+    "moto[s3,server]",
+    "requests",
+]
+docs = [
+    # Pins match the zarr-python docs environment in the repo-root
+    # pyproject.toml so every site renders with the same toolchain, and the
+    # shared packages/mkdocs-base.yml sees one set of plugin versions.
+    # Bump them together with the root.
+    "mkdocs-material==9.8.2",
+    "mkdocs==1.6.1",
+    "mkdocstrings==1.0.8",
+    # The version in the repo-root uv.lock. 12.3 changed the Highlight extension
+    # API, which broke mkdocstrings 1.0.6 (Highlight.__init__() missing argument "md").
+    "pymdown-extensions==11.0.1",
+    "mkdocstrings-python==2.0.11",
+    "griffe-inherited-docstrings==1.1.4",
+    # mkdocstrings uses ruff to format rendered signatures
+    "ruff==0.17.6",
+]
+
+[tool.hatch.version]
+source = "vcs"
+tag-pattern = '^zarr_storage-v(?P<version>.+)$'
+raw-options = { root = "../..", scm = { git = { describe_command = "git describe --dirty --tags --long --match zarr_storage-v*" } }, local_scheme = "no-local-version", fallback_version = "0.0.0" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/zarr_storage"]
+
+# An allowlist, so nothing that merely happens to sit in the package directory
+# can ride along in a release.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/mkdocs.yml",
+    "/justfile",
+    "/CHANGELOG.md",
+]
+# The shared docs config and header script are symlinks out of the package
+# directory in the repository; ship the files they point at, since a link out
+# of the sdist dangles and pip refuses to unpack it.
+exclude = ["/mkdocs-base.yml", "/docs/_static/source-version.js"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../mkdocs-base.yml" = "mkdocs-base.yml"
+"../source-version.js" = "docs/_static/source-version.js"
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+target-version = "py312"
+
+# As zarr's own tests, which these are copies of.
+[tool.ruff.lint.extend-per-file-ignores]
+"tests/legacy/**" = ["ANN001", "ANN201", "E402", "SIM117"]
+
+[tool.pytest.ini_options]
+minversion = "9"
+testpaths = ["tests"]
+strict = true
+addopts = ["-ra", "--import-mode=importlib"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+faulthandler_timeout = 600
+faulthandler_exit_on_timeout = true
+# As in the root pyproject.toml, where the reasons are: event loops, sockets and sessions that
+# pytest-asyncio and s3fs leave open. The warnings come when the garbage collector runs, in any test
+# or at the end of the session, so marks on the legacy tests can't catch them. The cost is that such
+# leaks go unnoticed in every test of this package. Python 3.14 says
+# "while", or "on" for some weakref callbacks, where others say "in".
+filterwarnings = [
+    "error",
+    "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
+    "ignore:Exception ignored (in|on|while)[\\s\\S]*Session was never entered:pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|while)[\\s\\S]*<function BaseEventLoop.__del__:pytest.PytestUnraisableExceptionWarning",
+    "ignore:Exception ignored (in|while)[\\s\\S]*<socket.socket fd=\\d+, family=(1|2), type=1:pytest.PytestUnraisableExceptionWarning",
+]
+markers = [
+    "s3: mark a test as requiring a (mock) S3 backend via moto",
+]
+
+# The root configuration: the code is zarr's, checked there with mypy.
+[tool.mypy]
+files = ["src"]
+python_version = "3.12"
+ignore_missing_imports = true
+namespace_packages = false
+pretty = true
+show_error_code_links = true
+show_error_context = true
+strict = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool", "truthy-iterable"]
+
+[tool.numpydoc_validation]
+checks = [
+    "GL10",
+    "SS04",
+    "PR02",
+    "PR03",
+    "PR05",
+    "PR06",
+]
+
+[tool.towncrier]
+directory = "changes"
+filename = "CHANGELOG.md"
+package = "zarr_storage"
+underlines = ["", "", ""]
+title_format = "## {version} ({project_date})"
+issue_format = "[#{issue}](https://github.com/zarr-developers/zarr-python/pull/{issue})"
+start_string = "<!-- towncrier release notes start -->\n"
+template = "towncrier-template.md"
+
+[[tool.towncrier.type]]
+directory = "feature"
+name = "Features"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "bugfix"
+name = "Bugfixes"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "doc"
+name = "Improved Documentation"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "removal"
+name = "Deprecations and Removals"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "misc"
+name = "Misc"
+showcontent = true

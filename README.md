@@ -51,6 +51,7 @@ In addition to the primary `zarr` implementation, this repository contains other
 | --- | --- | --- | --- |
 | `zarr-metadata` | Tools for Zarr metadata | `pip install zarr-metadata` | [Docs](https://zarr.readthedocs.io/projects/zarr-metadata/) · [Source](https://github.com/zarr-developers/zarr-python/tree/main/packages/zarr-metadata) |
 | `zarr-indexing` | Tools for lazily indexing chunked arrays | `pip install zarr-indexing` | [Docs](https://zarr.readthedocs.io/projects/zarr-indexing/) · [Source](https://github.com/zarr-developers/zarr-python/tree/main/packages/zarr-indexing) |
+| `zarr-storage` | The stores of zarr-python, and the interface they implement | `pip install zarr-storage` | [Docs](https://zarr.readthedocs.io/projects/zarr-storage/) · [Source](https://github.com/zarr-developers/zarr-python/tree/main/packages/zarr-storage) |
 | `zarr-http-server` | An HTTP server implementation targeting Zarr data | `pip install zarr-http-server` | [Docs](https://zarr.readthedocs.io/projects/zarr-http-server/) · [Source](https://github.com/zarr-developers/zarr-python/tree/main/packages/zarr-http-server) |
 
 See [Sub-projects](https://zarr.readthedocs.io/en/stable/subprojects/) in the `zarr` documentation for an overview.

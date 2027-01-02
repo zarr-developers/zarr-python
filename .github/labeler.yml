@@ -16,6 +16,11 @@ zarr-indexing:
     - changed-files:
       - all-globs-to-all-files: 'packages/zarr-indexing/**'
 
+zarr-storage:
+  - all:
+    - changed-files:
+      - all-globs-to-all-files: 'packages/zarr-storage/**'
+
 zarr-http-server:
   - all:
     - changed-files:

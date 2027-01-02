@@ -126,6 +126,10 @@ just zarr-http-server docs-check
 The package justfile sets the working directory and defines the command and its
 environment. Root recipes forward arguments without duplicating those definitions.
 
+`zarr_storage.legacy` is a copy of the store code in `src/zarr`. After changing
+that code, run `just zarr-storage sync-legacy` and commit the result; CI fails if
+the two differ.
+
 ### Creating a branch
 
 Before you do any new work or submit a pull request, please open an issue on GitHub to report the bug or propose the feature you'd like to add.
