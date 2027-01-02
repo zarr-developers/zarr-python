@@ -103,6 +103,7 @@ nav:
       - 'zarr-metadata ↪': https://zarr.readthedocs.io/projects/zarr-metadata/
       - 'zarr-indexing ↪': https://zarr.readthedocs.io/projects/zarr-indexing/
   - release-notes.md
+  - metadata-compatibility.md
   - roadmap.md
   - contributing.md
   - Blog:
@@ -299,4 +300,5 @@ markdown_extensions:
       line_spans: __span
       pygments_lang_class: true
   - pymdownx.inlinehilite
-  - pymdownx.snippets
+  - pymdownx.snippets:
+      check_paths: true
