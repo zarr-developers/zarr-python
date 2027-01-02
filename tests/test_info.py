@@ -125,6 +125,40 @@ def test_array_info_complete(
         Chunks Initialized : 5""")
 
 
+@pytest.mark.parametrize("zarr_format", ZARR_FORMATS)
+def test_array_info_complete_without_count_bytes(zarr_format: ZarrFormat) -> None:
+    info = ArrayInfo(
+        _zarr_format=zarr_format,
+        _data_type=Int32(endianness="little"),
+        _fill_value=0,
+        _shape=(100, 100),
+        _chunk_shape=(10, 100),
+        _order="C",
+        _read_only=True,
+        _store_type="MemoryStore",
+        _serializer=BytesCodec(endian="little"),
+        _count_bytes=None,
+        _count_bytes_stored=500_000,
+        _count_chunks_initialized=5,
+    )
+    result = repr(info)
+    assert result == textwrap.dedent(f"""\
+        Type               : Array
+        Zarr format        : {zarr_format}
+        Data type          : Int32(endianness='little')
+        Fill value         : 0
+        Shape              : (100, 100)
+        Chunk shape        : (10, 100)
+        Order              : C
+        Read-only          : True
+        Store type         : MemoryStore
+        Filters            : ()
+        Serializer         : BytesCodec(endian='little')
+        Compressors        : ()
+        No. bytes stored   : 500000 (488.3K)
+        Chunks Initialized : 5""")
+
+
 @pytest.mark.parametrize(
     ("size", "expected"),
     [

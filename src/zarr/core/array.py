@@ -1919,7 +1919,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             _filters=self.filters,
             _serializer=self.serializer,
             _store_type=type(self.store_path.store).__name__,
-            _count_bytes=self.nbytes,
+            _count_bytes=self.nbytes if isinstance(self._zdtype, HasItemSize) else None,
             _count_bytes_stored=count_bytes_stored,
             _count_chunks_initialized=count_chunks_initialized,
         )
