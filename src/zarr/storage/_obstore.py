@@ -458,6 +458,16 @@ async def _make_suffix_request(
     ]
 
 
+async def _skip_if_missing(
+    request: Coroutine[Any, Any, list[_Response]],
+) -> list[_Response]:
+    """The responses to `request`, or no responses if the key it reads does not exist."""
+    try:
+        return await request
+    except _ALLOWED_EXCEPTIONS:
+        return []
+
+
 async def _get_partial_values(
     store: _UpstreamObjectStore,
     prototype: BufferPrototype,
@@ -473,6 +483,8 @@ async def _get_partial_values(
 
     - One call to `obstore.get_ranges_async` **per target file**
     - One call to `obstore.get_async` for each other request.
+
+    The result for a key that does not exist is `None`.
     """
     key_ranges = list(key_ranges)
     per_file_bounded_requests: dict[str, list[_BoundedRequest]] = defaultdict(list)
@@ -527,7 +539,7 @@ async def _get_partial_values(
 
     buffers: list[Buffer | None] = [None] * len(key_ranges)
 
-    for responses in await asyncio.gather(*futs):
+    for responses in await asyncio.gather(*map(_skip_if_missing, futs)):
         for resp in responses:
             buffers[resp["original_request_index"]] = resp["buffer"]
 
