@@ -663,6 +663,47 @@ def test_serializer_round_trip(dtype: str, decoded_dtype: str) -> None:
     np.testing.assert_array_equal(decoded, data)
 
 
+@pytest.mark.filterwarnings("ignore::zarr.errors.ZarrUserWarning")
+@pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning")
+@pytest.mark.parametrize("value_order", ["<", ">"])
+@pytest.mark.parametrize("array_order", ["<", ">"])
+@pytest.mark.parametrize(
+    ("dtype", "codec_class", "codec_config"),
+    [
+        ("i4", _numcodecs.Delta, {"dtype": "{order}i4"}),
+        ("i4", _numcodecs.Delta, {"dtype": "{order}i4", "astype": "<i8"}),
+        ("M8[s]", _numcodecs.Delta, {"dtype": "{order}i8"}),
+        ("f4", _numcodecs.FixedScaleOffset, {"offset": 1, "scale": 2, "astype": ">i2"}),
+        ("f4", _numcodecs.Quantize, {"digits": 3}),
+        ("f4", _numcodecs.AsType, {"encode_dtype": ">f8"}),
+        ("f4", _numcodecs.BitRound, {"keepbits": 20}),
+    ],
+)
+def test_filter_round_trip_byte_orders(
+    dtype: str, codec_class: Any, codec_config: dict[str, Any], array_order: str, value_order: str
+) -> None:
+    """
+    Filters give the right values for any byte order of the array and of the values written to it.
+
+    Zarr V3 metadata has no byte order, so a reopened array has the native one.
+    """
+    codec_config = {
+        k: v.format(order=array_order) if isinstance(v, str) else v for k, v in codec_config.items()
+    }
+    data = np.arange(1, 13).astype(f"{value_order}i8").astype(value_order + dtype)
+    store: dict[str, Any] = {}
+    array = create_array(
+        store,
+        shape=data.shape,
+        chunks=(5,),
+        dtype=array_order + dtype,
+        filters=[codec_class(**codec_config)],
+    )
+    array[:] = data
+    np.testing.assert_array_equal(array[:], data)
+    np.testing.assert_array_equal(open_array(store)[:], data)
+
+
 @pytest.mark.parametrize("byte_order", ["<", ">"])
 def test_serializer_byte_order(byte_order: str) -> None:
     """Test that values are kept if a serializer decodes to another byte order than the array has."""

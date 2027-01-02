@@ -1,0 +1,1 @@
+Fixed wrong values from the Numcodecs filters `Delta`, `FixedScaleOffset`, `Quantize` and `AsType` for Zarr format 3 arrays when the byte order of the data and of the filter differed. This happened when writing big-endian data to a little-endian array, and when reopening an array that was created with a big-endian data type. `BitRound` raised a `KeyError` for big-endian data.

@@ -140,6 +140,11 @@ def _dtype_mismatch(out: np.ndarray[Any, Any], dtype: np.dtype[Any], codec_name:
     )
 
 
+def _with_byte_order_of(data: np.ndarray[Any, Any], dtype: np.dtype[Any]) -> np.ndarray[Any, Any]:
+    """Return `data` with its values unchanged, stored in the byte order of `dtype`."""
+    return data.astype(data.dtype.newbyteorder(dtype.byteorder), copy=False)
+
+
 # The two functions below return the output of a numcodecs decoder with the shape and data type of
 # `chunk_spec`, or raise ValueError. Never leave a difference in data type to NumPy to convert when
 # the chunk is copied: that can change the values, and NumPy < 2.4.5 writes past the end of the
@@ -166,7 +171,7 @@ def _filter_output_as_chunk(
         is_reference = any(d.hasobject or d.kind == "T" for d in (out.dtype, dtype))
         if is_reference or out.dtype.itemsize != dtype.itemsize:
             raise _dtype_mismatch(out, dtype, codec_name)
-        out = out.view(dtype)
+        out = _with_byte_order_of(out, dtype).view(dtype)
     return out.reshape(chunk_spec.shape)
 
 
@@ -222,6 +227,10 @@ class _NumcodecsBytesBytesCodec(_NumcodecsCodec, BytesBytesCodec):
 
 
 class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
+    # The attributes of the numcodecs codec with the data types it encodes from and decodes from
+    _encode_from: ClassVar[str] = "dtype"
+    _decode_from: ClassVar[str] = "astype"
+
     def __init__(self, **codec_config: JSON) -> None:
         super().__init__(**codec_config)
 
@@ -241,18 +250,23 @@ class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
         )
         self.evolve_from_array_spec(spec)._codec  # noqa: B018
 
-    def _decode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+    def _codec_input(self, chunk_data: NDBuffer, dtype_attribute: str) -> np.ndarray[Any, Any]:
+        # numcodecs codecs flatten with order="A", so an F-contiguous chunk
+        # would be encoded in transposed element order (gh-3558)
         chunk_ndarray = np.ascontiguousarray(chunk_data.as_ndarray_like())
-        out = self._codec.decode(chunk_ndarray)
+        # Most filters view the chunk as the data type in their configuration, which gives wrong
+        # values if the byte order differs. The others need the native byte order.
+        dtype = getattr(self._codec, dtype_attribute, np.dtype(np.int64))
+        return _with_byte_order_of(chunk_ndarray, dtype)
+
+    def _decode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        out = self._codec.decode(self._codec_input(chunk_data, self._decode_from))
         return chunk_spec.prototype.nd_buffer.from_ndarray_like(
             _filter_output_as_chunk(out, chunk_spec, self.codec_name)
         )
 
     def _encode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
-        # numcodecs codecs flatten with order="A", so an F-contiguous chunk
-        # would be encoded in transposed element order (gh-3558)
-        chunk_ndarray = np.ascontiguousarray(chunk_data.as_ndarray_like())
-        out = self._codec.encode(chunk_ndarray)
+        out = self._codec.encode(self._codec_input(chunk_data, self._encode_from))
         # numcodecs filters return a flattened array; reshape it to the
         # output shape so downstream codecs receive the chunk shape that
         # resolve_metadata promised them (gh-4553)
@@ -385,6 +399,9 @@ class PackBits(_NumcodecsArrayArrayCodec, codec_name="packbits"):
 
 
 class AsType(_NumcodecsArrayArrayCodec, codec_name="astype"):
+    _encode_from = "decode_dtype"
+    _decode_from = "encode_dtype"
+
     def resolve_metadata(self, chunk_spec: ArraySpec) -> ArraySpec:
         dtype = parse_dtype(np.dtype(self.codec_config["encode_dtype"]), zarr_format=3)  # type: ignore[arg-type]
         return replace(chunk_spec, dtype=dtype)
