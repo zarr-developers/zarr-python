@@ -42,8 +42,12 @@ class BaseZarrError(ValueError):
         else:
             super().__init__(self._msg.format(*args))
 
+    def __str__(self) -> str:
+        # KeyError.__str__ wraps the message in quotes; keep the plain form.
+        return Exception.__str__(self)
 
-class NodeNotFoundError(BaseZarrError, FileNotFoundError):
+
+class NodeNotFoundError(BaseZarrError, KeyError, FileNotFoundError):
     """
     Raised when a node (array or group) is not found at a certain path.
     """

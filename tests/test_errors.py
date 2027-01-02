@@ -1,15 +1,19 @@
 """Test errors"""
 
+import pickle
+
 import pytest
 
 from zarr.errors import (
     ArrayNotFoundError,
+    BaseZarrError,
     ContainsArrayAndGroupError,
     ContainsArrayError,
     ContainsGroupError,
     DataTypeValidationError,
     GroupNotFoundError,
     MetadataValidationError,
+    NodeNotFoundError,
     NodeTypeValidationError,
     ZarrDeprecationWarning,
 )
@@ -99,3 +103,34 @@ def test_data_type_validation_error_deprecated_import(module_name: str) -> None:
         cls = module.DataTypeValidationError
 
     assert cls is DataTypeValidationError
+
+
+def test_node_not_found_error_is_key_error() -> None:
+    """NodeNotFoundError subclasses should also be KeyError (issue 2821)."""
+    for cls in (NodeNotFoundError, ArrayNotFoundError, GroupNotFoundError):
+        assert issubclass(cls, KeyError)
+        assert issubclass(cls, FileNotFoundError)
+        assert issubclass(cls, BaseZarrError)
+
+    err = GroupNotFoundError("store", "path")
+    assert isinstance(err, KeyError)
+    assert isinstance(err, FileNotFoundError)
+    assert isinstance(err, BaseZarrError)
+    assert isinstance(err, GroupNotFoundError)
+    assert str(err) == "No group found in store 'store' at path 'path'"
+    assert err.args == ("No group found in store 'store' at path 'path'",)
+
+    array_err = ArrayNotFoundError("store", "path")
+    assert isinstance(array_err, ArrayNotFoundError)
+    assert str(array_err) == "No array found in store 'store' at path 'path'"
+
+    single_message = "Unable to find group: memory://example/missing"
+    single_err = GroupNotFoundError(single_message)
+    assert str(single_err) == single_message
+    assert single_err.args == (single_message,)
+
+    for original in (err, array_err, single_err):
+        restored = pickle.loads(pickle.dumps(original))
+        assert type(restored) is type(original)
+        assert restored.args == original.args
+        assert str(restored) == str(original)

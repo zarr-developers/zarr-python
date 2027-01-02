@@ -41,6 +41,7 @@ from zarr.core.metadata import ArrayMetadataDict, ArrayV2Metadata
 from zarr.errors import (
     ArrayNotFoundError,
     GroupNotFoundError,
+    NodeNotFoundError,
     NodeTypeValidationError,
     ZarrDeprecationWarning,
     ZarrUserWarning,
@@ -438,6 +439,9 @@ async def open(
         return await open_array(
             store=store_path, zarr_format=zarr_format, mode=mode, config=config, **kwargs
         )
+    except NodeNotFoundError:
+        # A missing node is an API error; do not retry opening it as a group.
+        raise
     except (KeyError, NodeTypeValidationError):
         # KeyError for a missing key
         # NodeTypeValidationError for failing to parse node metadata as an array when it's
