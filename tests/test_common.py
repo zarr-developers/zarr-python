@@ -14,6 +14,7 @@ from zarr.core.common import (
     ceildiv,
     concurrent_foreach,
     concurrent_iter,
+    concurrent_map,
     parse_bool,
     parse_int,
     parse_name,
@@ -120,8 +121,44 @@ async def test_concurrent_iter_schedules_eagerly() -> None:
     assert results == [0, 1, 2]
 
 
-# todo: test
-def test_concurrent_map() -> None: ...
+@pytest.mark.parametrize(
+    ("n_items", "limit", "expected_peak"), [(0, 2, 0), (1, 2, 1), (5, 2, 2), (5, None, 5)]
+)
+async def test_concurrent_map(n_items: int, limit: int | None, expected_peak: int) -> None:
+    """Results are in input order, with at most `limit` calls in flight.
+
+    A single item is awaited in the caller's own task.
+    """
+    in_flight = 0
+    peak = 0
+    tasks = set()
+
+    async def work(i: int) -> int:
+        nonlocal in_flight, peak
+        tasks.add(asyncio.current_task())
+        in_flight += 1
+        peak = max(peak, in_flight)
+        # later items finish first
+        await asyncio.sleep((n_items - i) / 1000)
+        in_flight -= 1
+        return i
+
+    results = await concurrent_map(((i,) for i in range(n_items)), work, limit)
+
+    assert results == list(range(n_items))
+    assert peak == expected_peak
+    assert (asyncio.current_task() in tasks) == (n_items == 1)
+
+
+@pytest.mark.parametrize("n_items", [1, 3])
+async def test_concurrent_map_error(n_items: int) -> None:
+    """An error from a call reaches the caller unchanged."""
+
+    async def fail(i: int) -> None:
+        raise KeyError(i)
+
+    with pytest.raises(KeyError):
+        await concurrent_map([(i,) for i in range(n_items)], fail, 2)
 
 
 class _Abort(BaseException):
