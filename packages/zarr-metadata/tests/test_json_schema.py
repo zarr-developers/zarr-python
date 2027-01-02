@@ -1309,6 +1309,6 @@ def test_the_type_of_a_declaration_says_what_the_reader_accepts(
 def test_every_alias_of_a_kind_names_the_type_of_its_declaration(
     kind: type[ZarrV3Kind], expected: object
 ) -> None:
-    """A kind with two aliases, such as a codec, names one JSON type with both. The reader checks an envelope against the type of the first alias."""
+    """All aliases of a kind must use the JSON type that its envelope validates."""
     assert len(kind.declaration_aliases) != 0
     assert all(alias.__value__ == expected for alias in kind.declaration_aliases)

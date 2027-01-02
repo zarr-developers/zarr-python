@@ -30,6 +30,7 @@ from zarr_metadata.definition._definition import (
     UnclaimedDeclaration,
     declarations_of,
     default_fill_value,
+    envelope_of,
     fill_value_problems,
     held,
     resolve,
@@ -456,10 +457,11 @@ def read_extra_fields_v3(
     values: dict[str, JSONValue] = {}
     declarations: dict[str, ResolvedDeclaration[Any]] = {}
     problems: list[ValidationProblem] = []
+    envelope = envelope_of(kind)
     for key, value in fields.items():
         member = {key: value}
         definition = context.claimant(kind, key)
-        refined, found = kind._refined(member, (*at, key), definition)  # pyright: ignore[reportPrivateUsage]
+        refined, found = envelope.refined(member, (*at, key), claimed=definition is not None)
         if isinstance(refined, dict):
             values[key] = refined[key]
             if definition is None:

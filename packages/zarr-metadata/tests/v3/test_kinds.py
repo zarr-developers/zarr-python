@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
+from typing_extensions import TypeAliasType
 
 from zarr_metadata.definition import (
     AcceptedDeclaration,
@@ -15,9 +17,10 @@ from zarr_metadata.definition import (
     resolve,
 )
 from zarr_metadata.definition._claims import kind_name
-from zarr_metadata.definition._definition import as_kind, kind_of
+from zarr_metadata.definition._definition import as_kind, declaration_kind, envelope_of, kind_of
 from zarr_metadata.json_schema import declaration_json_schema_v3
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context, ZarrV2DataTypeDefinition
+from zarr_metadata.v3 import ZarrV3DeclarationJSON
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     BytesBytesCodecDefinition,
@@ -48,6 +51,31 @@ def test_a_subclass_of_a_kind_is_a_definition_of_that_kind() -> None:
     assert isinstance(resolve({"name": "mine"}, CodecDefinition, context)[0], AcceptedDeclaration)
 
 
+def test_codec_subclasses_use_the_codec_envelope() -> None:
+    """The reader and schema both allow a codec to set must_understand to false."""
+    subclass = type("CustomCodec", (MyCodec,), {"_envelope": envelope_of(DataTypeDefinition)})
+    codec = subclass(name="mine", configuration=EmptyConfiguration, size="static")
+    context = ZarrV3Context(codecs=[codec])
+    document = {"name": "mine", "must_understand": False}
+    resolved, problems = resolve(document, CodecDefinition, context)
+    assert problems == ()
+    assert isinstance(resolved, AcceptedDeclaration)
+    assert resolved.to_json() == document
+    schema = declaration_json_schema_v3(CodecDefinition, context=context)
+    Draft202012Validator(schema).validate(document)
+
+
+_CustomAlias = TypeAliasType("_CustomAlias", ZarrV3DeclarationJSON)
+
+
+@pytest.mark.parametrize("base", [Definition, MyCodec])
+def test_error_only_kinds_can_register_declaration_aliases(base: type) -> None:
+    """Reject an alias before it can register a class that is not a kind."""
+    with pytest.raises(TypeError, match="only a kind"):
+        type("CustomDefinition", (base,), {"declaration_aliases": (_CustomAlias,)})
+    assert declaration_kind(_CustomAlias) is None
+
+
 def test_a_kind_is_named_by_its_class_and_its_label() -> None:
     """`as_kind` accepts a kind with or without type arguments, and messages name a kind by its label."""
     assert as_kind(CodecDefinition) is CodecDefinition
@@ -56,14 +84,15 @@ def test_a_kind_is_named_by_its_class_and_its_label() -> None:
     assert kind_name(ZarrV2DataTypeDefinition) == "v2 data type"
 
 
-def test_error_a_class_that_declares_no_kind_is_of_none() -> None:
-    """A `Definition` subclass declared without `kind=True` has no kind: `kind_of` returns None, no slot of a context takes a definition of that class, and `as_kind` rejects the class."""
-    none = NoKind(name="nokind", configuration=EmptyConfiguration)
-    assert kind_of(none) is None
+@pytest.mark.parametrize("cls", [Definition, NoKind])
+def test_error_a_class_that_declares_no_kind_is_of_none(cls: type[Definition[Any]]) -> None:
+    """A definition without a kind accepts any string name but cannot enter a context."""
+    definition = cls(name="Not A Name", configuration=EmptyConfiguration)
+    assert kind_of(definition) is None
     with pytest.raises(TypeError, match="a definition of no kind"):
-        ZarrV3Context(codecs=[none])  # pyright: ignore[reportArgumentType]
+        ZarrV3Context(codecs=[definition])  # pyright: ignore[reportArgumentType]
     with pytest.raises(TypeError, match="is not a kind of metadata"):
-        as_kind(NoKind)
+        as_kind(cls)
 
 
 def test_error_the_json_schema_writer_writes_v3_declarations_only() -> None:

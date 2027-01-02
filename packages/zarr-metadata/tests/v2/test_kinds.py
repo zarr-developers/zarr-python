@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 from typing_extensions import TypedDict
 
-from zarr_metadata.definition import AcceptedDeclaration, EmptyConfiguration
-from zarr_metadata.definition._definition import declaration_kind
+from zarr_metadata.definition import AcceptedDeclaration, Definition, EmptyConfiguration
+from zarr_metadata.definition._definition import declaration_kind, envelope_of
 from zarr_metadata.model import ZarrV2ArrayMetadata, read_array_metadata_v2
 from zarr_metadata.v2 import definition as v2_definition
 from zarr_metadata.v2._definition import parse_typestr
@@ -18,6 +18,11 @@ from zarr_metadata.v2.definition import (
     ZarrV2CodecDefinition,
     ZarrV2Context,
     ZarrV2DataTypeDefinition,
+)
+from zarr_metadata.v3.definition import (
+    ArrayExtraFieldDefinition,
+    ChunkGridDefinition,
+    GroupExtraFieldDefinition,
 )
 
 Loc = tuple[str | int, ...]
@@ -85,7 +90,7 @@ def test_a_v2_dtype_name_is_filed_under_its_family(
     name: str, filed: str | None, carried: dict[str, Any] | None
 ) -> None:
     """A typestr is filed under its family and carries its byte order, size and unit. `struct` is filed under itself. A typestr whose type code the spec does not list is filed under itself, so a context leaves it unclaimed. A family name is not filed under anything, because no document writes it."""
-    assert ZarrV2DataTypeDefinition._filed_under(name) == (filed, carried)
+    assert envelope_of(ZarrV2DataTypeDefinition).filed_under(name) == (filed, carried)
 
 
 @pytest.mark.parametrize(
@@ -108,7 +113,11 @@ def test_a_v2_dtype_is_a_string_or_records(
     value: object, name: str | None, configuration: object
 ) -> None:
     """A dtype declaration is either a string, which is its name, or an array of field records, which is a `struct` whose configuration is the records. Any other value has no name, and so has the string `struct`: it is not a typestr, and only records read as a struct."""
-    assert ZarrV2DataTypeDefinition._named_configuration(value) == (name, configuration, ())
+    assert envelope_of(ZarrV2DataTypeDefinition).named_configuration(value) == (
+        name,
+        configuration,
+        (),
+    )
 
 
 @pytest.mark.parametrize(
@@ -126,24 +135,27 @@ def test_a_v2_dtype_envelope_is_a_typestr_or_records(
     value: object, problems: list[tuple[Loc, str]]
 ) -> None:
     """The envelope of a dtype declaration is valid when it is a typestr or an array of records. A string that is neither, `struct` included, is reported as an invalid value, and the message names the typestr form. Any other value is reported as an invalid type."""
-    found = ZarrV2DataTypeDefinition._envelope_problems(value)
+    found = envelope_of(ZarrV2DataTypeDefinition).problems(value)
     assert [(p.loc, p.kind) for p in found] == problems
     if value == "float32":
         assert "typestr" in found[0].message
 
 
 def test_a_v2_dtype_writes_back_as_a_string_or_records() -> None:
-    """`envelope_json` writes a dtype as its string, and a struct as its records. The name is located at the declaration, and so is each record: a place under the struct's `fields` is located without `fields`."""
-    assert ZarrV2DataTypeDefinition._envelope_json("<f4", {}) == "<f4"
+    """`declaration_json` writes a dtype as its string, and a struct as its records. The name is located at the declaration, and so is each record: a place under the struct's `fields` is located without `fields`."""
+    assert envelope_of(ZarrV2DataTypeDefinition).declaration_json("<f4", {}) == "<f4"
     records = (("x", "<f4"),)
-    assert ZarrV2DataTypeDefinition._envelope_json("struct", {"fields": records}) == records
-    assert ZarrV2DataTypeDefinition._in_configuration(("dtype",), ()) == ("dtype",)
-    assert ZarrV2DataTypeDefinition._in_configuration(("dtype",), ("fields", 0, 1)) == (
+    assert (
+        envelope_of(ZarrV2DataTypeDefinition).declaration_json("struct", {"fields": records})
+        == records
+    )
+    assert envelope_of(ZarrV2DataTypeDefinition).in_configuration(("dtype",), ()) == ("dtype",)
+    assert envelope_of(ZarrV2DataTypeDefinition).in_configuration(("dtype",), ("fields", 0, 1)) == (
         "dtype",
         0,
         1,
     )
-    assert ZarrV2DataTypeDefinition._name_loc(("dtype",)) == ("dtype",)
+    assert envelope_of(ZarrV2DataTypeDefinition).name_loc(("dtype",)) == ("dtype",)
 
 
 @pytest.mark.parametrize(
@@ -165,19 +177,26 @@ def test_a_v2_codec_is_an_object_with_a_string_id(
     problems: list[tuple[Loc, str]],
 ) -> None:
     """A codec declaration is an object. Its `id` is its name and its other members are its parameters. A value that is not an object, or has no string `id`, has no name, and the envelope problems say why."""
-    assert ZarrV2CodecDefinition._named_configuration(value) == (name, configuration, ())
-    assert [(p.loc, p.kind) for p in ZarrV2CodecDefinition._envelope_problems(value)] == problems
+    assert envelope_of(ZarrV2CodecDefinition).named_configuration(value) == (
+        name,
+        configuration,
+        (),
+    )
+    assert [(p.loc, p.kind) for p in envelope_of(ZarrV2CodecDefinition).problems(value)] == problems
 
 
 def test_a_v2_codec_writes_back_with_its_id_beside_its_parameters() -> None:
-    """`envelope_json` writes a codec as `{"id": name, **parameters}`. The parameters are located at the declaration and the name is located under `id`."""
-    assert ZarrV2CodecDefinition._envelope_json("zlib", {"level": 1}) == {"id": "zlib", "level": 1}
-    assert ZarrV2CodecDefinition._in_configuration(("compressor",), ("level",)) == (
+    """`declaration_json` writes a codec as `{"id": name, **parameters}`. The parameters are located at the declaration and the name is located under `id`."""
+    assert envelope_of(ZarrV2CodecDefinition).declaration_json("zlib", {"level": 1}) == {
+        "id": "zlib",
+        "level": 1,
+    }
+    assert envelope_of(ZarrV2CodecDefinition).in_configuration(("compressor",), ("level",)) == (
         "compressor",
         "level",
     )
-    assert ZarrV2CodecDefinition._name_loc(("compressor",)) == ("compressor", "id")
-    assert ZarrV2CodecDefinition._filed_under("zlib") == ("zlib", None)
+    assert envelope_of(ZarrV2CodecDefinition).name_loc(("compressor",)) == ("compressor", "id")
+    assert envelope_of(ZarrV2CodecDefinition).filed_under("zlib") == ("zlib", None)
 
 
 def test_error_a_v2_definition_is_named_as_its_format_names_one() -> None:
@@ -233,3 +252,26 @@ def test_error_a_problem_in_a_v2_codec_that_a_codec_holds_is_located_where_it_is
     assert [
         (p.loc, p.kind) for p in read_array_metadata_v2(bad, context=_WRAP_CONTEXT).problems
     ] == [(("compressor", "inner", "level"), "invalid_value")]
+
+
+@pytest.mark.parametrize(
+    ("bases", "format"),
+    [
+        ((Definition,), 2),
+        ((Definition,), 3),
+        ((ChunkGridDefinition,), 2),
+        ((ArrayExtraFieldDefinition,), 2),
+        ((GroupExtraFieldDefinition,), 2),
+    ],
+    ids=["v2", "v3", "chunk-grid", "array-extra-field", "group-extra-field"],
+)
+def test_error_a_kind_declares_its_own_envelope(bases: tuple[type, ...], format: int) -> None:
+    """A kind must declare its own envelope, even when a base class has one."""
+    with pytest.raises(TypeError, match="a kind declares its own envelope"):
+        type("NoEnvelope", bases, {}, kind=True, format=format)
+
+
+def test_error_a_kind_requires_an_envelope_instance() -> None:
+    """Reject an invalid envelope when the kind is defined."""
+    with pytest.raises(TypeError, match="a kind declares its own envelope"):
+        type("InvalidEnvelope", (Definition,), {"_envelope": None}, kind=True, format=2)

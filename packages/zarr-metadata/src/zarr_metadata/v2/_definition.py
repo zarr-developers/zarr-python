@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
+from typing import TYPE_CHECKING, ClassVar, Final, cast
 
 from typing_extensions import TypeAliasType, is_typeddict
 
@@ -40,6 +40,7 @@ from zarr_metadata.definition._definition import (
     Definition,
     WithFillValue,
 )
+from zarr_metadata.definition._envelope import Envelope
 from zarr_metadata.v2._declaration_json import ZarrV2CodecDeclaration, ZarrV2DataTypeDeclaration
 
 if TYPE_CHECKING:
@@ -194,6 +195,160 @@ def typestr_problem(name: str, at: Loc) -> ValidationProblem | None:
     )
 
 
+def _refined_json(data: object, loc: Loc) -> tuple[JSONValue | UNSET, Problems]:
+    """Refine `data`, a v2 declaration at `loc`, to JSON, and return why it is not JSON."""
+    # A v2 envelope is checked on JSON, so a declaration that is not JSON is
+    # not read.
+    refined, found = refine_json(data, loc)
+    return (UNSET if len(found) != 0 else refined), found
+
+
+@dataclass(frozen=True, slots=True)
+class ZarrV2DataTypeEnvelope(Envelope):
+    """The envelope of a v2 dtype: a typestr, or an array of field records."""
+
+    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+        # `struct` is the name a records array reads as, never a name a
+        # document writes: `named_configuration` gives it only to an array.
+        if name == STRUCT_NAME:
+            return None
+        return typestr_problem(name, at)
+
+    def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
+        if name == STRUCT_NAME:
+            return name, None
+        if name in FAMILIES.values():
+            return None, None
+        parsed = parse_typestr(name)
+        if parsed is None:
+            return name, None
+        code, carried = parsed
+        family = FAMILIES.get(code)
+        if family is None:
+            return name, None
+        return family, carried
+
+    def named_configuration(
+        self, value: object
+    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
+        if isinstance(value, str):
+            # The string `struct` is not a typestr; only records read as a struct.
+            return (None, None, ()) if value == STRUCT_NAME else (value, None, ())
+        if isinstance(value, (list, tuple)):
+            return STRUCT_NAME, {_RECORDS: cast("JSONValue", value)}, ()
+        return None, None, ()
+
+    def refined(
+        self, data: object, loc: Loc, *, claimed: bool
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        return _refined_json(data, loc)
+
+    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+        # `refined` refuses a declaration that is not JSON before any check of it runs.
+        return ()
+
+    def problems(self, value: object, loc: Loc = ()) -> Problems:
+        if isinstance(value, str):
+            bad = typestr_problem(value, ())
+            return () if bad is None else (bad,)
+        if isinstance(value, (list, tuple)):
+            return ()
+        return (
+            ValidationProblem(
+                (),
+                "expected a v2 dtype -- a NumPy typestr, or an array of field records -- got "
+                f"{shown(value)}",
+                "invalid_type",
+            ),
+        )
+
+    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+        if name == STRUCT_NAME and _RECORDS in configuration:
+            return configuration[_RECORDS]
+        return name
+
+    def undeclared_parts(self, family: str, name: str, keys: Sequence[str]) -> str:
+        # Name each part as the typestr spells it. A unit carries its scale
+        # factor: `[10ms]` is one part.
+        parts = list(dict.fromkeys(_TYPESTR_PARTS[key] for key in keys))
+        return f"expected a typestr of the {family} family without {said(parts)}, got {shown(name)}"
+
+    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
+        # `named_configuration` gives a v2 dtype a configuration only as a
+        # struct's `{_RECORDS: records}`, and every other dtype's
+        # configuration is encoded in its name, which is located at the
+        # declaration. So a place is the configuration itself, `()`, or starts
+        # with `_RECORDS`, which the document does not write: it writes the
+        # records as the dtype itself.
+        return (*loc, *place[1:])
+
+    def name_loc(self, loc: Loc) -> Loc:
+        return loc
+
+
+@dataclass(frozen=True, slots=True)
+class ZarrV2CodecEnvelope(Envelope):
+    """The envelope of a v2 codec: an object whose `id` names it, beside its parameters."""
+
+    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+        if len(name) != 0:
+            return None
+        return ValidationProblem(at, "expected a codec id, got ''", "invalid_value")
+
+    def named_configuration(
+        self, value: object
+    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
+        if not is_object(value):
+            return None, None, ()
+        name = value.get("id")
+        if not isinstance(name, str):
+            return None, None, ()
+        return (
+            name,
+            {key: item for key, item in value.items() if isinstance(key, str) and key != "id"},
+            (),
+        )
+
+    def refined(
+        self, data: object, loc: Loc, *, claimed: bool
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        return _refined_json(data, loc)
+
+    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+        # `refined` refuses a declaration that is not JSON before any check of it runs.
+        return ()
+
+    def problems(self, value: object, loc: Loc = ()) -> Problems:
+        if not is_object(value):
+            return (
+                ValidationProblem(
+                    (), "expected a codec configuration with a string 'id'", "invalid_type"
+                ),
+            )
+        entry = value
+        if "id" not in entry:
+            return (missing_key((), "id"),)
+        if not isinstance(entry["id"], str):
+            return (
+                ValidationProblem(
+                    ("id",),
+                    f"expected a string codec id, got {shown(entry['id'])}",
+                    "invalid_type",
+                ),
+            )
+        bad = self.name_problem(entry["id"], ("id",))
+        return () if bad is None else (bad,)
+
+    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+        return {"id": name, **{key: value for key, value in configuration.items() if key != "id"}}
+
+    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
+        return (*loc, *place)
+
+    def name_loc(self, loc: Loc) -> Loc:
+        return (*loc, "id")
+
+
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
 class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
     """A v2 data type: a family of NumPy types and the fill value an array of it takes.
@@ -219,6 +374,7 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
         such as `<f4`, is refused.
     """
 
+    _envelope: ClassVar[Envelope] = ZarrV2DataTypeEnvelope()
     label: ClassVar[str] = "v2 data type"
     """The name of the kind in error messages, "v2 data type"."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV2DataTypeDeclaration,)
@@ -237,29 +393,6 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
         # Use the explicit form, not a bare `super()`, because a dataclass with slots is rebuilt.
         return super(ZarrV2DataTypeDefinition, self)._refusal()
 
-    @classmethod
-    def _name_problem(cls, name: str, at: Loc) -> ValidationProblem | None:
-        # `struct` is the name a records array reads as, never a name a
-        # document writes: `_named_configuration` gives it only to an array.
-        if name == STRUCT_NAME:
-            return None
-        return typestr_problem(name, at)
-
-    @classmethod
-    def _filed_under(cls, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
-        if name == STRUCT_NAME:
-            return name, None
-        if name in FAMILIES.values():
-            return None, None
-        parsed = parse_typestr(name)
-        if parsed is None:
-            return name, None
-        code, carried = parsed
-        family = FAMILIES.get(code)
-        if family is None:
-            return name, None
-        return family, carried
-
     def _carrying_name(self, configuration: Mapping[str, JSONValue]) -> str | None:
         if self.name == STRUCT_NAME or "byteorder" not in configuration:
             return None
@@ -269,69 +402,6 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
             factor = configuration.get("scale_factor", 1)
             name += f"[{'' if factor == 1 else factor}{configuration['unit']}]"
         return name
-
-    @classmethod
-    def _named_configuration(
-        cls, value: object
-    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
-        if isinstance(value, str):
-            # The string `struct` is not a typestr; only records read as a struct.
-            return (None, None, ()) if value == STRUCT_NAME else (value, None, ())
-        if isinstance(value, (list, tuple)):
-            return STRUCT_NAME, {_RECORDS: cast("JSONValue", value)}, ()
-        return None, None, ()
-
-    @classmethod
-    def _refined(
-        cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | UNSET, Problems]:
-        # A v2 envelope is checked on JSON, so a declaration that is not
-        # JSON is not read.
-        refined, found = refine_json(data, loc)
-        return (UNSET if len(found) != 0 else refined), found
-
-    @classmethod
-    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
-        if isinstance(value, str):
-            bad = typestr_problem(value, ())
-            return () if bad is None else (bad,)
-        if isinstance(value, (list, tuple)):
-            return ()
-        return (
-            ValidationProblem(
-                (),
-                "expected a v2 dtype -- a NumPy typestr, or an array of field records -- got "
-                f"{shown(value)}",
-                "invalid_type",
-            ),
-        )
-
-    @classmethod
-    def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
-        if name == STRUCT_NAME and _RECORDS in configuration:
-            return configuration[_RECORDS]
-        return name
-
-    @classmethod
-    def _undeclared_parts(cls, family: str, name: str, keys: Sequence[str]) -> str:
-        # Name each part as the typestr spells it. A unit carries its scale
-        # factor: `[10ms]` is one part.
-        parts = list(dict.fromkeys(_TYPESTR_PARTS[key] for key in keys))
-        return f"expected a typestr of the {family} family without {said(parts)}, got {shown(name)}"
-
-    @classmethod
-    def _in_configuration(cls, loc: Loc, place: Loc) -> Loc:
-        # `_named_configuration` gives a v2 dtype a configuration only as a
-        # struct's `{_RECORDS: records}`, and every other dtype's
-        # configuration is encoded in its name, which is located at the
-        # declaration. So a place is the configuration itself, `()`, or starts
-        # with `_RECORDS`, which the document does not write: it writes the
-        # records as the dtype itself.
-        return (*loc, *place[1:])
-
-    @classmethod
-    def _name_loc(cls, loc: Loc) -> Loc:
-        return loc
 
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
@@ -345,6 +415,7 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
     `("compressor", "clevel")`.
     """
 
+    _envelope: ClassVar[Envelope] = ZarrV2CodecEnvelope()
     label: ClassVar[str] = "v2 codec"
     """The name of the kind in error messages, "v2 codec"."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV2CodecDeclaration,)
@@ -363,69 +434,6 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
                     f"declared in {self.configuration.__name__}"
                 )
         return super(ZarrV2CodecDefinition, self)._refusal()
-
-    @classmethod
-    def _name_problem(cls, name: str, at: Loc) -> ValidationProblem | None:
-        if len(name) != 0:
-            return None
-        return ValidationProblem(at, "expected a codec id, got ''", "invalid_value")
-
-    @classmethod
-    def _named_configuration(
-        cls, value: object
-    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
-        if not is_object(value):
-            return None, None, ()
-        name = value.get("id")
-        if not isinstance(name, str):
-            return None, None, ()
-        return (
-            name,
-            {key: item for key, item in value.items() if isinstance(key, str) and key != "id"},
-            (),
-        )
-
-    @classmethod
-    def _refined(
-        cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | UNSET, Problems]:
-        # As for a v2 data type: the envelope is checked on JSON.
-        refined, found = refine_json(data, loc)
-        return (UNSET if len(found) != 0 else refined), found
-
-    @classmethod
-    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
-        if not is_object(value):
-            return (
-                ValidationProblem(
-                    (), "expected a codec configuration with a string 'id'", "invalid_type"
-                ),
-            )
-        entry = value
-        if "id" not in entry:
-            return (missing_key((), "id"),)
-        if not isinstance(entry["id"], str):
-            return (
-                ValidationProblem(
-                    ("id",),
-                    f"expected a string codec id, got {shown(entry['id'])}",
-                    "invalid_type",
-                ),
-            )
-        bad = cls._name_problem(entry["id"], ("id",))
-        return () if bad is None else (bad,)
-
-    @classmethod
-    def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
-        return {"id": name, **{key: value for key, value in configuration.items() if key != "id"}}
-
-    @classmethod
-    def _in_configuration(cls, loc: Loc, place: Loc) -> Loc:
-        return (*loc, *place)
-
-    @classmethod
-    def _name_loc(cls, loc: Loc) -> Loc:
-        return (*loc, "id")
 
 
 __all__ = [
