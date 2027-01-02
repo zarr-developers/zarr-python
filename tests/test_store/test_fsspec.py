@@ -315,6 +315,14 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
         store = await self.store_cls.open(**store_kwargs)
         assert await store.is_empty("")
 
+    async def test_list_dir_names_starting_with_store_path(self, store: FsspecStore) -> None:
+        """A child whose name starts with the store path is listed by its whole name."""
+        path = store.path
+        for name in (path, f"{path}_b", "c"):
+            await store.set(f"a/{name}/zarr.json", self.buffer_cls.from_bytes(b"{}"))
+        observed = await _collect_aiterator(store.list_dir("a"))
+        assert sorted(observed) == sorted([path, f"{path}_b", "c"])
+
     async def test_delete_dir_unsupported_deletes(self, store: FsspecStore) -> None:
         store.supports_deletes = False
         with pytest.raises(

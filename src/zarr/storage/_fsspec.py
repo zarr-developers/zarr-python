@@ -459,7 +459,7 @@ class FsspecStore(Store):
             return
         seen: set[str] = set()
         for onefile in allfiles:
-            name = onefile.replace(f"{prefix}/", "").removeprefix(self.path).removeprefix("/")
+            name = onefile.replace(f"{prefix}/", "").removeprefix(f"{root}/").removeprefix("/")
             if onefile.startswith(("http://", "https://")):
                 # An HTTP listing is scraped from the links on an HTML page. In-page anchors
                 # and queries name the page itself, not an object, and relative links such
