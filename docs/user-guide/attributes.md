@@ -54,6 +54,31 @@ print(sorted(z.attrs))
 Internally Zarr uses JSON to store array and group attributes, so attribute
 values must be JSON serializable.
 
+Editing a dictionary or list in place changes the value in memory without
+writing it to the store. A later write to another attribute on the same array
+or group can save that edit along with it.
+
+To keep a nested edit isolated until you explicitly save it, make a deep
+copy, edit the copy, and assign it back to the top-level key. In this
+example, reopening the group confirms that the first channel name changed
+from `red` to `blue`.
+
+```python exec="true" session="attributes" source="above" result="ansi"
+from copy import deepcopy
+
+root.attrs['image'] = {
+    'channels': ['red', 'green'],
+}
+image = deepcopy(root.attrs['image'])
+image['channels'][0] = 'blue'
+root.attrs['image'] = image
+
+reopened = zarr.open_group(
+    store=root.store, mode='r'
+)
+print(reopened.attrs['image']['channels'])
+```
+
 When copying a Zarr array with [`zarr.from_array`][], its attributes are
 deep-copied by default so nested dictionaries and lists are independent of the
 source. Deeply nested attributes can raise `RecursionError` during this copy,
