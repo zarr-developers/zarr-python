@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from obstore.store import ObjectStore as _UpstreamObjectStore
 
     from zarr.core.buffer import Buffer, BufferPrototype
+    from zarr.core.common import BytesLike
 
 __all__ = ["ObjectStore"]
 
@@ -42,6 +43,21 @@ def _check_obstore_instance(store: object) -> None:
 
     if not isinstance(store, _UpstreamObjectStore):
         raise TypeError(f"expected an obstore store instance, got {store!r}")
+
+
+def _as_put_payload(store: _UpstreamObjectStore, value: Buffer) -> BytesLike:
+    """
+    Convert `value` to an object that obstore can write to `store`.
+
+    The obstore `MemoryStore` keeps the memory it is given, and `value` can be a zero-copy view of
+    the user's array, so that store gets a copy. Other stores are done with the memory once the
+    write completes.
+    """
+    from obstore.store import MemoryStore
+
+    if isinstance(store, MemoryStore):
+        return value.to_bytes()
+    return value.as_buffer_like()
 
 
 class ObjectStore[T_Store: "_UpstreamObjectStore"](Store):
@@ -190,7 +206,7 @@ class ObjectStore[T_Store: "_UpstreamObjectStore"](Store):
 
         self._check_writable()
 
-        buf = value.as_buffer_like()
+        buf = _as_put_payload(self.store, value)
         await obs.put_async(self.store, key, buf)
 
     async def set_if_not_exists(self, key: str, value: Buffer) -> None:
@@ -198,7 +214,7 @@ class ObjectStore[T_Store: "_UpstreamObjectStore"](Store):
         import obstore as obs
 
         self._check_writable()
-        buf = value.as_buffer_like()
+        buf = _as_put_payload(self.store, value)
         with contextlib.suppress(obs.exceptions.AlreadyExistsError):
             await obs.put_async(self.store, key, buf, mode="create")
 
