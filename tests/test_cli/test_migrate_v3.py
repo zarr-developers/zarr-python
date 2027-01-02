@@ -11,7 +11,7 @@ import zarr
 from tests.test_cli.conftest import create_nested_zarr
 from zarr.abc.codec import Codec
 from zarr.codecs.blosc import BloscCodec
-from zarr.codecs.bytes import BytesCodec
+from zarr.codecs.bytes import BytesCodec, EndianLiteral
 from zarr.codecs.gzip import GzipCodec
 from zarr.codecs.numcodecs import LZMA, Delta
 from zarr.codecs.transpose import TransposeCodec
@@ -490,6 +490,51 @@ def test_migrate_endian(
     assert metadata.data_type == expected_data_type
     assert metadata.codecs == expected_codecs
     assert np.all(zarr_array[:] == 1)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "expected_endian"),
+    [
+        ([("a", ">i4"), ("b", ">f8")], "big"),
+        ([("a", "<i4"), ("b", "<f8")], "little"),
+        ([("a", "u1"), ("b", [("c", ">i2"), ("d", ">U2")])], "big"),
+        ([("a", "u1"), ("b", "i1")], None),
+    ],
+    ids=["big", "little", "nested", "no-byte-order"],
+)
+def test_migrate_structured_endian(
+    local_store: LocalStore, dtype: list[tuple[str, object]], expected_endian: EndianLiteral | None
+) -> None:
+    """The byte order of the fields of a v2 structured data type moves to the bytes codec."""
+    zarr_array = zarr.create_array(
+        store=local_store, shape=(4,), chunks=(2,), dtype=np.dtype(dtype), zarr_format=2
+    )
+    data = np.ones(4, dtype=np.dtype(dtype))
+    zarr_array[:] = data
+
+    result = runner.invoke(cli.app, ["migrate", "v3", str(local_store.root)])
+    assert result.exit_code == 0
+
+    zarr_array = zarr.open_array(local_store.root, zarr_format=3)
+    metadata = zarr_array.metadata
+    assert metadata.zarr_format == 3
+    assert metadata.codecs[0] == BytesCodec(endian=expected_endian)
+    assert np.array_equal(zarr_array[:], data)
+
+
+def test_migrate_structured_mixed_endian(local_store: LocalStore) -> None:
+    """Fields of different byte orders cannot be migrated, as v3 has one byte order for all."""
+    zarr.create_array(
+        store=local_store,
+        shape=(4,),
+        dtype=np.dtype([("a", "<i4"), ("b", ">i4")]),
+        zarr_format=2,
+    )
+    result = runner.invoke(cli.app, ["migrate", "v3", str(local_store.root)])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, ValueError)
+    assert "different byte orders" in str(result.exception)
+    assert not (local_store.root / "zarr.json").exists()
 
 
 @pytest.mark.parametrize(
