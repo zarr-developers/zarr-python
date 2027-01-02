@@ -220,6 +220,17 @@ async def test_make_store_path_store_path(
     assert store_path.read_only == ro
 
 
+async def test_make_store_path_store_path_read_only(memory_store: MemoryStore) -> None:
+    """
+    Mode 'r' gives a read-only StorePath for a StorePath on a writable store, which is not changed.
+    """
+    store_like = StorePath(memory_store, "root")
+    store_path = await make_store_path(store_like, path="bar", mode="r")
+    assert store_path.path == "root/bar"
+    assert store_path.read_only
+    assert not store_like.read_only
+
+
 @pytest.mark.parametrize(
     ("modes", "message"),
     [((True, "w"), "Store is read-only but mode is 'w'"), ((False, "x"), "Invalid mode: x")],

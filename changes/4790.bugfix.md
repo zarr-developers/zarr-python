@@ -1,0 +1,1 @@
+Opening a `StorePath` with `mode="r"`, for example `zarr.open_group(StorePath(store, "a"), mode="r")`, now gives a read-only array or group, as it does for a store or a path. Before, the mode was ignored, and writes to the array or group changed the store.
