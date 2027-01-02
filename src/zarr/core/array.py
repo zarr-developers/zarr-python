@@ -33,7 +33,7 @@ from zarr.codecs.zstd import ZstdCodec
 from zarr.core._info import ArrayInfo
 from zarr.core._json import buffer_to_json_object
 from zarr.core.array_spec import ArrayConfig, ArrayConfigLike, ArraySpec, parse_array_config
-from zarr.core.attributes import Attributes
+from zarr.core.attributes import AsyncAttributes, Attributes
 from zarr.core.buffer import (
     BufferPrototype,
     NDArrayLike,
@@ -1066,15 +1066,16 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             return self.config.order
 
     @property
-    def attrs(self) -> dict[str, JSON]:
-        """Returns the attributes of the array.
+    def attrs(self) -> AsyncAttributes:
+        """Returns a [Mapping][collections.abc.Mapping] containing user-defined attributes.
 
         Returns
         -------
-        dict
-            Attributes of the array
+        AsyncAttributes
+            A [Mapping][collections.abc.Mapping] object containing user-defined attributes
+            with asynchronous mutation methods.
         """
-        return self.metadata.attributes
+        return AsyncAttributes(self)
 
     @property
     def read_only(self) -> bool:

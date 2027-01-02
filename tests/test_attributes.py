@@ -14,7 +14,7 @@ from zarr.core.buffer import Buffer
 from zarr.core.common import ZarrFormat
 
 if TYPE_CHECKING:
-    from zarr.types import AnyArray
+    from zarr.types import AnyArray, AnyAsyncArray
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
@@ -141,3 +141,53 @@ def test_del_works(group: bool) -> None:
     else:
         z2 = zarr.open_array(store)
     assert dict(z2.attrs) == {"c": 4}
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("node", ["group", "array"])
+async def test_async_attributes(zarr_format: ZarrFormat, node: str) -> None:
+    store = zarr.storage.MemoryStore()
+    obj: zarr.AsyncGroup | AnyAsyncArray
+    if node == "group":
+        obj = await zarr.api.asynchronous.create_group(
+            store=store, zarr_format=zarr_format, attributes={"a": 1, "b": 2}
+        )
+    else:
+        obj = await zarr.api.asynchronous.create_array(
+            store=store,
+            shape=(2,),
+            dtype="int32",
+            zarr_format=zarr_format,
+            attributes={"a": 1, "b": 2},
+        )
+
+    attrs = obj.attrs
+    assert isinstance(attrs, zarr.core.attributes.AsyncAttributes)
+    assert attrs == {"a": 1, "b": 2}
+    assert attrs.asdict() == {"a": 1, "b": 2}
+    assert attrs["a"] == 1
+    assert list(attrs) == ["a", "b"]
+    assert len(attrs) == 2
+    assert await attrs.getitem("b") == 2
+
+    with pytest.raises(TypeError):
+        attrs["c"] = 3  # type: ignore[index]
+
+    await attrs.setitem("c", 3)
+    assert attrs == {"a": 1, "b": 2, "c": 3}
+
+    await attrs.delitem("a")
+    assert attrs == {"b": 2, "c": 3}
+    with pytest.raises(KeyError):
+        await attrs.delitem("missing")
+    assert attrs == {"b": 2, "c": 3}
+
+    await attrs.put({"x": 10})
+    assert attrs == {"x": 10}
+
+    reopened: zarr.AsyncGroup | AnyAsyncArray
+    if node == "group":
+        reopened = await zarr.api.asynchronous.open_group(store=store, mode="r")
+    else:
+        reopened = await zarr.api.asynchronous.open_array(store=store, mode="r")
+    assert reopened.attrs == {"x": 10}
