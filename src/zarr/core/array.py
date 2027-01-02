@@ -3961,7 +3961,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         examples."""
         return BlockIndex(self)
 
-    def resize(self, new_shape: ShapeLike) -> None:
+    def resize(self, new_shape: ShapeLike, delete_outside_chunks: bool = True) -> None:
         """
         Change the shape of the array by growing or shrinking one or more
         dimensions. This is an in-place operation that modifies the array.
@@ -3970,11 +3970,16 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         ----------
         new_shape : tuple
             New shape of the array.
+        delete_outside_chunks : bool, optional
+            If True (default), chunks that fall outside the new shape will be deleted.
+            If False, those chunks will be preserved and their data can be restored
+            by growing the array again.
 
         Notes
         -----
-        If one or more dimensions are shrunk, any chunks falling outside the
-        new array shape will be deleted from the underlying store.
+        If one or more dimensions are shrunk and delete_outside_chunks is True,
+        any chunks falling outside the new array shape will be deleted from the
+        underlying store.
         However, it is noteworthy that the chunks partially falling inside the new array
         (i.e. boundary chunks) will remain intact, and therefore,
         the data falling outside the new array but inside the boundary chunks
@@ -3997,7 +4002,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         #>(50, 50)
         ```
         """
-        sync(self.async_array.resize(new_shape))
+        sync(self.async_array.resize(new_shape, delete_outside_chunks=delete_outside_chunks))
 
     def append(self, data: npt.ArrayLike, axis: int = 0) -> tuple[int, ...]:
         """Append `data` to `axis`.
