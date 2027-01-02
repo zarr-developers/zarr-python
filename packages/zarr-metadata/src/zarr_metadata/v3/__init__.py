@@ -21,19 +21,13 @@ and `ZARR_PYTHON_CONTEXT`, and the context class `ZarrV3Context`. One import is 
 enough to build or update a context. Each is the same object as in its submodule. The
 kinds, the declaration aliases, `ZarrV3Kind` and `ZarrV3ContextSlots` are only in
 `zarr_metadata.v3.definition`.
-
-The deprecated names `CORE` and `CORE_AND_EXTENSIONS` resolve to `CORE_CONTEXT` and
-`CORE_AND_EXTENSIONS_CONTEXT` as module attributes and emit a `DeprecationWarning`.
 """
-
-from typing import TYPE_CHECKING
 
 from zarr_metadata._common import (
     ZarrV3ExtensionName,
     ZarrV3MandatoryNamedConfigJSON,
     ZarrV3NamedConfigJSON,
 )
-from zarr_metadata._renamed import renamed_context
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
     ZarrV3DeclarationJSON,
@@ -42,7 +36,6 @@ from zarr_metadata.v3._common import (
     ZarrV3NodeType,
     is_zarr_v3_node_type,
 )
-from zarr_metadata.v3._core import RENAMED_CONTEXTS
 from zarr_metadata.v3._hierarchy import NodeName, NodePath
 from zarr_metadata.v3.chunk_grid.rectilinear import RECTILINEAR_CHUNK_GRID
 from zarr_metadata.v3.chunk_grid.regular import REGULAR_CHUNK_GRID
@@ -148,20 +141,3 @@ __all__ = [
     "ZarrV3NodeType",
     "is_zarr_v3_node_type",
 ]
-
-
-if not TYPE_CHECKING:
-    # Hidden from type checkers, which would otherwise read every missing
-    # name of this module as a context.
-    def __getattr__(name: str) -> object:
-        """Return the context that a deprecated name refers to.
-
-        The deprecated names are `CORE` and `CORE_AND_EXTENSIONS`. Emits a
-        `DeprecationWarning`.
-
-        Raises
-        ------
-        AttributeError
-            If `name` is not a deprecated name.
-        """
-        return renamed_context(__name__, name, RENAMED_CONTEXTS)

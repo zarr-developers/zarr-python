@@ -80,9 +80,7 @@ important for this package. That holds for this package only, not for `zarr`
 itself.
 
 - Make the clean break. Do not add a deprecation alias, a shim or a parallel
-  code path to keep an old name or behavior alive. `_renamed.py`,
-  `RENAMED_CONTEXTS` in `v3/_core.py` and `RENAMED_CONTEXTS_V2` in `v2/_core.py`
-  keep old names alive from before this rule. Do not add to them.
+  code path to keep an old name or behavior alive.
 - Do not keep a weaker design because changing it would break a caller.
 - A break still needs a reason. Rule 1 above applies: a rename needs a
   precedent, not a preference.

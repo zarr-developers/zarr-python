@@ -1849,7 +1849,7 @@ class AcceptedDeclaration(Generic[D]):
 
     def __reduce__(self) -> tuple[Callable[..., AcceptedDeclaration[Any]], tuple[object, ...]]:
         # Read-only views cannot be pickled, so pickle the declaration from its constructor arguments.
-        return _accepted_field, (
+        return _accepted_declaration, (
             copied(self.json),
             self.name,
             self.definition,
@@ -1957,7 +1957,7 @@ class UnclaimedDeclaration:
 
     def __reduce__(self) -> tuple[Callable[..., UnclaimedDeclaration], tuple[object, ...]]:
         # Read-only views cannot be pickled, so pickle the declaration from its constructor arguments.
-        return _unclaimed_field, (copied(self.json), self.name, self.read_as)
+        return _unclaimed_declaration, (copied(self.json), self.name, self.read_as)
 
     @property
     def definition(self) -> None:
@@ -2060,7 +2060,7 @@ class RefusedDeclaration(Generic[D]):
 
     def __reduce__(self) -> tuple[Callable[..., RefusedDeclaration[Any]], tuple[object, ...]]:
         # Read-only views cannot be pickled, so pickle the declaration from its constructor arguments.
-        return _refused_field, (
+        return _refused_declaration, (
             UNSET if self.json is UNSET else copied(self.json),
             self.name,
             self.read_as,
@@ -2080,9 +2080,7 @@ It is an `AcceptedDeclaration`, an `UnclaimedDeclaration` or a `RefusedDeclarati
 """
 
 
-# The three rebuild functions keep their `_field` names: a pickle looks them
-# up by name, so renaming them would break existing pickles.
-def _accepted_field(
+def _accepted_declaration(
     json: JSONValue,
     name: str,
     definition: Definition[Any],
@@ -2095,14 +2093,14 @@ def _accepted_field(
     )
 
 
-def _unclaimed_field(
+def _unclaimed_declaration(
     json: JSONValue, name: str, read_as: type[Definition[Any]]
 ) -> UnclaimedDeclaration:
     """Rebuild an unclaimed declaration from its pickled arguments."""
     return UnclaimedDeclaration(json=json, name=name, read_as=read_as)
 
 
-def _refused_field(
+def _refused_declaration(
     json: JSONValue | UNSET,
     name: str | None,
     read_as: type[Definition[Any]],
