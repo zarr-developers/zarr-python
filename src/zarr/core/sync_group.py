@@ -62,7 +62,12 @@ def create_hierarchy(
     ```{'a/b': GroupMetadata}``` will be parsed to
     ```{'': GroupMetadata, 'a': GroupMetadata, 'b': Groupmetadata}```
 
-    After input parsing, this function then creates all the nodes in the hierarchy concurrently.
+    This function returns a generator and does not create any nodes when it is called.
+    Creation starts only when the returned iterator is consumed. The first iteration, for
+    example with ``next()``, parses the input and creates all the nodes in the hierarchy
+    concurrently, including any implicit groups. To create the whole hierarchy and get the
+    nodes, consume the iterator completely, for example with ``dict(...)`` or ``list(...)``.
+    If the iterator is never consumed, no nodes are created.
 
     Arrays and Groups are yielded in the order they are created. This order is not stable and
     should not be relied on.
