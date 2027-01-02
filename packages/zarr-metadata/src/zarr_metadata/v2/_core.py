@@ -16,7 +16,4 @@ numcodecs 0.16 configures. It is the default `context` of the functions that
 read v2 metadata.
 """
 
-RENAMED_CONTEXTS_V2: Final = {"CORE_V2": ("CORE_V2_CONTEXT", CORE_V2_CONTEXT)}
-"""The deprecated name `CORE_V2`, mapped to the current name and the context."""
-
-__all__ = ["CORE_V2_CONTEXT", "RENAMED_CONTEXTS_V2"]
+__all__ = ["CORE_V2_CONTEXT"]
