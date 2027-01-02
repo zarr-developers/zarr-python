@@ -446,3 +446,27 @@ def test_storage_module_pickles_by_name() -> None:
     serialized, for example by Dask. See issue #4029.
     """
     assert pickle.loads(pickle.dumps(zarr.storage)) is zarr.storage
+
+
+async def test_fsspec_clear_read_only_raises() -> None:
+    fsspec = pytest.importorskip("fsspec")
+    if parse_version(fsspec.__version__) < parse_version("2024.12.0"):
+        pytest.skip("No AsyncFileSystemWrapper")
+
+    from fsspec.implementations.memory import MemoryFileSystem
+
+    from zarr.storage._fsspec import _make_async
+
+    fs = MemoryFileSystem()
+    fs.store.clear()
+    fs.pseudo_dirs.clear()
+    store = FsspecStore(fs=_make_async(fs), path="/clear-ro-test")
+    await store.set("k", cpu.Buffer.from_bytes(b"value"))
+
+    ro_store = store.with_read_only(True)
+    with pytest.raises(
+        ValueError, match="store was opened in read-only mode and does not support writing"
+    ):
+        await ro_store.clear()
+
+    assert await store.exists("k")

@@ -88,6 +88,7 @@ class MemoryStore(Store):
 
     async def clear(self) -> None:
         # docstring inherited
+        self._check_writable()
         self._store_dict.clear()
 
     def __str__(self) -> str:
@@ -629,6 +630,16 @@ class ManagedMemoryStore(MemoryStore):
     async def delete(self, key: str) -> None:
         # docstring inherited
         return await super().delete(_join_paths([self.path, key]))
+
+    async def clear(self) -> None:
+        # docstring inherited
+        self._check_writable()
+        if not self.path:
+            self._store_dict.clear()
+            return
+        prefix = f"{self.path}/"
+        for key in [k for k in self._store_dict if k.startswith(prefix)]:
+            del self._store_dict[key]
 
     async def list(self) -> AsyncIterator[str]:
         # docstring inherited

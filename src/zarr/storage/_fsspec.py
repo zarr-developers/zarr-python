@@ -289,6 +289,7 @@ class FsspecStore(Store):
 
     async def clear(self) -> None:
         # docstring inherited
+        self._check_writable()
         try:
             for subpath in await self.fs._find(self.path, withdirs=True):
                 if subpath != self.path:

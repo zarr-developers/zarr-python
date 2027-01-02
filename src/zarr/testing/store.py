@@ -172,6 +172,14 @@ class StoreTests[S: Store, B: Buffer]:
         ):
             await store.delete("foo")
 
+        # clear
+        if store.supports_deletes and store.supports_listing:
+            with pytest.raises(
+                ValueError,
+                match="store was opened in read-only mode and does not support writing",
+            ):
+                await store.clear()
+
     async def test_with_read_only_store(self, open_kwargs: dict[str, Any]) -> None:
         kwargs = {**open_kwargs, "read_only": True}
         store = await self.store_cls.open(**kwargs)
