@@ -56,6 +56,7 @@ from zarr_metadata.v2.definition import (
     ZarrV2DataTypeDeclaration,
 )
 from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
+from zarr_metadata.v3._envelope import ZarrV3Envelope
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.chunk_grid.regular import REGULAR_CHUNK_GRID
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC, GzipCodecConfiguration
@@ -79,6 +80,8 @@ from zarr_metadata.v3.definition import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
+
+    from zarr_metadata.definition._envelope import Envelope
 
 
 class AcmeStackConfiguration(TypedDict, closed=True):
@@ -1697,6 +1700,7 @@ def test_error_a_configuration_says_what_its_other_keys_are() -> None:
 
 
 class _KindWithNoAlias(Definition[Any], kind=True, format=3):
+    _envelope: ClassVar[Envelope] = ZarrV3Envelope(may_be_ignored=False)
     label: ClassVar[str] = "widget"
 
 

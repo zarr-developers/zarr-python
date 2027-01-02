@@ -25,7 +25,8 @@ from zarr_metadata.definition import (
     fill_value_problems,
     resolve,
 )
-from zarr_metadata.definition._definition import canonicalize
+from zarr_metadata.definition._definition import canonicalize, envelope_of
+from zarr_metadata.v3._envelope import ZarrV3Envelope
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC
 from zarr_metadata.v3.data_type.raw import RAW_BYTES_DATA_TYPE
 from zarr_metadata.v3.definition import (
@@ -766,6 +767,25 @@ def test_a_bound_is_its_member_s_type_and_its_problem_holds_it(
     assert [(p.loc, p.kind, p.input, dict(p.ctx)) for p in problems] == [
         (loc, "invalid_value", value_at(declaration, loc), ctx)
     ]
+
+
+def test_every_kind_writes_its_declarations_as_the_type_its_aliases_name() -> None:
+    """Each declaration alias of a v3 kind names the JSON type that the kind's envelope checks a declaration against. The type checker reads the alias, and the reader and the JSON Schema writer read the envelope, so the three agree on what a declaration of the kind is. The alias that admits only codecs of static size names the same type as the alias of any codec."""
+    aliased: set[str] = set()
+    for slot, kind in ZarrV3Context.kinds.items():
+        envelope = envelope_of(kind)
+        for alias in kind.declaration_aliases:
+            assert isinstance(envelope, ZarrV3Envelope), slot
+            assert alias.__value__ == envelope.declaration, alias
+            aliased.add(alias.__name__)
+    assert aliased == {
+        "ZarrV3ChunkGridDeclaration",
+        "ZarrV3ChunkKeyEncodingDeclaration",
+        "ZarrV3CodecDeclaration",
+        "ZarrV3DataTypeDeclaration",
+        "ZarrV3StaticCodecDeclaration",
+        "ZarrV3StorageTransformerDeclaration",
+    }
 
 
 STATIC_SIZE = ("bytes", "cast_value", "crc32c", "scale_offset", "transpose")

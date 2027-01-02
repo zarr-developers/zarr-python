@@ -1,151 +1,126 @@
-"""The default declaration envelope.
+"""The envelope of a declaration.
 
-The envelope is how a declaration is written: as a name, or as an object with
-`name`, `configuration` and `must_understand`. This module also decides which names
-are valid extension names.
-
-Zarr v3 uses this envelope. `Definition` uses it by default. A kind of another
-format, such as a v2 kind, overrides each method that uses it.
-
-Every check in this module is the checker of a public type. A name is checked against
-`ZarrV3ExtensionName`. An envelope is checked against the JSON type of a declaration of
-its kind, which is `ZarrV3DeclarationJSON` or `ZarrV3MandatoryDeclarationJSON`.
+An envelope is how a declaration of one kind is written in a document: where its name
+and its configuration are, and how they are written back. A kind holds its envelope as
+a value. `Envelope` is the interface. Each envelope is defined beside the kinds that
+hold it.
 """
 
-import functools
-from collections.abc import Mapping
-from typing import Final
+import dataclasses
+from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
 
-from zarr_metadata._common import JSONValue, ZarrV3ExtensionName
-from zarr_metadata._json import ValidationProblem, is_object, shown, within
-from zarr_metadata._typed_json import (
-    Loc,
-    Parsed,
-    Parser,
-    no_leaf,
-    parser,
-    problem,
-)
-
-_NAME: Final[Parser] = parser(ZarrV3ExtensionName, no_leaf)
-"""The checker of an extension name, compiled from `ZarrV3ExtensionName`."""
+from zarr_metadata._common import JSONValue
+from zarr_metadata._json import Problems, ValidationProblem, refine_json, said, shown
+from zarr_metadata._sentinel import UNSET
+from zarr_metadata._typed_json import Loc
 
 
-def well_named(name: str) -> bool:
-    """Return whether `name` is a valid extension name under the spec.
+class Envelope(ABC):
+    """How a declaration of one kind is written in a document.
 
-    `ZarrV3ExtensionName` defines a valid name: a registered name or a URI.
-
-    The result for a plain `str` is cached. A string of a subclass is checked each time.
-    A cached result is found by equality, and a subclass may equal a string that has
-    different characters.
-
-    Parameters
-    ----------
-    name : str
-        The name to check.
-
-    Returns
-    -------
-    bool
-        True when `name` is a registered name or a URI.
+    A kind holds one envelope. Every reader and writer of a declaration asks the
+    envelope of its kind where the name and the configuration are.
     """
-    return _well_named(name) if type(name) is str else len(_NAME(name, ())[1]) == 0
+
+    __slots__ = ()
+
+    @abstractmethod
+    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+        """Return the problem at `at` with using `name` for a declaration, or None."""
+
+    def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
+        """Return the name a definition is filed under and the configuration `name` encodes."""
+        return name, None
+
+    @abstractmethod
+    def named_configuration(
+        self, value: object
+    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
+        """Split `value`, a declaration as written, into its name, configuration and problems."""
+
+    @abstractmethod
+    def problems(self, value: object, loc: Loc = ()) -> Problems:
+        """Return every reason `value` is not a valid envelope, located in the declaration."""
+
+    def must_understand(self, json: JSONValue | UNSET) -> bool:
+        """Return whether a reader must understand `json`, a declaration as written."""
+        return True
+
+    def waived(self, written: JSONValue) -> JSONValue:
+        """Return `written` saying a reader may ignore it, or as it is if no declaration says so."""
+        return written
+
+    @abstractmethod
+    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+        """Return a declaration in the shortest form every reader of the format accepts."""
+
+    def unclaimed_json(
+        self, json: JSONValue, name: str, configuration: Mapping[str, JSONValue]
+    ) -> JSONValue:
+        """Return an unclaimed declaration, written as `json`, as a document writes it."""
+        return self.declaration_json(name, configuration)
+
+    @abstractmethod
+    def refined(
+        self, data: object, loc: Loc, *, claimed: bool
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        """Return `data` as JSON and why nothing can read it; `claimed`: a definition claims it."""
+
+    def input_value(self, data: object) -> object:
+        """Return the value that the location of the declaration `data` points to."""
+        return data
+
+    def not_json(self, data: object, loc: Loc) -> Problems:
+        """Return every reason `data`, a declaration at `loc`, is not JSON."""
+        return refine_json(data, loc)[1]
+
+    @abstractmethod
+    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+        """Return the problems of a declaration no definition reads, leaving out its envelope's."""
+
+    def undeclared_parts(self, family: str, name: str, keys: Sequence[str]) -> str:
+        """Return the message for `name`, which encodes members that `family` does not declare."""
+        return (
+            f"expected a name that {family!r} reads, got {shown(name)}, which encodes "
+            f"{said(keys)} that it does not declare"
+        )
+
+    @abstractmethod
+    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
+        """Return where a document writes `place` of a configuration; `()` is the configuration."""
+
+    @abstractmethod
+    def name_loc(self, loc: Loc) -> Loc:
+        """Return the location of the name of an object declaration at `loc`."""
 
 
-@functools.lru_cache(maxsize=4096)
-def _well_named(name: str) -> bool:
-    return len(_NAME(name, ())[1]) == 0
+def may_name(envelope: Envelope, name: str) -> bool:
+    """Return whether a document may use `name` for a declaration written in `envelope`."""
+    return envelope.name_problem(name, ()) is None
 
 
-def name_problem(name: str, at: tuple[str | int, ...]) -> ValidationProblem | None:
-    """Return the problem to report when `name` is not a valid extension name.
-
-    Parameters
-    ----------
-    name : str
-        The name to check.
-    at : tuple of str or int
-        The location to report the problem at.
-
-    Returns
-    -------
-    ValidationProblem or None
-        An `invalid_value` problem at `at`, or None when `well_named` accepts `name`.
-        The `ctx` of the problem holds the pattern of `ZarrV3ExtensionName`.
-    """
-    if well_named(name):
-        return None
-    return _NAME(name, at)[1][0]
-
-
-def _opaque(annotation: object) -> Parser | None:
-    """Return the parser the envelope's checker uses for a configuration.
-
-    The parser checks that the configuration is an object and passes it on unread.
-    Whoever reads the configuration checks its members: its definition, or the kind's
-    check of an unread one. The envelope check walks only the envelope and reports
-    nothing twice.
-
-    Parameters
-    ----------
-    annotation : object
-        An annotation found in the envelope's shape.
-
-    Returns
-    -------
-    Parser or None
-        The object check when `annotation` is `Mapping[str, JSONValue]`, otherwise
-        None.
-    """
-    if annotation == Mapping[str, JSONValue]:
-        return _an_object
-    return None
+def placed_in_document(
+    envelope: Envelope, loc: Loc, problems: Sequence[ValidationProblem], *, written: bool
+) -> Problems:
+    """Move `problems` from under a declaration's configuration to where a document writes them."""
+    at = envelope.in_configuration(loc, ())
+    # `written` says whether the document writes a configuration. A declaration that
+    # writes none, in an envelope whose configuration has a location of its own (a v3
+    # codec written as its name alone), has an empty configuration that the document
+    # does not hold. A member found missing from it is reported as the configuration
+    # itself, missing, and a problem with the configuration as a whole is located at
+    # the declaration.
+    absent = not written and at != loc
+    placed: list[ValidationProblem] = []
+    for found in problems:
+        place = found.loc[len(at) :]
+        if not absent:
+            there = envelope.in_configuration(loc, place)
+        else:
+            there = loc if len(place) == 0 else at
+        placed.append(dataclasses.replace(found, loc=there))
+    return tuple(placed)
 
 
-def _an_object(value: object, loc: Loc) -> Parsed:
-    if is_object(value):
-        return value, ()
-    return value, problem(loc, f"expected an object, got {shown(value)}")
-
-
-@functools.cache
-def _checker(declaration: object) -> Parser:
-    return parser(declaration, _opaque)
-
-
-def envelope_problems(
-    value: object, loc: Loc = (), *, declaration: object
-) -> tuple[ValidationProblem, ...]:
-    """Return every reason `value` is not a valid v3 declaration envelope.
-
-    `declaration` says what a valid envelope is. `ZarrV3DeclarationJSON` is an extension
-    name, or an object with a `name` that is an extension name, an object
-    `configuration`, a boolean `must_understand`, and no other member.
-    `ZarrV3MandatoryDeclarationJSON` is the same with a `must_understand` that is only
-    `true`. The contents of the configuration are not checked.
-
-    Parameters
-    ----------
-    value : object
-        The declaration as a document writes it.
-    loc : tuple of str or int, optional
-        Where the declaration is, from the root of the document. Nesting depth is
-        counted from there. Defaults to the root.
-    declaration : object
-        The JSON type of a declaration at this extension point.
-
-    Returns
-    -------
-    tuple of ValidationProblem
-        The problems, each located relative to the declaration. Empty when the
-        envelope is valid.
-    """
-    return within(_checker(declaration)(value, loc)[1], loc)
-
-
-__all__ = [
-    "envelope_problems",
-    "name_problem",
-    "well_named",
-]
+__all__ = ["Envelope", "may_name", "placed_in_document"]

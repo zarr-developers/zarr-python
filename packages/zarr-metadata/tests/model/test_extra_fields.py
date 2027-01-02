@@ -22,6 +22,7 @@ from zarr_metadata.json_schema import declaration_json_schema_v3
 from zarr_metadata.model import ZarrV3ArrayMetadata, ZarrV3GroupMetadata
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.typed_json import JSONValue
+from zarr_metadata.v3._definition import ExtraFieldEnvelope
 from zarr_metadata.v3.definition import (
     CORE_CONTEXT,
     ArrayExtraFieldDefinition,
@@ -196,19 +197,20 @@ def test_error_a_claimed_extra_field_with_a_bad_configuration() -> None:
     ]
 
 
-@pytest.mark.parametrize(
-    ("kind", "name"),
-    [
-        (ArrayExtraFieldDefinition, "shape"),
-        (ArrayExtraFieldDefinition, "attributes"),
-        (GroupExtraFieldDefinition, "attributes"),
-        (GroupExtraFieldDefinition, "node_type"),
-    ],
-)
-def test_error_an_extra_field_named_after_a_member_the_spec_defines(kind: Any, name: str) -> None:  # noqa: ANN401 - either extra-field kind
-    """A member the spec defines is never an extra field, so a definition named after one would never read anything: it is refused when it is built, as a data type named like raw bits is."""
-    with pytest.raises(TypeError, match="the spec defines"):
-        kind(name=name, configuration=AcmeTilingConfiguration)
+@pytest.mark.parametrize("kind", [ArrayExtraFieldDefinition, GroupExtraFieldDefinition])
+def test_every_spec_member_is_reserved_for_extra_field_subclasses(
+    kind: type[ArrayExtraFieldDefinition[Any] | GroupExtraFieldDefinition[Any]],
+) -> None:
+    """A subclass cannot claim a member reserved by its array or group kind."""
+    subclass = type(
+        "CustomField",
+        (kind,),
+        {"spec_members": frozenset(), "_envelope": ExtraFieldEnvelope(frozenset())},
+    )
+    for name in kind.spec_members:
+        for cls in (kind, subclass):
+            with pytest.raises(TypeError, match="the spec defines"):
+                cls(name=name, configuration=AcmeTilingConfiguration)
 
 
 @pytest.mark.parametrize(

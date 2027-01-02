@@ -14,7 +14,7 @@ from zarr_metadata.definition._definition import (
     Definition,
     as_kind,
     declaration_kind,
-    declaration_type,
+    envelope_of,
 )
 from zarr_metadata.v3._context import ZarrV3Context, ZarrV3Kind, is_v3_kind
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
@@ -28,6 +28,7 @@ from zarr_metadata.v3._definition import (
     ExtraFieldDefinition,
     GroupExtraFieldDefinition,
 )
+from zarr_metadata.v3._envelope import ZarrV3Envelope
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.group import ZarrV3GroupMetadataJSON
 
@@ -169,7 +170,7 @@ def _declaration_schema(
     for definition in table.values():
         if static and isinstance(definition, CodecDefinition) and definition.size != "static":
             continue
-        branches.extend(_read_by(definition, schemas))
+        branches.extend(_read_by(kind, definition, schemas))
     branches.extend(_unclaimed(kind, table, schemas))
     return {"anyOf": branches}
 
@@ -223,7 +224,9 @@ def written_name(definition: Definition[Any]) -> JSONSchema:
     return {"const": definition.name}
 
 
-def _read_by(definition: Definition[Any], schemas: Schemas) -> list[JSONValue]:
+def _read_by(
+    kind: type[Definition[Any]], definition: Definition[Any], schemas: Schemas
+) -> list[JSONValue]:
     """Return the schemas of the declarations `definition` reads.
 
     The schemas are an object with the definition's name and configuration, and the bare
@@ -235,7 +238,7 @@ def _read_by(definition: Definition[Any], schemas: Schemas) -> list[JSONValue]:
     name = written_name(definition)
     bare = carried or not definition.requires_configuration
     configuration = schemas.of(EmptyConfiguration if carried else definition.configuration)
-    envelope = _envelope(type(definition), name, configuration, schemas)
+    envelope = _envelope(kind, name, configuration, schemas)
     if not bare:
         envelope["required"] = ["name", "configuration"]
     return [name, envelope] if bare else [envelope]
@@ -270,7 +273,13 @@ def _envelope(
     be. `name` replaces the schema of the name. `configuration` replaces the schema of
     the configuration, unless it is None.
     """
-    typeddict = next(branch for branch in get_args(declaration_type(kind)) if is_typeddict(branch))
+    written = envelope_of(kind)
+    if not isinstance(written, ZarrV3Envelope):
+        # Every kind that reaches here is one of the spec's extension points. The
+        # check only narrows the envelope for the type checker.
+        msg = f"{kind.__name__} does not write a declaration as a named configuration"
+        raise TypeError(msg)
+    typeddict = next(branch for branch in get_args(written.declaration) if is_typeddict(branch))
     envelope = schemas.object_of(typeddict)
     properties: dict[str, JSONValue] = {**_member_object(envelope, "properties"), "name": name}
     if configuration is not None:

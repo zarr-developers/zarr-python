@@ -68,6 +68,7 @@ from zarr_metadata.definition._definition import (
     read_only,
     ruled,
 )
+from zarr_metadata.definition._envelope import Envelope
 from zarr_metadata.v3._common import (
     ZarrV3ChunkGridDeclaration,
     ZarrV3ChunkKeyEncodingDeclaration,
@@ -76,6 +77,7 @@ from zarr_metadata.v3._common import (
     ZarrV3StaticCodecDeclaration,
     ZarrV3StorageTransformerDeclaration,
 )
+from zarr_metadata.v3._envelope import ZarrV3Envelope
 from zarr_metadata.v3._types.codec import BYTES_CODEC_NAME, BytesCodecObject
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
 from zarr_metadata.v3.group import ZarrV3GroupMetadataJSON
@@ -323,6 +325,26 @@ ordinary name. The spec allows such a name, and raw bits do not claim it.
 """
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ZarrV3DataTypeEnvelope(ZarrV3Envelope):
+    """The envelope of a Zarr v3 data type, whose raw bits names encode the size."""
+
+    def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
+        if name == RAW_BYTES_NAME:
+            return None, None
+        written = RAW_BYTES_NAME_PATTERN.fullmatch(name)
+        if written is not None:
+            return RAW_BYTES_NAME, {"bits": int(written.group(1))}
+        return name, None
+
+    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+        # A data type with nothing to configure is written as its bare name,
+        # which is how core data types have been written since Zarr v3.0.
+        if len(configuration) != 0:
+            return {"name": name, "configuration": configuration}
+        return name
+
+
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
 class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
     """The definition of a Zarr v3 data type, and of the fill value of its arrays.
@@ -351,6 +373,7 @@ class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
         definition would never be used. Also in every case `WithFillValue` lists.
     """
 
+    _envelope: ClassVar[Envelope] = ZarrV3DataTypeEnvelope(may_be_ignored=False)
     label: ClassVar[str] = "data type"
     """The name of the kind in error messages, `"data type"`."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV3DataTypeDeclaration,)
@@ -359,27 +382,10 @@ class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
     `ZarrV3DataTypeDeclaration` annotates such a member of a configuration.
     """
 
-    @classmethod
-    def _filed_under(cls, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
-        if name == RAW_BYTES_NAME:
-            return None, None
-        written = RAW_BYTES_NAME_PATTERN.fullmatch(name)
-        if written is not None:
-            return RAW_BYTES_NAME, {"bits": int(written.group(1))}
-        return name, None
-
     def _carrying_name(self, configuration: Mapping[str, JSONValue]) -> str | None:
         if self.name != RAW_BYTES_NAME or "bits" not in configuration:
             return None
         return f"r{configuration['bits']}"
-
-    @classmethod
-    def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
-        # A data type with nothing to configure is written as its bare name,
-        # which is how core data types have been written since Zarr v3.0.
-        if len(configuration) != 0:
-            return {"name": name, "configuration": configuration}
-        return name
 
     storage: Callable[[C, Nested], StorageClass | None] = unknown_storage
     """A function that returns how the values are stored, or None when unknown.
@@ -435,6 +441,7 @@ class ChunkGridDefinition(Definition[C], kind=True, format=3):
     the lengths of the grid's chunks. `chunk_grid_lengths` calls both.
     """
 
+    _envelope: ClassVar[Envelope] = ZarrV3Envelope(may_be_ignored=False)
     label: ClassVar[str] = "chunk grid"
     """The name of the kind in error messages, `"chunk grid"`."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV3ChunkGridDeclaration,)
@@ -470,6 +477,7 @@ class ChunkKeyEncodingDefinition(Definition[C], kind=True, format=3):
     It adds no fields to `Definition`.
     """
 
+    _envelope: ClassVar[Envelope] = ZarrV3Envelope(may_be_ignored=False)
     label: ClassVar[str] = "chunk key encoding"
     """The name of the kind in error messages, `"chunk key encoding"`."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV3ChunkKeyEncodingDeclaration,)
@@ -513,6 +521,7 @@ class CodecDefinition(Definition[C], ABC, kind=True, format=3):
         If `size` is not a `CodecSize`. Also in every case `Definition` lists.
     """
 
+    _envelope: ClassVar[Envelope] = ZarrV3Envelope(may_be_ignored=True)
     label: ClassVar[str] = "codec"
     """The name of the kind in error messages, `"codec"`."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (
@@ -719,6 +728,7 @@ class StorageTransformerDefinition(Definition[C], kind=True, format=3):
     It adds no fields to `Definition`.
     """
 
+    _envelope: ClassVar[Envelope] = ZarrV3Envelope(may_be_ignored=True)
     label: ClassVar[str] = "storage transformer"
     """The name of the kind in error messages, `"storage transformer"`."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (
@@ -728,6 +738,117 @@ class StorageTransformerDefinition(Definition[C], kind=True, format=3):
 
     `ZarrV3StorageTransformerDeclaration` annotates such a member of a configuration.
     """
+
+
+@dataclass(frozen=True, slots=True)
+class ExtraFieldEnvelope(Envelope):
+    """The envelope of a v3 extra field: the member alone, `{name: value}`.
+
+    The name is the member's name and the configuration is the member's value. The
+    declaration is located at the member, where the value is.
+    """
+
+    spec_members: frozenset[str]
+    """The names of the members the spec defines in the document."""
+
+    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+        # No registry names extra fields, so any key the spec does not
+        # define may name one.
+        if name in self.spec_members:
+            return ValidationProblem(
+                at, f"{name!r} is a member the spec defines, not an extra field", "invalid_value"
+            )
+        return None
+
+    def named_configuration(
+        self, value: object
+    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
+        # A member whose value is not an object has no configuration. Only
+        # a definition that claims the member reads it, and `refined`
+        # keeps it from being read then.
+        if not is_object(value) or len(value) != 1:
+            return None, None, ()
+        ((name, configuration),) = value.items()
+        if not isinstance(name, str):
+            return None, None, ()
+        if not is_object(configuration):
+            return name, None, ()
+        # Passed on as written, so the configuration's checker reports a key
+        # that is not a string, as for any declaration.
+        return name, cast("Mapping[str, object]", configuration), ()
+
+    def problems(self, value: object, loc: Loc = ()) -> Problems:
+        name = self.named_configuration(value)[0]
+        if name is None:
+            return (
+                ValidationProblem(
+                    (), "expected a member, as an object with one string key", "invalid_type"
+                ),
+            )
+        bad = self.name_problem(name, ())
+        return () if bad is None else (bad,)
+
+    def must_understand(self, json: JSONValue | UNSET) -> bool:
+        # The member's value says it.
+        configuration = self.named_configuration(json)[1]
+        return configuration is None or configuration.get("must_understand") is not False
+
+    def refined(
+        self, data: object, loc: Loc, *, claimed: bool
+    ) -> tuple[JSONValue | UNSET, Problems]:
+        # The member's value is at the member's location, `loc`: the
+        # checks that read it decide what it may hold. A claimed member's value must be an object, or no
+        # definition can read it.
+        name = self.named_configuration(data)[0]
+        if name is None or not is_object(data):
+            refined, found = refine_json(data, loc)
+            return (UNSET if len(found) != 0 else refined), ()
+        if claimed and not is_object(data[name]):
+            return UNSET, (ValidationProblem(loc, "expected an object", "invalid_type"),)
+        value, found = refine_json(data[name], loc)
+        return (UNSET if len(found) != 0 else {name: value}), ()
+
+    def input_value(self, data: object) -> object:
+        # `data` is the synthetic `{name: value}` member wrapper, while `loc`
+        # points to `value`. Unwrap so `with_input` locates nested problems in
+        # `value` rather than failing lookup or attaching the wrapper dict.
+        name = self.named_configuration(data)[0]
+        if name is None or not is_object(data):
+            return data
+        return data[name]
+
+    def not_json(self, data: object, loc: Loc) -> Problems:
+        # As `refined` refines it: the member's value, at the member's
+        # location.
+        name = self.named_configuration(data)[0]
+        if name is None or not is_object(data):
+            return refine_json(data, loc)[1]
+        return refine_json(data[name], loc)[1]
+
+    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+        # A member nothing claims is not interpreted, like attributes: it
+        # need only be JSON, which `refined` found it is unless `json` is
+        # `UNSET`. A value that is not a member at all has one problem,
+        # which the envelope check reports.
+        if json is not UNSET or self.named_configuration(data)[0] is None:
+            return ()
+        return self.not_json(data, loc)
+
+    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+        return {name: configuration}
+
+    def unclaimed_json(
+        self, json: JSONValue, name: str, configuration: Mapping[str, JSONValue]
+    ) -> JSONValue:
+        # A member no definition claims is written as it is, whatever its
+        # value; only a definition reads it as an object.
+        return json
+
+    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
+        return (*loc, *place)
+
+    def name_loc(self, loc: Loc) -> Loc:
+        return loc
 
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
@@ -786,117 +907,6 @@ class ExtraFieldDefinition(Definition[C]):
                 f"{self.configuration.__name__} does not"
             )
         return None
-
-    @classmethod
-    def _name_problem(cls, name: str, at: Loc) -> ValidationProblem | None:
-        # No registry names extra fields, so any key the spec does not
-        # define may name one.
-        if name in cls.spec_members:
-            return ValidationProblem(
-                at, f"{name!r} is a member the spec defines, not an extra field", "invalid_value"
-            )
-        return None
-
-    @classmethod
-    def _named_configuration(
-        cls, value: object
-    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
-        # A member whose value is not an object has no configuration. Only
-        # a definition that claims the member reads it, and `_refined`
-        # keeps it from being read then.
-        if not is_object(value) or len(value) != 1:
-            return None, None, ()
-        ((name, configuration),) = value.items()
-        if not isinstance(name, str):
-            return None, None, ()
-        if not is_object(configuration):
-            return name, None, ()
-        # Passed on as written, so the configuration's checker reports a key
-        # that is not a string, as for any declaration.
-        return name, cast("Mapping[str, object]", configuration), ()
-
-    @classmethod
-    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
-        name = cls._named_configuration(value)[0]
-        if name is None:
-            return (
-                ValidationProblem(
-                    (), "expected a member, as an object with one string key", "invalid_type"
-                ),
-            )
-        bad = cls._name_problem(name, ())
-        return () if bad is None else (bad,)
-
-    @classmethod
-    def _must_understand(cls, json: JSONValue | UNSET) -> bool:
-        # An extra field has no envelope: the member's value says it.
-        configuration = cls._named_configuration(json)[1]
-        return configuration is None or configuration.get("must_understand") is not False
-
-    @classmethod
-    def _refined(
-        cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | UNSET, Problems]:
-        # The member's value is at the member's location, `loc`: the
-        # checks that read it decide what it may hold. A claimed member's value must be an object, or no
-        # definition can read it.
-        name = cls._named_configuration(data)[0]
-        if name is None or not is_object(data):
-            refined, found = refine_json(data, loc)
-            return (UNSET if len(found) != 0 else refined), ()
-        if definition is not None and not is_object(data[name]):
-            return UNSET, (ValidationProblem(loc, "expected an object", "invalid_type"),)
-        value, found = refine_json(data[name], loc)
-        return (UNSET if len(found) != 0 else {name: value}), ()
-
-    @classmethod
-    def _input_value(cls, data: object) -> object:
-        # `data` is the synthetic `{name: value}` member wrapper, while `loc`
-        # points to `value`. Unwrap so `with_input` locates nested problems in
-        # `value` rather than failing lookup or attaching the wrapper dict.
-        name = cls._named_configuration(data)[0]
-        if name is None or not is_object(data):
-            return data
-        return data[name]
-
-    @classmethod
-    def _not_json(cls, data: object, loc: Loc) -> Problems:
-        # As `_refined` refines it: the member's value, at the member's
-        # location.
-        name = cls._named_configuration(data)[0]
-        if name is None or not is_object(data):
-            return refine_json(data, loc)[1]
-        return refine_json(data[name], loc)[1]
-
-    @classmethod
-    def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        # A member nothing claims is not interpreted, like attributes: it
-        # need only be JSON, which `_refined` found it is unless `json` is
-        # `UNSET`. A value that is not a member at all has one problem,
-        # which the envelope check reports.
-        if json is not UNSET or cls._named_configuration(data)[0] is None:
-            return ()
-        return cls._not_json(data, loc)
-
-    @classmethod
-    def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
-        return {name: configuration}
-
-    @classmethod
-    def _unclaimed_json(
-        cls, json: JSONValue, name: str, configuration: Mapping[str, JSONValue]
-    ) -> JSONValue:
-        # A member no definition claims is written as it is, whatever its
-        # value; only a definition reads it as an object.
-        return json
-
-    @classmethod
-    def _in_configuration(cls, loc: Loc, place: Loc) -> Loc:
-        return (*loc, *place)
-
-    @classmethod
-    def _name_loc(cls, loc: Loc) -> Loc:
-        return loc
 
 
 def _takes_the_waiver(configuration: type) -> bool:
@@ -991,6 +1001,7 @@ class ArrayExtraFieldDefinition(ExtraFieldDefinition[C], kind=True, format=3):
     They are the keys of `ZarrV3ArrayMetadataJSON`. No extra field has one of them as
     its name.
     """
+    _envelope: ClassVar[Envelope] = ExtraFieldEnvelope(spec_members)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
@@ -1011,6 +1022,7 @@ class GroupExtraFieldDefinition(ExtraFieldDefinition[C], kind=True, format=3):
     They are the keys of `ZarrV3GroupMetadataJSON`. No extra field has one of them as
     its name.
     """
+    _envelope: ClassVar[Envelope] = ExtraFieldEnvelope(spec_members)
 
 
 STATIC_SIZE_ALIASES: Final[frozenset[TypeAliasType]] = frozenset({ZarrV3StaticCodecDeclaration})

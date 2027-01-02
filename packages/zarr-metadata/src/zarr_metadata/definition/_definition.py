@@ -24,11 +24,12 @@ checks itself when it is built. Its type is its kind (`CodecDefinition`,
 it nowhere. Only a context built from it files it.
 """
 
-# The hooks of `Definition` (`_named_configuration`, `_envelope_problems` and
-# the rest) are private: a kind overrides them, and no user calls them. The
-# functions in this module that read a declaration call them, from outside the
-# class body, which pyright reports as private use. This module is where
-# reading is implemented, so it is allowed here, and nowhere else.
+# The envelope of a kind (`_envelope`), its format (`_format`) and the hooks of
+# `Definition` (`_alias_problems`, `_check_configuration`) are private: a kind
+# sets or overrides them, and no user reads them. The functions in this module
+# that read a declaration use them, from outside the class body, which pyright
+# reports as private use. This module is where reading is implemented, so it is
+# allowed here. Another module reads them through `envelope_of` and `format_of`.
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
@@ -58,8 +59,6 @@ from typing_extensions import TypeAliasType, TypeVar, is_typeddict
 from zarr_metadata._common import (
     EmptyConfiguration,
     JSONValue,
-    ZarrV3DeclarationJSON,
-    ZarrV3MandatoryDeclarationJSON,
     ZarrV3MandatoryNamedConfigJSON,
     ZarrV3NamedConfigJSON,
 )
@@ -72,7 +71,6 @@ from zarr_metadata._json import (
     is_tuple,
     json_text,
     refine_json,
-    said,
     shown,
     with_input,
     within,
@@ -82,14 +80,13 @@ from zarr_metadata._typed_json import (
     Loc,
     Parsed,
     Parser,
-    alias_value,
     is_alias,
     parser,
     problem,
     typeddict_keys,
     unread_in,
 )
-from zarr_metadata.definition._envelope import envelope_problems, name_problem
+from zarr_metadata.definition._envelope import Envelope, may_name, placed_in_document
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -450,10 +447,11 @@ class Definition(Generic[C]):
     Raises
     ------
     TypeError
-        If `name` is not a string, or is a name that no document of the format may use.
-        If an attribute declared as a function is not callable. If `configuration` is
-        not a TypedDict, does not declare what it allows for members it does not
-        declare, or has a part that no checker reads. The message names the part.
+        If `name` is not a string. If the class has a kind and `name` is a name that no
+        document of the kind's format may use. If an attribute declared as a function
+        is not callable. If `configuration` is not a TypedDict, does not declare what
+        it allows for members it does not declare, or has a part that no checker
+        reads. The message names the part.
     """
 
     _is_kind: ClassVar[bool] = False
@@ -468,6 +466,12 @@ class Definition(Generic[C]):
 
     It is declared with the kind and inherited by the kind's subclasses. `resolve`
     requires a context of this format.
+    """
+    _envelope: ClassVar[Envelope]
+    """How a document writes a declaration of this kind.
+
+    Each kind declares its own, and the kind's subclasses inherit it. `Definition`
+    itself has none. Read it with `envelope_of`, which refuses a class of no kind.
     """
     label: ClassVar[str] = "definition"
     """The name of the kind in messages, for example `"codec"`."""
@@ -510,55 +514,6 @@ class Definition(Generic[C]):
     not accept raises `ValueError` when the canonical form is computed.
     """
 
-    @classmethod
-    def _name_problem(cls, name: str, at: Loc) -> ValidationProblem | None:
-        """Return the problem with using `name` for a declaration of this kind.
-
-        Parameters
-        ----------
-        name : str
-            A name as a document writes it.
-        at : Loc
-            The location to report the problem at.
-
-        Returns
-        -------
-        ValidationProblem or None
-            The problem, or None when a document of the format may use `name`. For Zarr
-            v3, a name may be used when it is a valid extension name under the spec.
-        """
-        return name_problem(name, at)
-
-    @classmethod
-    def _well_named(cls, name: str) -> bool:
-        """Return whether a document of the format may use `name` for this kind.
-
-        `_name_problem` decides.
-        """
-        return cls._name_problem(name, ()) is None
-
-    @classmethod
-    def _filed_under(cls, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
-        """Interpret a name that a document uses.
-
-        By default a name is filed as itself and encodes nothing. A kind whose names
-        encode configuration overrides this. For example, the v3 data type `r16` is
-        filed under `r*` with `{"bits": 16}`.
-
-        Parameters
-        ----------
-        name : str
-            A name as a document writes it.
-
-        Returns
-        -------
-        tuple of (str or None, dict or None)
-            The name the definition is filed under, and the configuration encoded in the
-            name. `(name, None)` by default. `(None, None)` for a name that no document
-            uses and that exists only to file a definition.
-        """
-        return name, None
-
     def _carrying_name(self, configuration: Mapping[str, JSONValue]) -> str | None:
         """Return the name that encodes `configuration` for this definition.
 
@@ -566,229 +521,6 @@ class Definition(Generic[C]):
         gives `r16`. Returns None when this definition's names encode nothing.
         """
         return None
-
-    @classmethod
-    def _named_configuration(
-        cls, value: object
-    ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
-        """Split `value`, a declaration as a document of the format writes it.
-
-        Returns
-        -------
-        tuple
-            `(name, configuration, problems)`. See `named_configuration`.
-        """
-        return named_configuration(value)
-
-    @classmethod
-    def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
-        """Return every reason `value` is not a valid envelope for this kind.
-
-        The contents of the configuration are not checked.
-
-        Parameters
-        ----------
-        value : object
-            A declaration.
-        loc : Loc, optional
-            The location of the declaration. Nesting depth is counted from the root,
-            where `loc` places the declaration.
-
-        Returns
-        -------
-        Problems
-            The problems, located in the declaration.
-        """
-        return envelope_problems(value, loc, declaration=declaration_type(cls))
-
-    @classmethod
-    def _must_understand(cls, json: JSONValue | UNSET) -> bool:
-        """Return whether a reader must understand `json`, a declaration of this kind.
-
-        A kind without an envelope, such as an extra field, overrides this.
-
-        Parameters
-        ----------
-        json : JSONValue or UNSET
-            The declaration as written, or `UNSET` when it is not JSON.
-
-        Returns
-        -------
-        bool
-            False when this kind may say `"must_understand": false` and `json` has that
-            member.
-        """
-        return not (
-            _may_be_ignored(cls) and is_object(json) and json.get("must_understand") is False
-        )
-
-    @classmethod
-    def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
-        """Return a declaration with `name` and `configuration` as a document writes it.
-
-        The result is the shortest form every reader of the format accepts. For v3 this
-        is an object, without `configuration` when the configuration is empty.
-        """
-        if len(configuration) != 0:
-            return {"name": name, "configuration": configuration}
-        return {"name": name}
-
-    @classmethod
-    def _unclaimed_json(
-        cls, json: JSONValue, name: str, configuration: Mapping[str, JSONValue]
-    ) -> JSONValue:
-        """Return an unclaimed declaration of this kind as a document writes it.
-
-        Parameters
-        ----------
-        json : JSONValue
-            The declaration as written.
-        name : str
-            The name of the declaration.
-        configuration : Mapping of str to JSONValue
-            The configuration as written.
-
-        Returns
-        -------
-        JSONValue
-            By default, `_envelope_json(name, configuration)`.
-        """
-        return cls._envelope_json(name, configuration)
-
-    @classmethod
-    def _refined(
-        cls, data: object, loc: Loc, definition: Definition[Any] | None
-    ) -> tuple[JSONValue | UNSET, Problems]:
-        """Refine `data`, a declaration of this kind, to JSON.
-
-        By default nothing keeps a declaration from being read. What it may hold is
-        decided by the checks that read it, each by its annotation. These are its
-        envelope's check, then its definition's configuration, or `_unread` when nothing
-        claims it. Each runs on the declaration as written when it is not JSON, so every
-        problem is reported.
-
-        Parameters
-        ----------
-        data : object
-            The declaration as written.
-        loc : Loc
-            The location of the declaration.
-        definition : Definition or None
-            The definition that claims the declaration, if any.
-
-        Returns
-        -------
-        tuple of (JSONValue or UNSET, Problems)
-            The JSON that a resolved declaration holds, or `UNSET` when `data` is not
-            JSON. Then every problem that keeps a definition from reading the
-            declaration at all, which is none by default.
-        """
-        refined, found = refine_json(data, loc)
-        return (UNSET if len(found) != 0 else refined), ()
-
-    @classmethod
-    def _input_value(cls, data: object) -> object:
-        """Return the value that `loc` points to in `data`, for `with_input`.
-
-        For most kinds, `data` is the declaration at `loc`. `ExtraFieldDefinition` wraps
-        a document member as `{name: value}` while `loc` points to the member's value.
-        """
-        return data
-
-    @classmethod
-    def _not_json(cls, data: object, loc: Loc) -> Problems:
-        """Return every reason `data`, a declaration at `loc`, is not JSON."""
-        return refine_json(data, loc)[1]
-
-    @classmethod
-    def _unread(cls, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        """Return the problems of a declaration that no definition reads.
-
-        The envelope's problems are not included. The configuration must be JSON. A
-        declaration is also unread when it has no name a definition could claim. Its
-        configuration is still checked.
-
-        Parameters
-        ----------
-        data : object
-            The declaration as written.
-        json : JSONValue or UNSET
-            The declaration as `_refined` refined it.
-        loc : Loc
-            The location of the declaration.
-
-        Returns
-        -------
-        Problems
-            Each reason the configuration is not JSON.
-        """
-        if json is not UNSET:
-            # The whole declaration is JSON, so its configuration is.
-            return ()
-        name, given, _ = cls._named_configuration(data)
-        if name is None and is_object(data) and isinstance(data.get("configuration"), Mapping):
-            # Without a name, the envelope is not split. Its configuration
-            # is still where this envelope says a configuration is. A kind
-            # with another envelope (an extension field, a v2 dtype or
-            # codec) does not get here: it overrides this check, or refuses
-            # a declaration that is not JSON before any check of it runs.
-            given = cast("Mapping[str, object]", data["configuration"])
-        if given is None:
-            return ()
-        return _in_document(cls, loc, True, refine_json(given, cls._in_configuration(loc, ()))[1])
-
-    @classmethod
-    def _undeclared_parts(cls, family: str, name: str, keys: Sequence[str]) -> str:
-        """Return the message for a name that encodes undeclared members.
-
-        This is for a kind whose names encode configuration.
-
-        Parameters
-        ----------
-        family : str
-            The name the definition is filed under.
-        name : str
-            The name as written.
-        keys : Sequence of str
-            The members that `name` encodes and the definition does not declare.
-
-        Returns
-        -------
-        str
-            The message. By default it names the members.
-        """
-        return (
-            f"expected a name that {family!r} reads, got {shown(name)}, which encodes "
-            f"{said(keys)} that it does not declare"
-        )
-
-    @classmethod
-    def _in_configuration(cls, loc: Loc, place: Loc) -> Loc:
-        """Return the location in the document of a location in a configuration.
-
-        Parameters
-        ----------
-        loc : Loc
-            The location of the declaration.
-        place : Loc
-            A location in the declaration's configuration. `()` is the configuration
-            itself.
-
-        Returns
-        -------
-        Loc
-            Under `configuration` for v3. Under the declaration itself for a format that
-            writes the parameters next to the name.
-        """
-        return (*loc, "configuration", *place)
-
-    @classmethod
-    def _name_loc(cls, loc: Loc) -> Loc:
-        """Return the location of the name of an object declaration at `loc`.
-
-        For v3 this is under `name`.
-        """
-        return (*loc, "name")
 
     @classmethod
     def _alias_problems(
@@ -808,8 +540,8 @@ class Definition(Generic[C]):
     ) -> None:
         """Register a subclass, and mark it as a kind when `kind` is true.
 
-        The mark applies to the class and not to its subclasses. The
-        `declaration_aliases` in the class's own namespace are registered for the class.
+        Only a kind can register declaration aliases. Its subclasses use the same
+        envelope and aliases.
 
         Parameters
         ----------
@@ -825,7 +557,8 @@ class Definition(Generic[C]):
         ------
         TypeError
             If a kind is declared without a format of 2 or 3, or a format is given for a
-            class that is not a kind.
+            class that is not a kind. If a kind does not declare its own envelope or
+            a class that is not a kind declares aliases.
         """
         # Use the explicit form, not bare `super()`. A dataclass with slots
         # is rebuilt, and the cell that bare `super()` reads refers to the
@@ -844,17 +577,28 @@ class Definition(Generic[C]):
                 raise TypeError(msg)
             cls._is_kind = True
             cls._format = format
+            if not isinstance(vars(cls).get("_envelope"), Envelope):
+                # An inherited envelope does not count: it may be of another format.
+                msg = (
+                    f"{cls.__name__}: a kind declares its own envelope, which says how a "
+                    "document writes its declarations"
+                )
+                raise TypeError(msg)
         elif format is not None:
             msg = f"{cls.__name__}: only a kind declares a format; a definition of a kind has its kind's"
             raise TypeError(msg)
-        for alias in cls.__dict__.get("declaration_aliases", ()):
+        aliases = vars(cls).get("declaration_aliases", ())
+        if aliases and not _declares_kind(cls):
+            msg = f"{cls.__name__}: only a kind can register declaration aliases"
+            raise TypeError(msg)
+        for alias in aliases:
             _DECLARATION_KINDS[alias] = cls
 
     def __post_init__(self) -> None:
-        refusal = _malformed(self) or self._refusal()
+        kind = kind_of(self)
+        refusal = _malformed(self, kind) or self._refusal()
         if refusal is not None:
             raise TypeError(refusal)
-        kind = kind_of(self)
         try:
             _vet(self.configuration, None if kind is None else format_of(kind))
         except TypeError as error:
@@ -929,10 +673,11 @@ class Definition(Generic[C]):
         )
 
 
-def _malformed(definition: Definition[Any]) -> str | None:
-    """Return what makes a definition unusable, or None if it is usable.
+def _malformed(definition: Definition[Any], kind: type[Definition[Any]] | None) -> str | None:
+    """Return what makes a definition of `kind` unusable, or None if it is usable.
 
-    This runs before the configuration is examined.
+    This runs before the configuration is examined. A definition of no kind is in no
+    document, so no format says what its name may be.
     """
     name = cast("object", definition.name)
     if not isinstance(name, str):
@@ -941,9 +686,11 @@ def _malformed(definition: Definition[Any]) -> str | None:
         value = getattr(definition, attribute)
         if not callable(value):
             return f"{name!r}: {attribute} is a function, got {value!r}"
-    kind = type(definition)
-    filed, _ = kind._filed_under(name)
-    bad = None if filed is None else kind._name_problem(name, ())
+    if kind is None:
+        return None
+    envelope = kind._envelope
+    filed, _ = envelope.filed_under(name)
+    bad = None if filed is None else envelope.name_problem(name, ())
     if bad is not None:
         return (
             f"{name!r}: {bad.message}, so no document names it, and nothing would ever read "
@@ -989,7 +736,7 @@ def filed_under(
         name. The configuration is None when the name encodes nothing. `r*` itself gives
         `(None, None)`, because no document uses it.
     """
-    return kind._filed_under(name)
+    return envelope_of(kind).filed_under(name)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
@@ -1119,6 +866,11 @@ def format_of(kind: type[Definition[Any]]) -> Literal[2, 3]:
     return found
 
 
+def envelope_of(kind: type[Definition[Any]]) -> Envelope:
+    """Return the envelope for a declaration kind, with or without type arguments."""
+    return as_kind(kind)._envelope
+
+
 def _declares_kind(cls: type[object]) -> TypeGuard[type[Definition[Any]]]:
     """Return whether `cls` itself was declared with `kind=True`.
 
@@ -1244,7 +996,7 @@ class _NestedDeclaration:
     loc: Loc
     kind: type[Definition[Any]]
     json: JSONValue | UNSET
-    """The declaration as JSON, as its kind's `_refined` refines it.
+    """The declaration as JSON, as the envelope of its kind refines it.
 
     `UNSET` when it is not JSON.
     """
@@ -1255,14 +1007,14 @@ class _NestedDeclaration:
     problems: Problems
     """Every problem that keeps a definition from reading the declaration at all.
 
-    The kind's `_refined` finds them. They are located in the input.
+    The envelope of the kind finds them. They are located in the input.
     """
 
 
 class _DeclarationParser:
     """The parser of a member that holds a declaration.
 
-    It refines the declaration where it sits with its kind's `_refined`, and passes it
+    It refines the declaration where it sits with the envelope of its kind, and passes it
     on as a `_NestedDeclaration`. It never reports a problem of the member's type.
     Whoever reads the declaration (`check` without a context, `resolve` with one) checks
     it and reports what it finds.
@@ -1280,7 +1032,7 @@ class _DeclarationParser:
         self.alias = alias
 
     def __call__(self, value: object, loc: Loc) -> Parsed:
-        refined, found = self.kind._refined(value, loc, None)
+        refined, found = self.kind._envelope.refined(value, loc, claimed=False)
         return _NestedDeclaration(loc, self.kind, refined, self.alias, value, found), ()
 
 
@@ -1666,7 +1418,7 @@ def ruled(
 def _located(prefix: Loc, problems: Iterable[ValidationProblem]) -> Problems:
     """Return `problems`, each located under `prefix`.
 
-    The input may be lazy, because a kind's `_envelope_problems` may return an iterator.
+    The input may be lazy, because an envelope's `problems` may return an iterator.
     """
     found = tuple(problems)
     if len(found) == 0:
@@ -1682,7 +1434,7 @@ def _as_read(declaration: _NestedDeclaration) -> object:
     return declaration.written if declaration.json is UNSET else declaration.json
 
 
-def _envelope(declaration: _NestedDeclaration) -> Problems:
+def _envelope_problems(declaration: _NestedDeclaration) -> Problems:
     """Return the problems with a nested declaration's envelope.
 
     They are located at the declaration. For a declaration that its kind does not read
@@ -1690,25 +1442,27 @@ def _envelope(declaration: _NestedDeclaration) -> Problems:
     """
     if len(declaration.problems) != 0:
         return declaration.problems
-    found = declaration.kind._envelope_problems(_as_read(declaration), declaration.loc)
+    found = declaration.kind._envelope.problems(_as_read(declaration), declaration.loc)
     return _located(declaration.loc, found)
 
 
 def _unread_problems(declaration: _NestedDeclaration) -> Problems:
     """Return every problem with a nested declaration that no context reads.
 
-    These are its envelope's problems, and its configuration's problems as its kind's
-    `_unread` finds them.
+    These are its envelope's problems, and its configuration's problems as its
+    envelope's `unread` finds them.
     """
     if len(declaration.problems) != 0:
         return declaration.problems
-    unread = declaration.kind._unread(_as_read(declaration), declaration.json, declaration.loc)
+    unread = declaration.kind._envelope.unread(
+        _as_read(declaration), declaration.json, declaration.loc
+    )
     return _explained(
         declaration.kind,
         declaration.written,
         declaration.json,
         declaration.loc,
-        (*_envelope(declaration), *unread),
+        (*_envelope_problems(declaration), *unread),
     )
 
 
@@ -1737,7 +1491,7 @@ def _configuration_checked(
     member is reported as `unknown_key` and left out, and the value is still returned.
     The check refines `value` as it goes, so a part that is not JSON is reported where
     it sits, beside every other problem. No context reads a nested declaration here, so
-    its configuration is checked as an unread one (`_unread`).
+    its configuration is checked as an unread one (its envelope's `unread`).
 
     Returns
     -------
@@ -1985,46 +1739,6 @@ def read_member(
     return tuple(read), tuple(problems)
 
 
-def named_configuration(
-    value: object,
-) -> tuple[str | None, Mapping[str, object] | None, Problems]:
-    """Split a declaration into its name and configuration.
-
-    A declaration is a bare name, or an object that contains a name.
-
-    Parameters
-    ----------
-    value : object
-        A declaration as a Zarr v3 document writes it.
-
-    Returns
-    -------
-    tuple of (str or None, Mapping or None, Problems)
-        `(name, configuration, problems)`. The name is None when `value` is not a
-        declaration at all. The configuration is None when the bare name was written or
-        `configuration` was left out. The only problem reported is a configuration that
-        is present but not an object, at `("configuration",)`.
-    """
-    if isinstance(value, str):
-        return value, None, ()
-    if not is_object(value):
-        return None, None, ()
-    entry = value
-    name = entry.get("name")
-    if not isinstance(name, str):
-        return None, None, ()
-    if "configuration" not in entry:
-        return name, None, ()
-    configuration = entry["configuration"]
-    if not isinstance(configuration, Mapping):
-        return (
-            name,
-            None,
-            problem(("configuration",), f"expected an object, got {shown(configuration)}"),
-        )
-    return name, cast("Mapping[str, object]", configuration), ()
-
-
 def _nothing_nested() -> Nested:
     """Return an empty mapping of nested declarations."""
     return {}
@@ -2102,7 +1816,7 @@ class AcceptedDeclaration(Generic[D]):
         `"must_understand": false`. The member does not change how the definition
         reads the declaration.
         """
-        return self.read_as._must_understand(self.json)
+        return self.read_as._envelope.must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -2213,7 +1927,7 @@ class UnclaimedDeclaration:
         `"must_understand": false`. A reader that does not understand the declaration
         may ignore it, and a model's `unclaimed_declarations` leaves it out.
         """
-        return self.read_as._must_understand(self.json)
+        return self.read_as._envelope.must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -2228,13 +1942,13 @@ class UnclaimedDeclaration:
         # `read_as`, as `resolve` does.
         object.__setattr__(self, "read_as", as_kind(self.read_as))
         name = cast("object", self.name)
-        if not isinstance(name, str) or not self.read_as._well_named(name):
+        if not isinstance(name, str) or not may_name(self.read_as._envelope, name):
             msg = (
                 "a declaration nothing in the context claims is named as a document names a "
                 f"{self.read_as.label}, got {name!r}"
             )
             raise TypeError(msg)
-        _, written, _ = self.read_as._named_configuration(self.json)
+        _, written, _ = self.read_as._envelope.named_configuration(self.json)
         configuration: Mapping[str, object] = {} if written is None else written
         object.__setattr__(self, "json", frozen(self.json))
         object.__setattr__(
@@ -2321,7 +2035,7 @@ class RefusedDeclaration(Generic[D]):
         `"must_understand": false`. True when the declaration is not JSON and `json` is
         `UNSET`.
         """
-        return self.read_as._must_understand(self.json)
+        return self.read_as._envelope.must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -2544,33 +2258,14 @@ def written_json(declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration) -
     """
     kind = declaration.read_as
     if isinstance(declaration, UnclaimedDeclaration):
-        written = kind._unclaimed_json(
+        written = kind._envelope.unclaimed_json(
             declaration.json, declaration.name, declaration.configuration
         )
-    elif kind._filed_under(declaration.name)[1] is not None:
-        written = kind._envelope_json(declaration.name, {})
+    elif kind._envelope.filed_under(declaration.name)[1] is not None:
+        written = kind._envelope.declaration_json(declaration.name, {})
     else:
-        written = kind._envelope_json(declaration.name, declaration.configuration)
+        written = kind._envelope.declaration_json(declaration.name, declaration.configuration)
     return _with_must_understand(written, declaration)
-
-
-@functools.cache
-def declaration_type(kind: type[Definition[Any]]) -> object:
-    """Return the JSON type of a declaration of `kind`.
-
-    Every alias of a kind names this type. For a kind with no alias the type is
-    `ZarrV3MandatoryDeclarationJSON`. An extra field has no envelope. Its kind overrides
-    `_envelope_problems` and does not use this type.
-    """
-    aliases = kind.declaration_aliases
-    if len(aliases) == 0:
-        return ZarrV3MandatoryDeclarationJSON
-    return alias_value(aliases[0])
-
-
-def _may_be_ignored(kind: type[Definition[Any]]) -> bool:
-    """Return whether a declaration of `kind` may say `"must_understand": false`."""
-    return declaration_type(kind) == ZarrV3DeclarationJSON
 
 
 def _with_must_understand(
@@ -2583,12 +2278,9 @@ def _with_must_understand(
     spelling keeps it. A `must_understand` of `true` is left out, because an absent
     member means `true`.
     """
-    if not _may_be_ignored(declaration.read_as) or declaration.must_understand:
+    if declaration.must_understand:
         return written
-    envelope: Mapping[str, JSONValue] = (
-        written if isinstance(written, Mapping) else {"name": written}
-    )
-    return {**envelope, "must_understand": False}
+    return declaration.read_as._envelope.waived(written)
 
 
 def declaration_locations(definition: Definition[Any], configuration: JSONValue) -> tuple[Loc, ...]:
@@ -2712,7 +2404,7 @@ def declarations_of(
     """
     yield loc, resolved
     for place, inner in resolved.nested.items():
-        yield from declarations_of(inner, resolved.read_as._in_configuration(loc, place))
+        yield from declarations_of(inner, resolved.read_as._envelope.in_configuration(loc, place))
 
 
 def with_problems(
@@ -3063,11 +2755,13 @@ def resolve(
         raise TypeError(msg)
     asked = as_kind(kind)
     _check_format(asked, context)
-    name = asked._named_configuration(data)[0]
+    name = asked._envelope.named_configuration(data)[0]
     definition = (
-        None if name is None or not asked._well_named(name) else context.claimant(asked, name)
+        None
+        if name is None or not may_name(asked._envelope, name)
+        else context.claimant(asked, name)
     )
-    refined, problems = asked._refined(data, loc, definition)
+    refined, problems = asked._envelope.refined(data, loc, claimed=definition is not None)
     return resolve_refined(data, refined, problems, kind, context, loc)
 
 
@@ -3154,10 +2848,10 @@ def resolve_refined(
     data : object
         The declaration as written.
     refined : JSONValue or UNSET
-        The declaration as the kind's `_refined` refines it. `UNSET` when it is not
+        The declaration as the kind's envelope refines it. `UNSET` when it is not
         JSON.
     problems : Problems
-        The problems that the kind's `_refined` returns. Each keeps a definition from
+        The problems that the kind's envelope returns with it. Each keeps a definition from
         reading the declaration at all.
     kind : type of Definition
         One of the kinds of a format, with or without type arguments.
@@ -3183,17 +2877,21 @@ def resolve_refined(
         # name still determines which definition claims it. A name that is
         # not a valid extension name under the spec is a problem here, as on
         # the other path, and no definition is looked up for it.
-        name = asked._named_configuration(data)[0]
-        bad = None if name is None else asked._name_problem(name, asked._name_loc(loc))
+        name = asked._envelope.named_configuration(data)[0]
+        bad = (
+            None
+            if name is None
+            else asked._envelope.name_problem(name, asked._envelope.name_loc(loc))
+        )
         claimant = None if name is None or bad is not None else context.claimant(asked, name)
         refused = RefusedDeclaration(json=UNSET, name=name, read_as=asked, definition=claimant)
         found = problems if bad is None else (bad, *problems)
         return cast("ResolvedDeclaration[D]", refused), with_input(
-            found, asked._input_value(data), loc
+            found, asked._envelope.input_value(data), loc
         )
     resolved, found = _resolve_declaration(data, refined, asked, context, loc)
     return cast("ResolvedDeclaration[D]", resolved), with_input(
-        found, asked._input_value(data), loc
+        found, asked._envelope.input_value(data), loc
     )
 
 
@@ -3210,9 +2908,9 @@ def _resolve_declaration(
     that declaration.
     """
     read = data if json is UNSET else json
-    envelope = _located(loc, kind._envelope_problems(read, loc))
+    in_envelope = _located(loc, kind._envelope.problems(read, loc))
     resolved, found = _read(read, json, kind, context, loc)
-    return resolved, _explained(kind, data, json, loc, (*envelope, *found))
+    return resolved, _explained(kind, data, json, loc, (*in_envelope, *found))
 
 
 def _explained(
@@ -3227,7 +2925,7 @@ def _explained(
     """
     if json is not UNSET or not _usable(problems):
         return problems
-    return (*problems, *kind._not_json(data, loc))
+    return (*problems, *kind._envelope.not_json(data, loc))
 
 
 def _read(
@@ -3239,13 +2937,13 @@ def _read(
     it is not JSON. In that case the declaration is read as written and refused, with
     the problems its checks find.
     """
-    name, given, malformed = kind._named_configuration(data)
-    if name is None or not kind._well_named(name):
+    name, given, malformed = kind._envelope.named_configuration(data)
+    if name is None or not may_name(kind._envelope, name):
         # The envelope check that every reader runs first reports the name.
         # No definition is looked up for it, so the configuration is
         # checked as an unread one: a problem with the name does not hide
         # a configuration that is not JSON.
-        unread = kind._unread(data, json, loc)
+        unread = kind._envelope.unread(data, json, loc)
         return RefusedDeclaration(json=json, name=name, read_as=kind), unread
     definition = context.claimant(kind, name)
     if len(malformed) != 0:
@@ -3254,14 +2952,14 @@ def _read(
         # declaration.
         return RefusedDeclaration(json=json, name=name, read_as=kind, definition=definition), ()
     if definition is None:
-        unread = kind._unread(data, json, loc)
+        unread = kind._envelope.unread(data, json, loc)
         if json is UNSET or len(unread) != 0:
             return RefusedDeclaration(json=json, name=name, read_as=kind), unread
         return UnclaimedDeclaration(json=json, name=name, read_as=kind), ()
-    _, carried = kind._filed_under(name)
+    _, carried = kind._envelope.filed_under(name)
     if carried is not None:
         return _read_carried(json, name, kind, definition, given, carried, loc)
-    at = kind._in_configuration(loc, ())
+    at = kind._envelope.in_configuration(loc, ())
     if given is None and definition.requires_configuration:
         missing = problem(at, f"{name!r} requires a configuration", "missing_key")
         return RefusedDeclaration(
@@ -3278,7 +2976,7 @@ def _read(
     inside: list[ValidationProblem] = []
     for declaration in nested:
         place = declaration.loc[len(at) :]
-        placed = _moved(declaration, kind._in_configuration(loc, place))
+        placed = _moved(declaration, kind._envelope.in_configuration(loc, place))
         if len(placed.problems) != 0:
             # Its kind does not read it at all, so it is refused as a
             # document's declarations are.
@@ -3286,12 +2984,12 @@ def _read(
                 placed.written, UNSET, placed.problems, placed.kind, context, placed.loc
             )
         else:
-            envelope = _envelope(placed)
+            in_envelope = _envelope_problems(placed)
             inner, found_inside = _read(
                 _as_read(placed), placed.json, placed.kind, context, placed.loc
             )
             found_inside = _explained(
-                placed.kind, placed.written, placed.json, placed.loc, (*envelope, *found_inside)
+                placed.kind, placed.written, placed.json, placed.loc, (*in_envelope, *found_inside)
             )
         within[place] = inner
         written[declaration.loc] = _held(inner)
@@ -3317,7 +3015,7 @@ def _read(
         own.extend(
             ruled(definition, lambda: definition.rules(read_only(configuration), within), at)
         )
-    placed = _in_document(kind, loc, given is not None, own)
+    placed = placed_in_document(kind._envelope, loc, own, written=given is not None)
     if configuration is None or json is UNSET or not _usable(placed):
         refused = RefusedDeclaration(
             json=json, name=name, read_as=kind, definition=definition, nested=within
@@ -3350,38 +3048,9 @@ def in_document(
         The problems, each located where the document writes its place. `resolve` places
         the problems of a definition's rules the same way.
     """
-    written = declaration.read_as._named_configuration(declaration.json)[1] is not None
-    return _in_document(declaration.read_as, loc, written, problems)
-
-
-def _in_document(
-    kind: type[Definition[Any]], loc: Loc, written: bool, problems: Sequence[ValidationProblem]
-) -> Problems:
-    """Locate problems in a configuration where the document writes them.
-
-    `problems` were found in the configuration of a declaration of `kind` at `loc`, and
-    are located under the configuration's location. Each is moved to the place that
-    `kind._in_configuration` gives.
-
-    `written` says whether the document writes a configuration. It matters for a kind
-    whose configuration has a location of its own. A declaration of such a kind that
-    writes none (a v3 codec written as its name alone, or with no `configuration`) has
-    an empty configuration that the document does not hold. A member found missing from
-    it is then reported as the configuration itself, missing. A declaration that
-    requires a configuration gets the same report. A problem with the configuration as
-    a whole is located at the declaration.
-    """
-    at = kind._in_configuration(loc, ())
-    absent = not written and at != loc
-    placed: list[ValidationProblem] = []
-    for found in problems:
-        place = found.loc[len(at) :]
-        if not absent:
-            there = kind._in_configuration(loc, place)
-        else:
-            there = loc if len(place) == 0 else at
-        placed.append(dataclasses.replace(found, loc=there))
-    return tuple(placed)
+    envelope = declaration.read_as._envelope
+    written = envelope.named_configuration(declaration.json)[1] is not None
+    return placed_in_document(envelope, loc, problems, written=written)
 
 
 def _named(declaration: _NestedDeclaration) -> bool:
@@ -3393,7 +3062,7 @@ def _named(declaration: _NestedDeclaration) -> bool:
     """
     if declaration.json is UNSET:
         return False
-    name, _, malformed = declaration.kind._named_configuration(declaration.json)
+    name, _, malformed = declaration.kind._envelope.named_configuration(declaration.json)
     return name is not None and len(malformed) == 0
 
 
@@ -3438,7 +3107,7 @@ def _read_carried(
     a positive multiple of 8) is a problem of the declaration. A configuration written
     next to the name must be empty, and each member in it is an undeclared member.
     """
-    _, beside, _ = _given(EmptyConfiguration, given, kind._in_configuration(loc, ()))
+    _, beside, _ = _given(EmptyConfiguration, given, kind._envelope.in_configuration(loc, ()))
     # A name is a single token, so a part the definition does not declare is
     # a wrong value of the name, not an unknown key a reader may leave out.
     # The parts it does not declare are reported in one problem, by how the
@@ -3471,7 +3140,7 @@ def _read_carried(
         ),
     )
     if len(undeclared) != 0:
-        message = kind._undeclared_parts(definition.name, name, undeclared)
+        message = kind._envelope.undeclared_parts(definition.name, name, undeclared)
         problems = (*problems, ValidationProblem(loc, message, "invalid_value"))
     # Any problem with the encoded configuration refuses the declaration.
     if (
@@ -3705,7 +3374,9 @@ def canonical_declaration(
     carrying = definition._carrying_name(simplified)
     if carrying is not None:
         return carrying
-    return _with_must_understand(resolved.read_as._envelope_json(name, simplified), resolved)
+    return _with_must_understand(
+        resolved.read_as._envelope.declaration_json(name, simplified), resolved
+    )
 
 
 def _item_text(configuration: JSONValue, loc: Loc) -> str | None:
@@ -3837,10 +3508,10 @@ __all__ = [
     "declaration_key",
     "declaration_kind",
     "declaration_locations",
-    "declaration_type",
     "declarations_of",
     "declaring_members",
     "document_json",
+    "envelope_of",
     "filed_under",
     "fill_value_as_written",
     "fill_value_problems",
@@ -3850,7 +3521,6 @@ __all__ = [
     "is_declaration",
     "item_at",
     "kind_of",
-    "named_configuration",
     "named_fill_value",
     "no_fill_value_named",
     "no_rules",
