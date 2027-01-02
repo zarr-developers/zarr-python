@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from tests.conftest import skip_object_dtype
+from zarr import create_array
 from zarr.core.dtype import (
     AnyDType,
     DataTypeRegistry,
@@ -314,6 +315,28 @@ class _Byte(UInt8):
 
     _zarr_v3_name = "test.byte"  # type: ignore[assignment]
     _zarr_v2_names = ("<u1",)  # type: ignore[assignment]
+
+
+def test_ambiguous_object_dtype_guide() -> None:
+    with pytest.raises(ValueError, match="Zarr data type resolution from object failed") as exc:
+        create_array({}, shape=(1,), dtype=np.dtype("O"))
+
+    assert str(exc.value).endswith(
+        "https://zarr.readthedocs.io/en/stable/user-guide/data_types/#ambiguous-object-dtype"
+    )
+
+
+def test_multiple_matching_wrappers_guide(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(data_type_registry.contents, _Byte._zarr_v3_name, _Byte)
+    with pytest.raises(ValueError, match="Multiple data type wrappers") as exc:
+        create_array({}, shape=(1,), dtype=np.dtype("uint8"))
+
+    assert str(exc.value).endswith(
+        "https://zarr.readthedocs.io/en/stable/user-guide/data_types/#multiple-matching-wrappers"
+    )
+    array = create_array({}, shape=(1,), dtype=UInt8(), zarr_format=3)
+    array[0] = 42
+    assert array[0] == 42
 
 
 def _registry_with(*classes: type[ZDType[Any, Any]]) -> DataTypeRegistry:
