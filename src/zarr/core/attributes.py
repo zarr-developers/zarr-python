@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import MutableMapping
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, MutableMapping
+from typing import TYPE_CHECKING, cast
 
 from zarr.core.common import JSON
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from zarr.core.group import Group
-    from zarr.types import AnyArray
+    from zarr.core.group import AsyncGroup, Group
+    from zarr.types import AnyArray, AnyAsyncArray
 
 
 class Attributes(MutableMapping[str, JSON]):
@@ -18,7 +18,7 @@ class Attributes(MutableMapping[str, JSON]):
         self._obj = obj
 
     def __getitem__(self, key: str) -> JSON:
-        return self._obj.metadata.attributes[key]
+        return cast("JSON", self._obj.metadata.attributes[key])
 
     def __setitem__(self, key: str, value: JSON) -> None:
         new_attrs = dict(self._obj.metadata.attributes)
@@ -55,3 +55,44 @@ class Attributes(MutableMapping[str, JSON]):
 
     def asdict(self) -> dict[str, JSON]:
         return dict(self._obj.metadata.attributes)
+
+
+class AsyncAttributes(Mapping[str, JSON]):
+    """Asynchronous attributes interface for ``AsyncArray`` and ``AsyncGroup``."""
+
+    def __init__(self, obj: AnyAsyncArray | AsyncGroup) -> None:
+        self._obj = obj
+
+    def __getitem__(self, key: str) -> JSON:
+        return cast("JSON", self._obj.metadata.attributes[key])
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._obj.metadata.attributes)
+
+    def __len__(self) -> int:
+        return len(self._obj.metadata.attributes)
+
+    def asdict(self) -> dict[str, JSON]:
+        """Return a shallow copy of the attributes as a plain dictionary."""
+        return dict(self._obj.metadata.attributes)
+
+    async def getitem(self, key: str) -> JSON:
+        """Asynchronously get an attribute value by key."""
+        return self[key]
+
+    async def setitem(self, key: str, value: JSON) -> None:
+        """Asynchronously set an attribute key to ``value``."""
+        new_attrs = dict(self._obj.metadata.attributes)
+        new_attrs[key] = value
+        self._obj = await self._obj.update_attributes(new_attrs)
+
+    async def delitem(self, key: str) -> None:
+        """Asynchronously delete an attribute by key."""
+        new_attrs = dict(self._obj.metadata.attributes)
+        del new_attrs[key]
+        await self.put(new_attrs)
+
+    async def put(self, d: dict[str, JSON]) -> None:
+        """Overwrite all attributes with ``d``."""
+        self._obj.metadata.attributes.clear()
+        self._obj = await self._obj.update_attributes(d)

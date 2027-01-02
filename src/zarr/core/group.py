@@ -29,7 +29,7 @@ from zarr.core.array import (
     create_array,
 )
 from zarr.core.array_spec import parse_array_config
-from zarr.core.attributes import Attributes
+from zarr.core.attributes import AsyncAttributes, Attributes
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.common import (
     JSON,
@@ -981,8 +981,9 @@ class AsyncGroup:
         return self.name.split("/")[-1]
 
     @property
-    def attrs(self) -> dict[str, Any]:
-        return self.metadata.attributes
+    def attrs(self) -> AsyncAttributes:
+        """Attributes of this AsyncGroup."""
+        return AsyncAttributes(self)
 
     @property
     def info(self) -> Any:
