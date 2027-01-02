@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import io
 import os
@@ -484,3 +485,210 @@ def test_atomic_write_onto_directory(
         f.write(b"abc")
     assert path.is_dir()
     assert list(tmp_path.iterdir()) == [path]  # no temp files
+
+
+def test_atomic_write_uses_custom_temp_dir(tmp_path: pathlib.Path) -> None:
+    """Temporary `.partial` files are staged inside `temp_dir`, not beside `path`."""
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    staging_dir = tmp_path / "staging" / "nested"
+    path = store_dir / "chunk"
+
+    with _atomic_write(path, "wb", temp_dir=staging_dir) as f:
+        f.write(b"payload")
+        staged_files = list(staging_dir.iterdir())
+        assert len(staged_files) == 1
+        assert staged_files[0].name.startswith("chunk.")
+        assert staged_files[0].name.endswith(".partial")
+        assert list(store_dir.iterdir()) == []
+
+    assert path.read_bytes() == b"payload"
+    assert list(staging_dir.iterdir()) == []
+    assert list(store_dir.iterdir()) == [path]
+
+
+def test_atomic_write_invalid_temp_dir_raises(tmp_path: pathlib.Path) -> None:
+    """Non-str/Path `temp_dir` values are rejected before creating staging files."""
+    with pytest.raises(TypeError, match="'temp_dir' must be a string, Path instance, or None"):
+        with _atomic_write(tmp_path / "chunk", "wb", temp_dir=123):  # type: ignore[arg-type]
+            pass  # pragma: no cover
+
+
+def test_atomic_write_defaults_to_system_temp_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When `temp_dir` is `None`, staging uses `tempfile.gettempdir()`."""
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    sys_tmp = tmp_path / "sys_tmp"
+    sys_tmp.mkdir()
+    monkeypatch.setattr("zarr.storage._local.tempfile.gettempdir", lambda: str(sys_tmp))
+
+    path = store_dir / "c0"
+    with _atomic_write(path, "wb") as f:
+        f.write(b"data")
+        assert len(list(sys_tmp.glob("*.partial"))) == 1
+        assert list(store_dir.iterdir()) == []
+
+    assert path.read_bytes() == b"data"
+    assert list(sys_tmp.iterdir()) == []
+
+
+@pytest.mark.parametrize("exclusive", [True, False])
+@pytest.mark.parametrize("error_kind", ["exdev", "winerror"])
+def test_atomic_write_cross_device_fallback(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exclusive: bool,
+    error_kind: str,
+) -> None:
+    """Cross-device rename errors copy the staged file and remove the temp file."""
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    staging_dir = tmp_path / "staging"
+    path = store_dir / "chunk"
+
+    def fail_cross_device(src: pathlib.Path, dst: pathlib.Path, move: object) -> None:
+        if error_kind == "exdev":
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        err = OSError(17, "The system cannot move the file to a different disk drive")
+        err.winerror = 17  # type: ignore[attr-defined]
+        raise err
+
+    monkeypatch.setattr("zarr.storage._local._move_with_retry", fail_cross_device)
+
+    with _atomic_write(path, "wb", exclusive=exclusive, temp_dir=staging_dir) as f:
+        f.write(b"cross-device-payload")
+
+    assert path.read_bytes() == b"cross-device-payload"
+    assert list(staging_dir.iterdir()) == []
+    assert list(store_dir.iterdir()) == [path]
+
+
+def test_atomic_write_cross_device_exclusive_preserves_existing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cross-device exclusive fallback refuses to overwrite an existing destination."""
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    staging_dir = tmp_path / "staging"
+    path = store_dir / "chunk"
+    path.write_bytes(b"original")
+
+    def fail_cross_device(src: pathlib.Path, dst: pathlib.Path, move: object) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr("zarr.storage._local._move_with_retry", fail_cross_device)
+
+    with pytest.raises(FileExistsError):
+        with _atomic_write(path, "wb", exclusive=True, temp_dir=staging_dir) as f:
+            f.write(b"replacement")
+
+    assert path.read_bytes() == b"original"
+    assert list(staging_dir.iterdir()) == []
+
+
+def test_atomic_write_cross_device_non_exclusive_overwrites(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cross-device non-exclusive fallback replaces an existing destination cleanly."""
+    store_dir = tmp_path / "store"
+    store_dir.mkdir()
+    staging_dir = tmp_path / "staging"
+    path = store_dir / "chunk"
+    path.write_bytes(b"original")
+
+    def fail_cross_device(src: pathlib.Path, dst: pathlib.Path, move: object) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr("zarr.storage._local._move_with_retry", fail_cross_device)
+
+    with _atomic_write(path, "wb", exclusive=False, temp_dir=staging_dir) as f:
+        f.write(b"replacement")
+
+    assert path.read_bytes() == b"replacement"
+    assert list(staging_dir.iterdir()) == []
+
+
+async def test_local_store_temp_dir_config_and_precedence(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit `LocalStore(temp_dir=...)` overrides `local_store.temp_dir` config."""
+    store_dir = tmp_path / "store"
+    config_tmp = tmp_path / "config_tmp"
+    explicit_tmp = tmp_path / "explicit_tmp"
+    seen_dirs: list[pathlib.Path | str | None] = []
+    original_put = zarr.storage._local._put
+
+    def record_put(
+        path: pathlib.Path,
+        value: Buffer,
+        exclusive: bool = False,
+        *,
+        temp_dir: pathlib.Path | str | None = None,
+    ) -> int:
+        seen_dirs.append(temp_dir)
+        return original_put(path, value, exclusive=exclusive, temp_dir=temp_dir)
+
+    monkeypatch.setattr(zarr.storage._local, "_put", record_put)
+
+    buf = cpu.Buffer.from_bytes(b"abc")
+    with zarr.config.set({"local_store.temp_dir": str(config_tmp)}):
+        store = await LocalStore.open(store_dir)
+        await store.set("a", buf)
+        store.set_sync("b", buf)
+        assert seen_dirs == [str(config_tmp), str(config_tmp)]
+
+        explicit_store = await LocalStore.open(store_dir, temp_dir=str(explicit_tmp))
+        assert explicit_store.temp_dir == explicit_tmp
+        assert explicit_store.with_read_only(True).temp_dir == explicit_tmp
+        await explicit_store.set("c", buf)
+        await explicit_store.set_if_not_exists("d", buf)
+        assert seen_dirs[2:] == [explicit_tmp, explicit_tmp]
+
+
+async def test_local_store_listing_excludes_partial_files(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Store listings do not observe in-flight `.partial` files during writes."""
+    store_dir = tmp_path / "store"
+    staging_dir = tmp_path / "staging"
+    store = await LocalStore.open(store_dir, temp_dir=staging_dir)
+    await store.set("existing", cpu.Buffer.from_bytes(b"1"))
+
+    observed_during_write: list[tuple[list[str], list[str], list[str]]] = []
+    original_replace = pathlib.Path.replace
+
+    def check_listing_before_replace(self_path: pathlib.Path, target: pathlib.Path) -> pathlib.Path:
+        assert self_path.parent == staging_dir
+        assert not list(store_dir.rglob("*.partial"))
+        listed = zarr.storage._local._list_files(store_dir, "")
+        prefixed = zarr.storage._local._list_files(store_dir, "group")
+        listed_dir = zarr.storage._local._list_dir(store_dir / "group")
+        observed_during_write.append((listed, prefixed, listed_dir))
+        return original_replace(self_path, target)
+
+    monkeypatch.setattr(pathlib.Path, "replace", check_listing_before_replace)
+
+    await store.set("group/chunk", cpu.Buffer.from_bytes(b"hello"))
+    assert observed_during_write == [(["existing"], [], [])]
+    assert sorted(await _collect(store.list())) == ["existing", "group/chunk"]
+    assert await _collect(store.list_prefix("group")) == ["group/chunk"]
+    assert await _collect(store.list_dir("group")) == ["chunk"]
+    assert list(staging_dir.iterdir()) == []
+
+
+def test_local_store_invalid_temp_dir_raises(tmp_path: pathlib.Path) -> None:
+    with pytest.raises(TypeError, match="'temp_dir' must be a string, Path instance, or None"):
+        LocalStore(tmp_path, temp_dir=123)  # type: ignore[arg-type]
+
+
+async def test_local_store_concurrent_writes_clean_staging(tmp_path: pathlib.Path) -> None:
+    store_dir = tmp_path / "store"
+    staging_dir = tmp_path / "staging"
+    store = await LocalStore.open(store_dir, temp_dir=staging_dir)
+    await asyncio.gather(
+        *(store.set(f"k/{i}", cpu.Buffer.from_bytes(f"v{i}".encode())) for i in range(16))
+    )
+    assert len(await _collect(store.list())) == 16
+    assert list(staging_dir.iterdir()) == []

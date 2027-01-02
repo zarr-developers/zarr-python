@@ -108,6 +108,7 @@ config = Config(
                 "allow_unsafe_pickle_decode": False,
             },
             "async": {"concurrency": 10, "timeout": None},
+            "local_store": {"temp_dir": None},
             "threading": {"max_workers": None},
             "json_indent": 2,
             "codec_pipeline": {
