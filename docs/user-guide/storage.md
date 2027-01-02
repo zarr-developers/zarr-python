@@ -167,6 +167,38 @@ group = zarr.open_group(store=store, mode='r')
 print(group)
 ```
 
+#### Links
+
+`LocalStore` has no rules of its own for symbolic links or hard links below its root.
+What happens is whatever the `pathlib`, `os` and `shutil` calls it makes happen to do.
+The list below records what that is today, on Linux. It is not a guarantee and may
+change, see [#4126](https://github.com/zarr-developers/zarr-python/issues/4126).
+
+- Reads follow links. `get`, `exists` and `getsize` on a symbolic link or hard link to a
+  file, or on a key below a symbolic link to a directory, see the target. A symbolic
+  link whose target is missing reads as a missing key.
+- `set` replaces a link, it does not write through it. If the key is a symbolic link
+  (with or without a target) or a hard link, it becomes a regular file and the target
+  keeps its old contents. A key *below* a symbolic link to a directory is written into
+  the target directory.
+- `set_if_not_exists` writes nothing if the key is a link, including a symbolic link
+  whose target is missing, for which `exists` returns `False`.
+- `list` and `list_prefix` return links to files, but do not descend into a symbolic
+  link to a directory that lies below the prefix, so the keys under it are left out.
+  `list_dir`, and `list_prefix` with the linked directory itself as the prefix, do
+  return them. Group members are found with `list_dir`, so arrays and groups below a
+  linked directory are members of the group, and a link to a parent directory makes a
+  group that contains itself.
+- Deleting never removes the target of a link. `delete` on a link to a file and
+  `delete_dir` on a symbolic link to a directory remove only the link. `delete_dir` on
+  a directory that contains links, and `clear` on a store that contains links, remove
+  the links and leave the targets alone. `delete_dir` on a symbolic link whose target
+  is missing does nothing and leaves the link in place; `delete` removes it. `delete`
+  on a symbolic link to a directory raises `OSError`.
+- A store whose root is itself a symbolic link can be read, written and listed, but
+  not emptied: `clear` raises `OSError`, and so does anything that replaces the node at
+  the root, such as opening the store with `mode="w"`.
+
 ### Zip Store
 
 The [`zarr.storage.ZipStore`][] stores the contents of a Zarr hierarchy in a single
